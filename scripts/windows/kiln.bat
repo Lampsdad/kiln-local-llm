@@ -147,6 +147,7 @@ call :row " 9B distill"  "%ST_9B_S%"
 call :row " 4B distill"  "%ST_4B_S%"
 if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
 if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
+if defined ST_INKA_S call :row " abliterated" "%ST_INKA_S%"
 call :row "shared files" "%ST_SHARED_S%"
 call :rule
 call :row "server"       "%ST_RUN_S%"
@@ -290,12 +291,21 @@ if exist "models\gemma-4-*.gguf" (
     if defined Q_GE4 set "ST_GEMMA_S=!ST_GEMMA_S!%C_OK%E4B !Q_GE4!%C_0%  "
 )
 
-:: Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*.
+:: Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*. The
+:: wildcard also finds the abliterated build (Inkling-2-Mini-abliterated-*),
+:: which gets the row under it. With only that one on disk the stock row
+:: says "not downloaded", so the abliterated row is not read as Gemma's.
 set "ST_INK_S="
+set "ST_INKA_S="
+set "Q_INK="
+set "Q_INKA="
 if exist "models\Inkling-2-Mini-*.gguf" (
     call :probe inkling-mini Q_INK
-    if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
+    call :probe inkling-mini-ablit Q_INKA
 )
+if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
+if defined Q_INKA set "ST_INKA_S=%C_OK%!Q_INKA!%C_0%"
+if defined ST_INKA_S if not defined ST_INK_S set "ST_INK_S=%C_MU%not downloaded%C_0%"
 
 :: Both builds share these two, so they are their own row rather
 :: than being counted against either one.
@@ -768,7 +778,8 @@ echo                           distills. kiln picks from these for you.
 echo   %C_AC%gemma-31b gemma-26b%C_0%     Gemma 4: 31B dense, 26B-A4B MoE, 12B and
 echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
 echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
-echo                           and up. Opt-in. Needs llama.cpp b12600+.
+echo   %C_AC%inkling-mini-ablit%C_0%      and up, stock or abliterated. Opt-in. Needs
+echo                           llama.cpp b12600+.
 echo.
 echo  %C_MU%With no command, kiln opens the TUI.%C_0%
 echo  %C_MU%kiln status prints the status board.%C_0%

@@ -97,7 +97,7 @@ PY="$KILN_PY"
 # Every family the registry knows. Qwen3.8 is what kiln picks for
 # you; Gemma 4 and Inkling 2 Mini run when named, or when one of them
 # is all that is on disk.
-VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini"
+VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -234,10 +234,17 @@ status() {
         printf '  %-14s %s\n' "Gemma 4" "$(basename "$f")"; found=1; gemma=1
     done
     # Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*.
+    # The abliterated files start Inkling-2-Mini- too, so the stock
+    # glob skips them and they get their own row.
     local inkling=0
     for f in ./models/Inkling-2-Mini-*.gguf; do
         [ -e "$f" ] || continue
+        case "$f" in */Inkling-2-Mini-abliterated-*) continue ;; esac
         printf '  %-14s %s\n' "Inkling 2 Mini" "$(basename "$f")"; found=1; inkling=1
+    done
+    for f in ./models/Inkling-2-Mini-abliterated-*.gguf; do
+        [ -e "$f" ] || continue
+        printf '  %-14s %s\n' " abliterated" "$(basename "$f")"; found=1; inkling=1
     done
     [ "$found" = 0 ] && printf '  %-14s %s\n' "weights" "none         ./kiln.sh get"
 
@@ -354,7 +361,8 @@ usage() {
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
-                          and up. Opt-in. Needs llama.cpp b12600+.
+   inkling-mini-ablit     and up, stock or abliterated. Opt-in. Needs
+                          llama.cpp b12600+.
 
 USAGE
 }

@@ -81,7 +81,8 @@ thorough, warns more); it is not wired up here.
 
 **The byte sizes** in `scripts/hardware.py` are the actual sizes from
 the Hugging Face file listings, read 2026-09-04 for Qwen, 2026-10-14
-for Gemma 4 and 2026-11-20 for Inkling 2 Mini. They feed the download menu, the free-space check and every
+for Gemma 4, 2026-11-20 for Inkling 2 Mini and 2026-11-23 for its
+abliterated build. They feed the download menu, the free-space check and every
 context number. The stock Qwen column was once off by up to 1 GB in both
 directions, so re-check if a publisher reuploads.
 
@@ -277,6 +278,94 @@ By NVIDIA's rules a 12.x driver (before 580) cannot run a 13.x build at
 all; that was not tested here. One consequence rests on the single
 13.4 data point: a Linux driver at 13.0–13.3 now gets the 13.5 build,
 where setup used to give it 12.8.
+
+### The abliterated build
+
+**Why mrfakename.** Its
+[`Inkling-2-Mini-abliterated-GGUF`](https://huggingface.co/mrfakename/Inkling-2-Mini-abliterated-GGUF)
+is picked for the reason huihui-ai was for Qwen. Its `Q8_0` and `IQ4_NL`
+are ggml-org's own two files with the edit applied in place. Only the 34
+edited tensors were dequantized, edited and requantized to their
+original types, and everything else is byte-identical. So the sizes are
+the stock ones to the byte. Read on 2026-11-23 (repo commit 686fa05),
+both files' headers also matched ggml-org's: every metadata key, the
+chat template, and the whole tensor table (name, shape, type and
+offset). The sizing above, the pinned ubatch, n-gram speculation and
+the reasoning effort all carry over with nothing re-derived. Its two
+projectors have the same sha256 as ggml-org's, so the registry points
+both builds at ggml-org's copies, and the second build fetched is
+weights only.
+
+The edit is a rank-1 directional ablation, applied to `attn_output` on
+layers 8–23 and to the expert down-projections on 6–23. The looped core
+shares weights across its three passes, so every pass gets it. Layers
+0–5, the router, the loop controllers and the embeddings are left
+alone. The quantized weights were re-rounded so that the rounding errors
+cancel along the removed direction. At worst 1.6% of the direction is
+left in an `IQ4_NL` tensor and 0.2% in a `Q8_0` one. Plain re-rounding
+would have left 50–64% in the 4-bit experts. The publisher's results, `Q8_0`, greedy decoding, 100
+held-out harmful prompts: refusals fell from 100 to 1 in chat and from
+76 to 0 in think mode. First-token KL on harmless prompts was 0.116.
+
+**What was checked here.** On the 5090 on 2026-11-23, with WSL's CUDA
+build (b12608), `download.sh` fetched `IQ4_NL` and skipped the
+projector, which was already there. A later `./kiln.sh get
+inkling-mini-ablit` found both present. `./kiln.sh start
+inkling-mini-ablit` loaded it at 144K with the BF16 projector, ngram-mod
+and `medium`. Back to back, each measured against idle with the same
+prompt, the stock and abliterated builds came out like this:
+
+| | Stock `IQ4_NL` | Abliterated `IQ4_NL` |
+|---|---|---|
+| VRAM the server added | 27,507 MiB | 27,461 MiB |
+| Generation, two runs | 66, 71 t/s | 67, 87 t/s |
+
+The spread in speed comes from how much ngram-mod could draft on each
+answer. Tool calls with `tool_choice` set to `auto` and to `required`
+came back as proper tool calls. It described a test image correctly,
+and a small coding prompt got a correct answer. Its refusals were not
+measured here, and neither was its coding or tool-calling quality over
+a real session. Only `IQ4_NL` was loaded; the abliterated `Q8_0` is
+the same arithmetic. No Windows GPU start was run, because the Windows
+llama.cpp on that machine was b11669, below Inkling's b12600. On
+Windows, the suites, both menus and the status board were checked.
+
+**What is weak about the choice.** The repo was a day old when it was
+picked, with about 2,800 downloads. Its evaluation is the publisher's
+own: replies were capped at 384 tokens, and nothing measured tool calls.
+Before the next release, check that it has not been re-uploaded under
+the same names. A changed sha256 or size would mean the header check
+above needs redoing. Re-checked on 2026-12-01: the only commit since
+686fa05 was cbc4279, which edited the README, and the `IQ4_NL` tested
+here still had the repo's sha256.
+
+**What else was looked at** (2026-11-23):
+
+- `AtomicChat/Inkling-2-Mini-Uncensored-GGUF` is the most downloaded,
+  but it is a LoRA fine-tune shipped as its own `AD-*` quants. None of
+  them match ggml-org's ladder.
+- `nokeepai/Inkling-2-Mini-Unbound-GGUF` has a `Q8_0` of the right
+  size but no `IQ4_NL`, and published three versions in two days.
+  bartowski's quants of it cover every size, but its `IQ4_NL` is a
+  different recipe (16.1 GB), so the measured sizing would not carry
+  over to the byte.
+- `derrickNg1412/...-Healed-GGUF` reuses ggml-org's recipe, but adds
+  DPO and KL-healing on top of nokeepai's edit. That makes it a
+  fine-tune, with less evidence behind it.
+- IsValorum's APEX files, `onemunanoyo/Inkling-2-Mini-Abliterated-GGUF`
+  and JoaoZaokk's Heretic files are in unsloth's `inkling2` layout,
+  which upstream llama.cpp does not load.
+- mrfakename's own `UD-*` quants are unsloth's files patched the same
+  way. They keep the experts in NVFP4, which upstream reads correctly
+  only with #32704, and stock Inkling has no UD ladder for them to line
+  up with. They are left out.
+
+**Its prefix contains the stock one.** `Inkling-2-Mini-abliterated-`
+starts with `Inkling-2-Mini-`, which Qwen's `Huihui-` prefix never did.
+Lookups by `prefix-quant.gguf` are exact, and `family_of` tries the
+longest prefix first. A wildcard does not: `kiln.sh`'s status board
+skips the abliterated files in the stock row, and `kiln.bat` probes both
+builds. `test_server.py` and `test_windows_cli.py` check each board.
 
 ## cmd.exe traps found the hard way
 

@@ -329,6 +329,27 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.out)
         self.assertIn("ON " + drive, p.out.upper())
 
+    def test_status_board_tells_the_two_inkling_builds_apart(self):
+        # models\Inkling-2-Mini-*.gguf also matches the abliterated files,
+        # which get the row under stock's.
+        def board(*files):
+            dst = self.checkout()
+            os.makedirs(os.path.join(dst, "models"))
+            for f in files:
+                open(os.path.join(dst, "models", f), "w").close()
+            p = self.run_kiln(os.path.join(dst, "kiln.bat"), "status")
+            self.assertEqual(p.returncode, 0, p.out)
+            return [" ".join(line.split()) for line in p.out.splitlines()]
+        out = board("Inkling-2-Mini-abliterated-IQ4_NL.gguf")
+        self.assertIn("Inkling 2 Mini not downloaded", out)
+        self.assertIn("abliterated IQ4_NL", out)
+        out = board("Inkling-2-Mini-Q8_0.gguf", "Inkling-2-Mini-abliterated-IQ4_NL.gguf")
+        self.assertIn("Inkling 2 Mini Q8_0", out)
+        self.assertIn("abliterated IQ4_NL", out)
+        out = board("Inkling-2-Mini-IQ4_NL.gguf")
+        self.assertIn("Inkling 2 Mini IQ4_NL", out)
+        self.assertNotIn("abliterated IQ4_NL", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

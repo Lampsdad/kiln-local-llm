@@ -159,6 +159,13 @@ if [ "$REC_SAME" = "0" ] && [ -n "$REC_QUANT" ]; then
     echo "  [note] on this GPU kiln would pick ${REC_FAMILY} ${REC_QUANT}"
     echo "         at $((REC_CTX / 1024))K context:  ./kiln.sh get ${REC_FAMILY}"
 fi
+# The warning start.bat prints, for either abliterated build.
+if [ "${V_UNCENSORED:-0}" = "1" ]; then
+    echo
+    echo "  This build has had its refusal behaviour ablated. It answers"
+    echo "  requests the stock model declines and has had no safety"
+    echo "  evaluation. Keep the tunnel's API key to yourself."
+fi
 echo
 
 # ── kiln_model_args BINARY ──────────────────────────────────

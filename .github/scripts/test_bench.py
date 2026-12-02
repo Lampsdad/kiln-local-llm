@@ -172,6 +172,21 @@ class Lines(unittest.TestCase):
         rec = bench.recommend(both[1:], min_ctx=98304, line="gemma")
         self.assertEqual(rec["pick"]["id"], "gemma-e4b")
 
+    def test_abliterated_inkling_is_compared_not_picked(self):
+        # Inkling's abliterated build is in the Inkling line, and the
+        # registry marks it uncensored: picked only by someone who runs it.
+        both = [result("inkling-mini", 74.0, 147456, variant="inkling-mini"),
+                result("inkling-mini-ablit", 76.0, 147456,
+                       variant="inkling-mini-ablit")]
+        self.assertEqual(bench.line_of("inkling-mini-ablit"), "inkling")
+        rec = bench.recommend(both, min_ctx=98304, line="inkling")
+        self.assertEqual(rec["pick"]["id"], "inkling-mini")
+        self.assertIn("Abliterated rows are compared",
+                      bench.set_aside_note(rec, line="inkling"))
+        rec = bench.recommend(both, min_ctx=98304, uncensored=True,
+                              line="inkling")
+        self.assertEqual(rec["pick"]["id"], "inkling-mini-ablit")
+
 
 def result(rid, gen, ctx, error=None, **kw):
     r = {"id": rid, "variant": rid.split("-")[0], "label": "L", "quant": "Q",

@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **An abliterated Inkling 2 Mini.** `kiln get inkling-mini-ablit` and
+  `kiln start inkling-mini-ablit` serve mrfakename's ablation of
+  ggml-org's own `Q8_0` and `IQ4_NL`, as `inkling-2-mini-abliterated`.
+  Only the edited tensors were requantized, so the files are the same
+  size as stock. Their headers and tensor tables match ggml-org's, and
+  every Inkling number carries over. Both builds share ggml-org's
+  vision projector, which is byte-identical, so the second one you
+  fetch is weights only. On the 5090 it loaded at 144K with vision in
+  the same memory as stock, and ran at the same speed. Like stock
+  Inkling, it is opt-in. `kiln start` prefers stock when both are on
+  disk, and the benchmark picks it only for someone who runs it. The
+  Windows menus (item 10), both status boards, OpenCode, pi and
+  `kiln tui` all know it.
+
+### Fixed
+
+- **The Unix start scripts warn before serving an abliterated build**,
+  as `start.bat` always has.
+
 ## [1.3.0] — 2026-11-21
 
 ### Added

@@ -32,6 +32,7 @@ CARD_24 = 24564
 CARD_16 = 16384
 CARD_12 = 12288
 GEMMA = [f for f in M if M[f]["group"] == "gemma"]
+INKLING = ["inkling-mini", "inkling-mini-ablit"]
 OPT_IN = [f for f in M if M[f]["group"] != "qwen"]
 
 
@@ -136,21 +137,21 @@ class Registry(unittest.TestCase):
         for fid, fam in M.items():
             if fam.get("ngram"):
                 self.assertEqual(fam["mtp_heads"], {}, fid)
-        self.assertEqual([f for f in M if M[f].get("ngram")], ["inkling-mini"])
+        self.assertEqual([f for f in M if M[f].get("ngram")], INKLING)
 
     def test_only_inkling_pins_a_ubatch(self):
         # Everything else launches at the start script's own ubatch, which
         # its sizing (COMPUTE_BUF_MIB) already assumes.
         pinned = [f for f in M if keys(["--variant", f])["V_UBATCH"]]
-        self.assertEqual(pinned, ["inkling-mini"])
+        self.assertEqual(pinned, INKLING)
         for fid in M:
-            if fid != "inkling-mini":
+            if fid not in INKLING:
                 self.assertEqual(hardware.ctx_bytes(M[fid]), M[fid]["kv_bytes"])
 
 
 class OptIn(unittest.TestCase):
     def test_opt_in_lines_are_never_picked_for_you(self):
-        self.assertTrue(set(GEMMA) | {"inkling-mini"} <= set(OPT_IN))
+        self.assertTrue(set(GEMMA) | set(INKLING) <= set(OPT_IN))
         for vram in range(6000, 98000, 1024):
             plan = hardware.recommend(vram)
             if plan:
@@ -195,6 +196,90 @@ class OptIn(unittest.TestCase):
             self.assertEqual(pick(), "inkling-mini")
             open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
             self.assertEqual(pick(), "4b")
+
+    def test_disk_pick_takes_stock_inkling_over_abliterated(self):
+        # As for Qwen: stock first. The abliterated file starts with the
+        # stock prefix, so on its own it must not read as stock.
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            open(os.path.join(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
+                 "w").close()
+            self.assertEqual(hardware.on_disk("inkling-mini", tmp), "")
+            self.assertEqual(pick(), "inkling-mini-ablit")
+            open(os.path.join(tmp, "Inkling-2-Mini-Q8_0.gguf"), "w").close()
+            self.assertEqual(pick(), "inkling-mini")
+
+
+class InklingAbliterated(unittest.TestCase):
+    """The abliterated build is ggml-org's files patched in place, so it
+    is the stock build in everything but its weights and its name."""
+
+    NAMED = {"V_ID", "V_LABEL", "V_REPO", "V_PREFIX", "V_ALIAS",
+             "V_UNCENSORED"}
+
+    def test_launches_exactly_as_stock(self):
+        stock = keys(["--variant", "inkling-mini"])
+        ablit = keys(["--variant", "inkling-mini-ablit"])
+        self.assertEqual(set(stock), set(ablit))
+        for k in set(stock) - self.NAMED:
+            self.assertEqual(ablit[k], stock[k], k)
+        self.assertEqual(ablit["V_UNCENSORED"], "1")
+        self.assertEqual(stock["V_UNCENSORED"], "0")
+        self.assertEqual(ablit["V_ALIAS"], "inkling-2-mini-abliterated")
+
+    def test_same_quants_same_bytes(self):
+        # Requantized to the original types, so the files are the same
+        # size, and every context number is the stock one.
+        self.assertEqual(M["inkling-mini-ablit"]["quants"],
+                         M["inkling-mini"]["quants"])
+        for vram in (CARD_16, CARD_24, CARD_32, 49140):
+            stock = hardware.recommend(vram, family="inkling-mini")
+            ablit = hardware.recommend(vram, family="inkling-mini-ablit")
+            if stock is None:
+                self.assertIsNone(ablit, vram)
+                continue
+            self.assertEqual(dict(ablit, family="inkling-mini"), stock, vram)
+
+    def test_shares_the_stock_projector(self):
+        # Byte-identical to ggml-org's, so the second build downloads
+        # weights only.
+        self.assertEqual(M["inkling-mini-ablit"]["mmproj"],
+                         M["inkling-mini"]["mmproj"])
+        for p in M["inkling-mini-ablit"]["mmproj"].values():
+            self.assertEqual(p.repo, hardware.INKLING_REPO)
+        rec = keys(["--recommend", "--vram", str(CARD_32),
+                    "--family", "inkling-mini-ablit"])
+        self.assertEqual(rec["REC_REPO"], hardware.INKLING_ABLIT_REPO)
+        self.assertEqual(rec["REC_MMPROJ_REPO"], hardware.INKLING_REPO)
+        self.assertEqual(rec["REC_MMPROJ_LOCAL"],
+                         "mmproj-Inkling-2-Mini-BF16.gguf")
+
+    def test_files_are_told_apart(self):
+        # "Inkling-2-Mini-" is a prefix of the abliterated names.
+        for q, _ in M["inkling-mini"]["quants"]:
+            self.assertEqual(hardware.family_of(
+                "Inkling-2-Mini-abliterated-%s.gguf" % q), "inkling-mini-ablit")
+            self.assertEqual(hardware.family_of(
+                "Inkling-2-Mini-%s.gguf" % q), "inkling-mini")
+            self.assertEqual(hardware.quant_of(
+                M["inkling-mini-ablit"],
+                "Inkling-2-Mini-abliterated-%s.gguf" % q), q)
+
+    def test_sized_as_itself_on_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf")
+            with open(path, "wb") as fh:
+                fh.truncate(17627940768)
+            rec = keys(["--size-model", path, "--vram", str(CARD_32)])
+            self.assertEqual(rec["FAMILY"], "inkling-mini-ablit")
+            self.assertEqual(rec["REC_FAMILY"], "inkling-mini-ablit")
+            self.assertEqual(rec["REC_SAME"], "1")
+            # On 24 GB nothing in its line clears the bar, and kiln points
+            # at what would, as it does for stock.
+            rec = keys(["--size-model", path, "--vram", str(CARD_24)])
+            self.assertEqual(rec["REC_SAME"], "0")
+            self.assertNotIn(rec["REC_FAMILY"], INKLING)
 
 
 class Sizing(unittest.TestCase):

@@ -62,6 +62,9 @@ body:
       options:
         - Stock (qwen3.8-27b)
         - Abliterated (qwen3.8-27b-abliterated)
+        - Inkling 2 Mini (inkling-2-mini)
+        - Inkling 2 Mini abliterated (inkling-2-mini-abliterated)
+        - Another build (name it in the description)
     validations:
       required: true
 

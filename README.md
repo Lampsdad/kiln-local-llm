@@ -589,11 +589,15 @@ the only model on disk. Otherwise it runs when you name it:
 ```bat
 kiln get inkling-mini     :: sized to this GPU, like any other build
 kiln start inkling-mini
+
+kiln get inkling-mini-ablit     :: or the abliterated build
+kiln start inkling-mini-ablit
 ```
 
 | Variant | Model | What it is | Cursor model name |
 |---|---|---|---|
 | `inkling-mini` | Inkling 2 Mini | mixture of experts, 3.4B active; 32 GB and up | `inkling-2-mini` |
+| `inkling-mini-ablit` | Inkling 2 Mini abliterated | the same files with refusal behaviour ablated | `inkling-2-mini-abliterated` |
 
 The weights come from [ggml-org's GGUF repo](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF):
 `Q8_0` and an imatrix `IQ4_NL`, plus a BF16 or Q8_0 vision projector.
@@ -690,6 +694,22 @@ is not faster than 3.4B active suggests is in `NOTES.md`.
 - **Plain sampling**: temperature 1.0 with top-p and top-k off. That is
   the checkpoint's own `generation_config.json`, and what unsloth
   recommends.
+
+**The abliterated build** is [mrfakename's
+ablation](https://huggingface.co/mrfakename/Inkling-2-Mini-abliterated-GGUF)
+of ggml-org's own `Q8_0` and `IQ4_NL`. It is the same arrangement as the
+Qwen pair. Only the edited tensors were requantized, so the files are
+the same size, the table above applies unchanged, and both builds share
+one vision projector. Whichever you fetch second is weights only. The
+edit projects a single refusal direction out of the attention outputs
+on layers 8–23 and the expert down-projections on layers 6–23, and
+leaves layers 0–5 alone. By the publisher's count it took refusals on
+100 harmful prompts from 100 to 1. On the 5090 it loaded at 144K with
+vision in the same memory as stock, at the same speed, and its tool
+calls and image description worked. Nobody has measured its coding
+against stock, and it answers what stock declines. The Qwen notes on
+[what abliteration costs](#choosing-a-build) and the [security
+warning](#security) apply to it too.
 
 ---
 
@@ -1110,10 +1130,10 @@ largest capable coding model that fits a 32 GB card *while keeping the MTP
 head resident*. See [what makes it
 different](#what-makes-qwen38-27b-different).
 
-**Is the abliterated build safe to expose?** It has had its refusal
-behaviour removed and no published evaluation of its behaviour. If you
-tunnel it, your API key is the only control in front of it. Read
-[SECURITY.md](SECURITY.md) first.
+**Are the abliterated builds safe to expose?** Qwen's and Inkling's have
+both had their refusal behaviour removed, and neither has a published
+safety evaluation. If you tunnel one, your API key is the only control
+in front of it. Read [SECURITY.md](SECURITY.md) first.
 
 ---
 

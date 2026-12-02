@@ -368,6 +368,36 @@ class MtpProbe(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines()[-1], "./models/Inkling-2-Mini-IQ4_NL.gguf")
 
+    def select(self, **variant):
+        env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
+                    "V_MTP_FILES": "", "V_MMPROJ_FILES": "", "V_QUANTS": "Q8_0 IQ4_NL",
+                    "V_LABEL": "test"}, **variant)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; printf "%s\\n" "$MODEL"',
+                            "-", SELECT], cwd=self.tmp, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_stock_inkling_never_loads_the_abliterated_file(self):
+        # Inkling-2-Mini- is a prefix of the abliterated names.
+        os.makedirs(os.path.join(self.tmp, "models"))
+        open(os.path.join(self.tmp, "models",
+                          "Inkling-2-Mini-abliterated-Q8_0.gguf"), "w").close()
+        out = self.select(V_PREFIX="Inkling-2-Mini", V_ID="inkling-mini")
+        self.assertEqual(out.splitlines()[-1], "./models/Inkling-2-Mini-IQ4_NL.gguf")
+        out = self.select(V_PREFIX="Inkling-2-Mini-abliterated",
+                          V_ID="inkling-mini-ablit")
+        self.assertEqual(out.splitlines()[-1],
+                         "./models/Inkling-2-Mini-abliterated-Q8_0.gguf")
+
+    def test_an_abliterated_build_says_so_at_start(self):
+        # start.bat has always printed this; the Unix start scripts now do.
+        warn = "This build has had its refusal behaviour ablated."
+        self.assertIn(warn, self.select(V_PREFIX="Inkling-2-Mini-abliterated",
+                                        V_ID="inkling-mini-ablit", V_UNCENSORED="1"))
+        self.assertNotIn(warn, self.select(V_PREFIX="Inkling-2-Mini",
+                                           V_ID="inkling-mini", V_UNCENSORED="0"))
+
     def test_slurm_passes_one_ubatch(self):
         # llama.cpp warns when --ubatch-size comes twice, and lib_select.sh
         # adds the family's own (Inkling: 256).
@@ -377,6 +407,42 @@ class MtpProbe(Sandbox):
         self.assertEqual(sum(l.count("--ubatch-size") for l in code), 1)
         self.assertIn("UBATCH_ARGS=(--ubatch-size 1024)", text)
         self.assertIn('if [ -n "${V_UBATCH:-}" ]; then', text)
+
+
+@unittest.skipIf(sys.platform == "win32", "kiln.sh is the Unix front door")
+class StatusBoard(unittest.TestCase):
+    """kiln.sh status lists the weights in models/, one row per file."""
+
+    def board(self, *files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        shutil.copy(os.path.join(ROOT, "kiln.sh"), root)
+        for d in ("scripts", "assets"):
+            shutil.copytree(os.path.join(ROOT, d), os.path.join(root, d))
+        os.makedirs(os.path.join(root, "models"))
+        for f in files:
+            open(os.path.join(root, "models", f), "w").close()
+        # No network: the board's update check is the only thing that asks.
+        env = dict(os.environ, HOME=root, KILN_NO_UPDATE_CHECK="1")
+        r = subprocess.run(["bash", os.path.join(root, "kiln.sh"), "status"],
+                           cwd=root, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # (label, file) for each weights row.
+        rows = [line.rsplit(None, 1) for line in r.stdout.splitlines()
+                if line.endswith(".gguf")]
+        return [(label.strip(), name) for label, name in rows]
+
+    def test_abliterated_inkling_is_not_listed_as_stock(self):
+        # Inkling-2-Mini-* also matches the abliterated files.
+        self.assertEqual(self.board("Inkling-2-Mini-abliterated-IQ4_NL.gguf",
+                                    "mmproj-Inkling-2-Mini-BF16.gguf"),
+                         [("abliterated", "Inkling-2-Mini-abliterated-IQ4_NL.gguf")])
+        self.assertEqual(self.board("Inkling-2-Mini-IQ4_NL.gguf",
+                                    "Inkling-2-Mini-abliterated-Q8_0.gguf"),
+                         [("Inkling 2 Mini", "Inkling-2-Mini-IQ4_NL.gguf"),
+                          ("abliterated", "Inkling-2-Mini-abliterated-Q8_0.gguf")])
 
 
 if __name__ == "__main__":
