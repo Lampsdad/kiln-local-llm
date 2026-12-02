@@ -36,6 +36,7 @@ Usage:
 """
 
 import os
+import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,7 +82,18 @@ def follow():
                      % (alias, served["ctx"] // 1024))
         if "OpenCode" in written:
             lines.append("Restart OpenCode to load it.")
+    # A tool installed here but never connected would otherwise meet the
+    # model with "No API key found" (pi) or quietly use its own cloud
+    # default (OpenCode), and nothing kiln prints names the fix.
+    for name, tool in TOOLS:
+        if name not in written and shutil.which(COMMANDS[name]):
+            lines.append("%s is installed but not connected: `kiln %s` "
+                         "connects it once, and each start then moves it "
+                         "to the model served." % (name, COMMANDS[name]))
     return lines
+
+
+COMMANDS = {"OpenCode": "opencode", "pi": "pi"}
 
 
 def main(argv=None):

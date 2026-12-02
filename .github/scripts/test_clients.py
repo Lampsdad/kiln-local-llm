@@ -107,6 +107,7 @@ class Base(unittest.TestCase):
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
 
+        self.installed = {}
         self.xdg = os.path.join(self.dir, "xdg")
         self.agent = os.path.join(self.dir, "agent")
         for p in (
@@ -124,7 +125,11 @@ class Base(unittest.TestCase):
                                   lambda: (32768, "GPU", "nvidia")),
                 mock.patch.dict(os.environ, {
                     "XDG_CONFIG_HOME": self.xdg,
-                    "PI_CODING_AGENT_DIR": self.agent})):
+                    "PI_CODING_AGENT_DIR": self.agent}),
+                # Whatever this machine has installed: none, unless a
+                # test says otherwise.
+                mock.patch.object(clients.shutil, "which",
+                                  lambda name: self.installed.get(name))):
             p.start()
             self.addCleanup(p.stop)
         os.environ.pop("KILN_NO_CLIENTS", None)
@@ -185,6 +190,17 @@ class Following(Base):
         self.assertEqual((code, out), (0, ""))
         self.assertEqual(self.read(self.oc), mine)
         self.assertFalse(os.path.exists(self.agent))
+
+    def test_an_installed_tool_never_connected_is_named(self):
+        # A simulated pi user met "No API key found" and found `kiln pi`
+        # only by reading kiln --help.
+        self.installed = {"pi": "/usr/bin/pi"}
+        self.put(self.oc, OLD_OPENCODE)
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("pi is installed but not connected: `kiln pi`", out)
+        self.assertNotIn("OpenCode is installed", out)   # it is connected
+        self.assertFalse(os.path.exists(self.pi))         # only named
 
     def test_no_server_changes_nothing(self):
         self.put(self.oc, OLD_OPENCODE)
