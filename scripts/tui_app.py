@@ -807,6 +807,11 @@ class KilnApp(App):
         # they only use locally. See follow_cursor().
         self.local = False
         self._local_chosen = False
+        # KILN_NO_TUNNEL in this shell reaches every start, so the board
+        # must not promise a tunnel, and l cannot turn one on.
+        self.no_tunnel_env = bool(os.environ.get("KILN_NO_TUNNEL"))
+        if self.no_tunnel_env:
+            self.local = self._local_chosen = True
         self.preferred = ""
         self._prefs_applied = False
         self._refreshing = False
@@ -1381,6 +1386,11 @@ class KilnApp(App):
             self.local = not (cur["here"] or cur["wired"])
 
     def action_toggle_local(self):
+        if self.no_tunnel_env:
+            self.notify("KILN_NO_TUNNEL is set in this shell, so starts "
+                        "have no tunnel. Unset it to allow one.",
+                        severity="warning")
+            return
         self._local_chosen = True
         self.local = not self.local
         self.notify("Next start: %s" % ("no tunnel, so no public URL"

@@ -418,6 +418,14 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go, FakeControl(st))
         self.assertEqual(ctl.requests, [])
 
+    def test_kiln_no_tunnel_in_the_shell_is_shown_and_kept(self):
+        with mock.patch.dict(os.environ, {"KILN_NO_TUNNEL": "1"}):
+            async def go(app, pilot):
+                self.assertTrue(app.local)
+                await pilot.press("l")
+                self.assertTrue(app.local)
+            self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
+
     def test_quitting_says_what_is_still_serving(self):
         st = canned_status("ready")
         self.assertIn("alias-base is still serving",
