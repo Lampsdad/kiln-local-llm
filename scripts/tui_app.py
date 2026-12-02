@@ -791,7 +791,12 @@ class KilnApp(App):
         self.ctl = ctl or control.Control()
         self.status = None
         self.no_mtp = False
+        # Tunnel or not, until l is pressed: on when Cursor is on this
+        # machine (it is the one client that needs a public URL), off
+        # otherwise, so an OpenCode or pi user does not publish a model
+        # they only use locally. See follow_cursor().
         self.local = False
+        self._local_chosen = False
         self.preferred = ""
         self._prefs_applied = False
         self._refreshing = False
@@ -902,6 +907,7 @@ class KilnApp(App):
         self.sub_title = (kiln["version"] or "") + (
             "  ·  %s available, U to update" % kiln["update"]
             if kiln["update"] else "")
+        self.follow_cursor(s)
         self.show_next(s)
         self.show_models(s, first)
         self.show_server(s)
@@ -1342,7 +1348,16 @@ class KilnApp(App):
                                             if self.no_mtp else "on, faster"))
         self.show_server(self.status)
 
+    def follow_cursor(self, s):
+        """The tunnel default, until the user picks with l."""
+        if self._local_chosen:
+            return
+        cur = (s.get("clients") or {}).get("cursor")
+        if cur is not None:
+            self.local = not (cur["here"] or cur["wired"])
+
     def action_toggle_local(self):
+        self._local_chosen = True
         self.local = not self.local
         self.notify("Next start: %s" % ("no tunnel, so no public URL"
                                         if self.local else
@@ -1435,4 +1450,21 @@ def main(argv=None):
     # However the app ends, an uncaught error included, the jobs stop.
     atexit.register(app.stop_jobs)
     app.run()
+    note = still_serving(app.status)
+    if note:
+        print(note)
     return 0
+
+
+def still_serving(s):
+    """What q leaves behind, said once the screen is back: quitting the
+    app never stops the model, and a lazy user would not guess that a
+    public tunnel is still open."""
+    srv = (s or {}).get("server") or {}
+    if srv.get("state") != "ready":
+        return ""
+    where = "with its public tunnel open" if srv.get("tunnel") else (
+        "on %s" % srv.get("local_url") if srv.get("local_url") else "")
+    return (" kiln: %s is still serving%s. `kiln stop` stops it."
+            % (srv.get("alias") or "the model",
+               " " + where if where else ""))

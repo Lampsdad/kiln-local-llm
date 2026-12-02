@@ -351,6 +351,60 @@ class App(unittest.TestCase):
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "ablit",
                                          "no_mtp": True, "local": True}])
 
+    @staticmethod
+    def with_clients(cursor_here, cursor_wired=False, opencode_wired=False):
+        st = canned_status()
+        st["clients"] = {
+            "opencode": {"label": "OpenCode", "here": True,
+                         "wired": opencode_wired,
+                         "starts_on": "kiln/alias-base" if opencode_wired
+                         else ""},
+            "pi": {"label": "pi", "here": False, "wired": False,
+                   "starts_on": ""},
+            "cursor": {"label": "Cursor", "here": cursor_here,
+                       "wired": cursor_wired, "starts_on": ""}}
+        return st
+
+    def test_no_cursor_here_means_no_tunnel_until_asked(self):
+        async def go(app, pilot):
+            self.assertTrue(app.local)
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            self.assertNotIn("public Cloudflare tunnel", app.screen.body)
+            await pilot.press("n", "l")
+            await pilot.pause(0.1)
+            # Chosen with l, so the next status read keeps it.
+            app.show_status(app.status)
+            self.assertFalse(app.local)
+        self.drive(go, FakeControl(self.with_clients(cursor_here=False)))
+
+    def test_cursor_here_keeps_the_tunnel(self):
+        async def go(app, pilot):
+            self.assertFalse(app.local)
+        self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
+
+    def test_clients_row_names_what_is_wired(self):
+        st = self.with_clients(cursor_here=True, opencode_wired=True)
+        st["server"]["state"] = "ready"
+        st["server"]["alias"] = "alias-base"
+
+        async def go(app, pilot):
+            color = {"success": "green", "warning": "yellow", "error": "red"}
+            line = app.clients_line(app.status, color).plain
+            self.assertIn("OpenCode ✓ alias-base", line)
+            self.assertIn("Cursor not connected, C", line)
+            self.assertNotIn("pi", line)          # not on this machine
+        self.drive(go, FakeControl(st))
+
+    def test_quitting_says_what_is_still_serving(self):
+        st = canned_status("ready")
+        self.assertIn("alias-base is still serving",
+                      self.tui_app.still_serving(st))
+        st["server"]["tunnel"] = "https://x.trycloudflare.com"
+        self.assertIn("public tunnel", self.tui_app.still_serving(st))
+        self.assertEqual(self.tui_app.still_serving(canned_status()), "")
+        self.assertEqual(self.tui_app.still_serving(None), "")
+
     def test_a_shadowed_port_is_called_out_before_a_tunnel_opens(self):
         st = canned_status()
         st["server"]["shadowed"] = True
