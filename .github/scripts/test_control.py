@@ -401,6 +401,24 @@ class NextStep(unittest.TestCase):
                     self.assertEqual(control.cursor_waiting(), want, op)
 
 
+class SlowFacts(unittest.TestCase):
+    def test_a_read_invalidated_midway_is_read_again(self):
+        # A llama.cpp upgrade finishing while the board read the build
+        # left the old build cached for SLOW_TTL.
+        ctl = control.Control()
+        reads = []
+
+        def slow_facts(plat):
+            reads.append(plat)
+            if len(reads) == 1:
+                ctl.invalidate()        # the upgrade ends mid-read
+            return {"read": len(reads)}
+        with mock.patch.object(control, "slow_facts", slow_facts):
+            self.assertEqual(ctl.slow(), {"read": 1})
+            self.assertEqual(ctl.slow(), {"read": 2})
+            self.assertEqual(ctl.slow(), {"read": 2})   # cached now
+
+
 class Clients(unittest.TestCase):
     def test_status_reads_end_to_end(self):
         # Every helper status() calls, run for real once: a shadowed or

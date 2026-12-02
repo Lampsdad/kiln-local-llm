@@ -396,6 +396,28 @@ class App(unittest.TestCase):
             self.assertNotIn("pi", line)          # not on this machine
         self.drive(go, FakeControl(st))
 
+    def test_the_key_is_masked_in_activity(self):
+        key = "sk-" + "a" * 40 + "WXYZ"
+        out = self.tui_app.redact("    %s" % key, key)
+        self.assertNotIn(key, out)
+        self.assertIn("sk-aaa", out)
+        self.assertTrue(out.endswith("WXYZ"))
+        self.assertEqual(self.tui_app.redact("no key here", key),
+                         "no key here")
+        self.assertEqual(self.tui_app.redact("x", ""), "x")
+
+    def test_a_build_too_old_is_said_before_any_dialog(self):
+        st = canned_status()
+        st["llama"]["build"] = "11669"
+        st["models"][0]["min_build"] = 12600
+
+        async def go(app, pilot):
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests, [])
+
     def test_quitting_says_what_is_still_serving(self):
         st = canned_status("ready")
         self.assertIn("alias-base is still serving",

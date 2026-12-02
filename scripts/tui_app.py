@@ -105,6 +105,16 @@ def say(log, line):
     log.write(Text(line))
 
 
+def redact(text, key):
+    """text with the API key masked as the server panel shows it. A
+    start's output prints the whole key for pasting into Cursor, and the
+    Activity pane is on screen for anyone looking or sharing it; k still
+    copies the key."""
+    if key and len(key) >= 12 and key in text:
+        return text.replace(key, key[:6] + "\u2026" + key[-4:])
+    return text
+
+
 def visible(line):
     """What a terminal would show for a line with carriage returns in
     it: the last thing written over the start of the line."""
@@ -1151,10 +1161,11 @@ class KilnApp(App):
         if v["text"]:
             lines = (self.partial + v["text"]).split("\n")
             self.partial = lines.pop()
+            key = opencode.read_key()
             for line in lines:
-                say(log, visible(line))
+                say(log, visible(redact(line, key)))
             self.query_one("#live", Static).update(
-                plain(visible(self.partial)))
+                plain(visible(redact(self.partial, key))))
         self.job_offset = v["offset"]
         box = self.query_one("#activity")
         if v["running"]:
@@ -1247,6 +1258,17 @@ class KilnApp(App):
         no_mtp = self.no_mtp and m["has_mtp_head"]
         req = {"action": "start", "variant": variant, "no_mtp": no_mtp,
                "local": self.local}
+        if control.too_old(s["llama"], m):
+            # Said before the confirm dialog: the start script refuses it
+            # anyway, after the user has said yes to a start.
+            fix = ("Press g to upgrade it" if s["features"].get("update")
+                   else "`kiln status` shows how to upgrade it")
+            self.notify("%s needs llama.cpp b%d or newer, and this is b%s. "
+                        "%s, then start again."
+                        % (m["label"], m["min_build"],
+                           s["llama"]["build"] or "?", fix),
+                        severity="warning", timeout=12)
+            return
         if not confirm:
             self.run_request(req)
             return

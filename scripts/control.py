@@ -858,6 +858,7 @@ class Control:
         self._lock = threading.Lock()
         self._slow = None
         self._slow_at = 0.0
+        self._slow_gen = 0
         self._slow_lock = threading.Lock()
         # Not on Unix: a removal never fails there, so nothing is left
         # behind, and a sweep could take a log another kiln tui is writing.
@@ -867,13 +868,19 @@ class Control:
     # ---- state ------------------------------------------------
 
     def invalidate(self):
+        self._slow_gen += 1
         self._slow_at = 0.0
 
     def slow(self):
         with self._slow_lock:
             if self._slow is None or time.time() - self._slow_at > SLOW_TTL:
+                gen = self._slow_gen
                 self._slow = slow_facts(self.plat)
-                self._slow_at = time.time()
+                # Invalidated while this read ran -- a llama.cpp upgrade
+                # finishing mid-read -- so what it read may predate the
+                # change. Read again next time instead of keeping it for
+                # SLOW_TTL; the TUI showed the old build after an upgrade.
+                self._slow_at = time.time() if gen == self._slow_gen else 0.0
             return self._slow
 
     def server(self):
