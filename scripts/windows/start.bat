@@ -491,15 +491,20 @@ echo   API key (paste into Cursor's OpenAI API Key field):
 echo.
 echo     %API_KEY%
 echo.
-echo   Settings ^> Models ^> Base URL   (model name: %ALIAS%)
-echo.
-echo   NOTE: the URL is public and changes on every restart.
-echo   Requests without the API key above are rejected.
-echo.
-if not exist ".kiln\cursor.json" (
-    echo   kiln cursor sets Cursor up, and keeps it on each new tunnel.
+if exist ".kiln\cursor.json" (
+    rem Cursor follows: kiln wrote this URL into it just above, so a
+    rem lazy reader must not be told to paste it.
+    echo   kiln points Cursor at this URL on every start, so there is
+    echo   nothing to paste but the key, and that only once.
+) else (
+    echo   Settings ^> Models ^> Base URL   ^(model name: %ALIAS%^)
     echo.
+    echo   NOTE: the URL changes on every restart. kiln cursor sets
+    echo   Cursor up once and keeps it on each new tunnel.
 )
+echo.
+echo   The URL is public. Requests without the API key are rejected.
+echo.
 echo ============================================================
 echo.
 pause >nul
