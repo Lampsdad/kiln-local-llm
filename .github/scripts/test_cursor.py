@@ -58,10 +58,14 @@ class Sandbox(unittest.TestCase):
         self.copied = []
         self.key = "k" * 48
         self.spawned = []
+        # What the server answers with: kiln start asks, to pick the model.
+        self.info = {"auth": True, "alias": MODELS[0], "ctx": 0,
+                     "vision": False}
         for target, value in (
                 ("cursor_running", lambda db: self.open),
                 ("to_clipboard", lambda text: self.copied.append(text) or True),
-                ("live_server", lambda: (TUNNEL, {"alias": MODELS[0]})),
+                ("live_server", lambda: (TUNNEL, self.info or {})),
+                ("served", lambda: self.info),
                 ("model_names", lambda facts=None: list(MODELS))):
             p = mock.patch.object(cursor, target, value)
             p.start()
@@ -244,6 +248,101 @@ class Following(Sandbox):
         code, _ = self.run_cli("--follow", "not a url")
         self.assertEqual(code, 1)
         self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+
+
+# Cursor's chat as someone left it: another model, with Max mode and a
+# parameter a custom model has no use for.
+CHAT = {"modelName": "grok-4.7", "maxMode": True,
+        "selectedModels": [{"modelId": "grok-4.7", "parameters": [
+            {"id": "reasoning_effort", "value": "high"}]}]}
+
+
+class TheChat(Sandbox):
+    """kiln start puts Cursor's chat on the model it serves, and kiln stop
+    gives the chat back the model it had."""
+
+    def setUp(self):
+        super().setUp()
+        data = json.loads(json.dumps(MINE))
+        data["aiSettings"]["modelConfig"] = {
+            "composer": json.loads(json.dumps(CHAT)),
+            "cmd-k": {"modelName": "default"}}
+        self.write(data)
+
+    def chat(self):
+        return self.read()["aiSettings"]["modelConfig"].get("composer")
+
+    def test_the_chat_starts_on_the_model_being_served(self):
+        code, out = self.kiln_cursor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.chat(), {
+            "modelName": MODELS[0], "maxMode": False,
+            "selectedModels": [{"modelId": MODELS[0], "parameters": []}]})
+        self.assertEqual(self.read()["aiSettings"]["modelConfig"]["cmd-k"],
+                         {"modelName": "default"})
+        self.assertIn("chat starts on %s" % MODELS[0], out)
+
+    def test_stop_gives_it_back_and_start_takes_it_again(self):
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        self.assertEqual(self.chat(), CHAT)
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.chat()["modelName"], MODELS[0])
+        self.kiln_cursor("--off")
+        self.assertEqual(self.chat(), CHAT)
+
+    def test_a_new_start_keeps_your_model_on_record(self):
+        # The second start finds kiln's pick there. Recording that would
+        # lose yours for good.
+        self.kiln_cursor()
+        self.info["alias"] = MODELS[1]
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.chat()["modelName"], MODELS[1])
+        self.run_cli("--unfollow")
+        self.assertEqual(self.chat(), CHAT)
+
+    def test_a_model_you_pick_meanwhile_is_left_alone(self):
+        self.kiln_cursor()
+        data = self.read()
+        data["aiSettings"]["modelConfig"]["composer"] = {"modelName": "mine"}
+        self.write(data)
+        self.run_cli("--unfollow")
+        self.assertEqual(self.chat(), {"modelName": "mine"})
+
+    def test_no_model_served_means_no_pick(self):
+        self.info = None
+        self.kiln_cursor("--url", "https://llm.example.com")
+        self.assertEqual(self.chat(), CHAT)
+
+    def test_a_chat_kiln_made_goes_when_kiln_does(self):
+        data = self.read()
+        del data["aiSettings"]["modelConfig"]["composer"]
+        self.write(data)
+        self.kiln_cursor()
+        self.assertEqual(self.chat()["modelName"], MODELS[0])
+        self.kiln_cursor("--off")
+        self.assertIsNone(self.chat())
+
+    def test_a_cursor_that_never_set_its_chat_up_is_left_so(self):
+        self.write(json.loads(json.dumps(MINE)))
+        self.kiln_cursor()
+        self.assertNotIn("modelConfig", self.read()["aiSettings"])
+
+    def test_status_names_the_chat_model(self):
+        self.kiln_cursor()
+        code, out = self.kiln_cursor("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("%s  (kiln's pick)" % MODELS[0], out)
+
+    def test_an_open_cursor_gets_the_pick_once_it_closes(self):
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        self.open = True
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.chat(), CHAT)
+        self.open = False
+        cursor.apply_pending()
+        self.assertEqual(self.chat()["modelName"], MODELS[0])
 
 
 class WhileCursorIsOpen(Sandbox):

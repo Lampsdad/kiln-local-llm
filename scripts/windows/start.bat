@@ -427,6 +427,9 @@ echo  VRAM in use:
 for /f "usebackq delims=" %%M in (`nvidia-smi "--query-gpu=memory.used,memory.total" "--format=csv,noheader"`) do echo    %%M
 echo.
 
+:: OpenCode and pi start on this model, where kiln has set them up.
+call :clients_follow
+
 :: ---- tunnel ----
 :: KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
 :: can still reach the port. The benchmark in kiln tui sets it, so
@@ -580,6 +583,15 @@ exit /b 0
 if not exist ".kiln\cursor.json" exit /b 0
 call :find_python
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
+exit /b 0
+
+:: Once the server answers: every OpenCode and pi config kiln opencode or
+:: kiln pi set up starts on the model now served. KILN_NO_CLIENTS=1 skips
+:: it; the benchmark sets it. Never fatal, as above.
+:clients_follow
+if defined KILN_NO_CLIENTS exit /b 0
+call :find_python
+if defined PY_EXE %PY_EXE% "%~dp0..\clients.py"
 exit /b 0
 
 :find_python

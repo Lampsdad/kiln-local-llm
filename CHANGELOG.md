@@ -22,6 +22,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Windows menus (item 10), both status boards, OpenCode, pi and
   `kiln tui` all know it.
 
+- **`kiln start` moves Cursor, OpenCode and pi onto the model it
+  serves.** Once you have run `kiln opencode` or `kiln pi`, every start,
+  from `kiln tui` too, rewrites the `kiln` provider for the server it
+  just started and makes that model the default: `model` in OpenCode's
+  config, and `defaultProvider` and `defaultModel` in pi's
+  `settings.json`. The served model is listed at the context window the
+  server actually opened, so a `--no-mtp` start gets the larger window.
+  A config without a `kiln` provider is never touched.
+  `KILN_NO_CLIENTS=1` skips it, and the benchmark sets that. Cursor's
+  chat now starts on the model being served too, once `kiln cursor` has
+  been run. `kiln stop` gives the chat back the model it had before,
+  unless you have picked another since.
+- **From WSL, `kiln opencode` and `kiln pi` set up the Windows side
+  too**, once OpenCode or pi has run on Windows, and `kiln start` keeps
+  both sides in step. Windows reaches the server in WSL at `127.0.0.1`
+  and reads `api_key.txt` through `//wsl.localhost`. `--config` and
+  `--url` still write one side only.
+
+### Changed
+
+- `kiln opencode` and `kiln pi` make the model being served the default.
+  `kiln pi --remove` takes a kiln default out of pi's `settings.json`
+  rather than asking you to change it.
+
 ### Fixed
 
 - **The Unix start scripts warn before serving an abliterated build**,

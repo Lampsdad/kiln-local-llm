@@ -333,11 +333,12 @@ usage() {
    cursor            point Cursor at the model and keep it there across
                      restarts (--off to undo, --status, --print,
                      --url URL for a tunnel of your own)
-   opencode          list the local models in OpenCode on this machine
-                     (--print to preview, --remove to undo,
-                     --url URL to pin the server address)
-   pi                list the local models in pi on this machine
-                     (the same --print, --remove and --url)
+   opencode          list the local models in OpenCode on this machine,
+                     and on Windows too from WSL; each start then moves
+                     it to the model served (--print to preview,
+                     --remove to undo, --url URL to pin the address)
+   pi                the same for pi (the same --print, --remove and
+                     --url)
    self-update       update kiln itself to the newest release
                      (--main to follow every change on main,
                      --check to only report what is available)

@@ -12,6 +12,8 @@
 #    kiln_wait_tunnel_url LOG PID the quick-tunnel address cloudflared
 #                                 prints into LOG, or nothing
 #    kiln_shutdown SERVER CF      the Ctrl+C handler of the start scripts
+#    kiln_clients_follow          start OpenCode and pi on the model now
+#                                 served, where kiln has set them up
 #
 #  Matching llama-server by name stopped every llama-server on the
 #  machine, including another project's and another kiln checkout's on
@@ -72,4 +74,13 @@ kiln_shutdown() {
     kill "$1" 2>/dev/null || true
     if [ -n "${2:-}" ]; then kill "$2" 2>/dev/null || true; fi
     exit 0
+}
+
+# Once the server answers: every OpenCode and pi config `kiln opencode` or
+# `kiln pi` set up starts on the model now served, on both sides of WSL.
+# KILN_NO_CLIENTS=1 skips it; the benchmark sets it. Never fails the
+# caller: the server is up whatever the clients make of it.
+kiln_clients_follow() {
+    [ -z "${KILN_NO_CLIENTS:-}" ] && [ -n "${KILN_PY:-}" ] || return 0
+    "$KILN_PY" scripts/clients.py || true
 }

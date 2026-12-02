@@ -450,7 +450,8 @@ class Run(unittest.TestCase):
                          [["start", "base"], ["start", "base", "--no-mtp"],
                           ["start", "9b"]])
         for c in starts:
-            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1"})
+            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1",
+                                    "KILN_NO_CLIENTS": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
         self.assertEqual(actions, ["stop", "start"] * 3 + ["stop"])

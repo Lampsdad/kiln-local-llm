@@ -12,13 +12,17 @@ probe is stubbed, and the port it probes is one nothing listens on.
 import contextlib
 import io
 import json
+import ntpath
 import os
+import re
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -409,9 +413,189 @@ class ContextTest(Base):
     def test_smaller_live_window_wins(self):
         self.assertEqual(self.ctx_for(65536)["context"], 65536)
 
+    def test_a_start_lists_the_window_it_opened(self):
+        # kiln start writes this again on every start, so the larger
+        # window of a --no-mtp start is safe to use.
+        live = {"auth": True, "alias": "qwen3.8-27b", "ctx": 212992,
+                "vision": False}
+        local = opencode.local_models(live, [], exact=True)
+        self.assertEqual(local[0]["ctx"], 212992)
+
     def test_output_leaves_room_for_input(self):
         limit = self.ctx_for(16384)
         self.assertLess(limit["output"], limit["context"])
+
+
+class DefaultModelTest(Base):
+    def test_the_model_being_served_becomes_the_default(self):
+        self.write_cfg('{"model": "other/foo"}')
+        with serve(FakeLlama) as url:
+            code, out, _ = self.run_cli("--url", url)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(self.read_cfg())["model"],
+                         "kiln/qwen3.8-27b")
+        self.assertIn("It starts on kiln/qwen3.8-27b", out)
+
+    def test_with_no_server_the_default_is_left_alone(self):
+        self.write_cfg('{"model": "other/foo"}')
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertEqual(json.loads(self.read_cfg())["model"], "other/foo")
+
+
+LOCAL = [{"alias": "qwen3.8-27b", "name": "Qwen3.8-27B (local)",
+          "ctx": 163840, "vision": True},
+         {"alias": "qwen3.8-9b", "name": "Qwen3.8-9B (local)",
+          "ctx": 65536, "vision": False}]
+
+
+class FollowTest(Base):
+    """What kiln start does: only a config with a kiln provider moves."""
+
+    def setUp(self):
+        super().setUp()
+        xdg = os.path.join(self.dir, "xdg")
+        p = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg})
+        p.start()
+        self.addCleanup(p.stop)
+        self.cfg = os.path.join(xdg, "opencode", "opencode.json")
+
+    def follow(self):
+        notes = []
+        path = opencode.follow(opencode.here(), "http://127.0.0.1:9/v1",
+                               LOCAL, "qwen3.8-27b", notes)
+        return path, notes
+
+    def test_no_config_is_made(self):
+        self.assertEqual(self.follow()[0], "")
+        self.assertFalse(os.path.exists(self.cfg))
+
+    def test_a_config_kiln_never_wrote_is_left_alone(self):
+        self.write_cfg('{"model": "other/foo", "provider": {"other": {}}}')
+        self.assertEqual(self.follow()[0], "")
+        self.assertEqual(self.read_cfg(),
+                         '{"model": "other/foo", "provider": {"other": {}}}')
+
+    def test_a_kept_config_moves_to_the_model_served(self):
+        self.write_cfg(json.dumps({
+            "model": "other/foo",
+            "provider": {"other": {"x": 1}, "kiln": {"options": {
+                "baseURL": "http://VENGEANCE:8080/v1"}}}}))
+        path, notes = self.follow()
+        self.assertEqual(path, self.cfg)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(doc["model"], "kiln/qwen3.8-27b")
+        self.assertEqual(doc["provider"]["other"], {"x": 1})
+        kiln = doc["provider"]["kiln"]
+        self.assertEqual(kiln["options"]["baseURL"], "http://127.0.0.1:9/v1")
+        self.assertEqual(kiln["models"]["qwen3.8-27b"]["limit"]["context"],
+                         163840)
+        self.assertEqual(sorted(kiln["models"]), ["qwen3.8-27b", "qwen3.8-9b"])
+
+
+def fake_windows(root):
+    """Windows as WSL sees it, with C:\\ at root: it names this side's
+    files //wsl.localhost/Ubuntu/..."""
+    def to_local(p):
+        m = re.match(r"^[A-Za-z]:\\(.*)$", p)
+        return os.path.join(root, *[x for x in m.group(1).split("\\") if x]) \
+            if m else ""
+    home = os.path.join(root, "Users", "me")
+    os.makedirs(home, exist_ok=True)
+    return opencode.Side(
+        "windows", home, lambda name: None, to_local,
+        lambda p: ("\\\\wsl.localhost\\Ubuntu\\"
+                   + p.replace("/", "\\").lstrip("\\")),
+        ntpath)
+
+
+class BothSidesTest(Base):
+    """From WSL, OpenCode on Windows is written too, once it has run there."""
+
+    def setUp(self):
+        super().setUp()
+        self.win = fake_windows(os.path.join(self.dir, "c"))
+        xdg = os.path.join(self.dir, "xdg")
+        for p in (mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}),
+                  mock.patch.object(opencode, "sides",
+                                    lambda: [opencode.here(), self.win])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.here_cfg = os.path.join(xdg, "opencode", "opencode.json")
+        self.win_cfg = os.path.join(self.win.home, ".config", "opencode",
+                                    "opencode.json")
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = opencode.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_windows_is_left_alone_until_opencode_has_run_there(self):
+        self.assertEqual(self.cli()[0], 0)
+        self.assertTrue(os.path.exists(self.here_cfg))
+        self.assertFalse(os.path.exists(os.path.dirname(self.win_cfg)))
+
+    def test_windows_reaches_the_server_and_the_key_in_wsl(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 0)
+        opts = self.read(self.win_cfg)["provider"]["kiln"]["options"]
+        self.assertEqual(opts["baseURL"],
+                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+        self.assertTrue(opts["apiKey"].startswith(
+            "{file://wsl.localhost/Ubuntu/"), opts["apiKey"])
+        self.assertIn("OpenCode (Windows)", out)
+
+    def test_config_and_url_write_this_side_only(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        self.cli("--config", self.cfg)
+        self.cli("--url", "http://127.0.0.1:9/v1")
+        self.assertFalse(os.path.exists(self.win_cfg))
+
+    def test_remove_takes_it_out_of_both(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        self.cli()
+        self.assertEqual(self.cli("--remove")[0], 0)
+        for p in (self.here_cfg, self.win_cfg):
+            self.assertNotIn("provider", self.read(p))
+
+    def test_a_broken_windows_config_stops_nothing_here(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        with open(self.win_cfg, "w") as fh:
+            fh.write("{oops")
+        code, _, err = self.cli()
+        self.assertEqual(code, 1)
+        self.assertIn("on Windows was not changed", err)
+        self.assertIn("kiln", self.read(self.here_cfg)["provider"])
+        with open(self.win_cfg) as fh:
+            self.assertEqual(fh.read(), "{oops")
+
+
+class WindowsFromWslTest(unittest.TestCase):
+    def test_the_environment_is_read_by_upper_case_name(self):
+        text = ("USERPROFILE=C:\\Users\\Zo\u00eb\r\nPath=C:\\a;C:\\b\r\n"
+                "=C:=C:\\\r\n")
+        done = subprocess.CompletedProcess([], 0, text.encode("utf-16-le"), b"")
+        with mock.patch.object(opencode.subprocess, "run",
+                               lambda *a, **kw: done):
+            env = opencode.windows_environ()
+        self.assertEqual(env["USERPROFILE"], "C:\\Users\\Zo\u00eb")
+        self.assertEqual(env["PATH"], "C:\\a;C:\\b")
+        self.assertNotIn("", env)
+
+    def test_no_windows_means_no_other_side(self):
+        with mock.patch.object(opencode, "windows_environ", lambda: {}):
+            self.assertIsNone(opencode.windows_side())
+
+    def test_a_key_windows_cannot_name_is_refused(self):
+        side = opencode.Side("windows", "/nowhere", lambda n: None,
+                             lambda p: "", lambda p: "", ntpath)
+        with self.assertRaises(opencode.Refused):
+            opencode.key_reference(side)
 
 
 if __name__ == "__main__":

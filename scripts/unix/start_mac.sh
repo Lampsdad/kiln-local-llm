@@ -99,6 +99,8 @@ until printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
     fi
 done
 echo "Server is ready."
+# OpenCode and pi start on this model, where kiln has set them up.
+kiln_clients_follow
 
 # ── start cloudflared tunnel ─────────────────────────────────
 # KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN

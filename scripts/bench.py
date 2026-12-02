@@ -16,8 +16,9 @@ and the thing the choice between setups mostly turns on. So this
 measures what Cursor actually gets instead. Each setup is started with
 `kiln start`, exactly as you would start it -- the same script, flags
 and context sizing -- except that KILN_NO_TUNNEL keeps the Cloudflare
-tunnel off, so benchmarking never opens a public URL. Then real
-requests are timed against it:
+tunnel off, so benchmarking never opens a public URL, and
+KILN_NO_CLIENTS leaves OpenCode and pi on the model they were on. Then
+real requests are timed against it:
 
   load        seconds from `kiln start` to the server answering
   context     the window the server actually opened, from /props
@@ -289,6 +290,10 @@ def median(xs):
 #  A run
 # ---------------------------------------------------------------
 
+# How each setup is started: no tunnel, and no client moved onto it.
+BENCH_ENV = {"KILN_NO_TUNNEL": "1", "KILN_NO_CLIENTS": "1"}
+
+
 class Runner:
     """Measures each setup in turn. Blocking: run it in a thread, and
     hear about progress through emit(kind, *details):
@@ -397,7 +402,7 @@ class Runner:
             started = time.time()
             self._offset = 0
             self._job = self.ctl.spawn("start", "Benchmark: " + setup.title,
-                                       setup.args, {"KILN_NO_TUNNEL": "1"})
+                                       setup.args, BENCH_ENV)
             self._wait_ready(started)
             result["load_s"] = round(time.time() - started, 1)
             # Read now, not when the run began: on a machine that has

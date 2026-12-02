@@ -756,10 +756,11 @@ echo   %C_AC%hardware%C_0%                what this GPU can run, and at what con
 echo   %C_AC%cursor%C_0%                  point Cursor at the model and keep it there across
 echo                           restarts ^(%C_AC%--off%C_0% to undo, %C_AC%--status%C_0%, %C_AC%--print%C_0%,
 echo                           %C_AC%--url URL%C_0% for a tunnel of your own^)
-echo   %C_AC%opencode%C_0%                list the local models in OpenCode on this machine
+echo   %C_AC%opencode%C_0%                list the local models in OpenCode on this machine;
+echo                           each start then moves it to the model served
 echo                           %C_AC%--print%C_0% to preview, %C_AC%--remove%C_0% to undo,
 echo                           %C_AC%--url URL%C_0% to pin the server address
-echo   %C_AC%pi%C_0%                      list the local models in pi on this machine
+echo   %C_AC%pi%C_0%                      the same for pi
 echo                           ^(the same %C_AC%--print%C_0%, %C_AC%--remove%C_0% and %C_AC%--url%C_0%^)
 echo   %C_AC%self-update%C_0%             update kiln itself to the newest release
 echo                           %C_AC%--main%C_0% to follow every change on main,

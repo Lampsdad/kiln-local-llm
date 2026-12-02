@@ -195,8 +195,10 @@ On the main screen
   b        benchmark: measure each setup and pick one
   k / u / t  copy the API key / local URL / tunnel URL
   C        point Cursor at the model, and keep it there
-  o        list the models in OpenCode
-  p        list the models in pi
+  o        list the models in OpenCode; each start then
+             moves it to the model served (from WSL, the
+             Windows OpenCode too)
+  p        the same for pi
   i        install llama.cpp, or re-run setup
   g        upgrade llama.cpp (Windows)
   U        update kiln itself
