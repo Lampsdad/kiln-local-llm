@@ -365,8 +365,28 @@ if defined ST_INK_S set "NEED_LABEL=Inkling 2 Mini"
 if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if not defined NEED_LABEL if defined ST_GEMMA_S set "NEED_LABEL=Gemma 4"
 if not defined ST_NEXT if not "%BUILD%"=="0" if %BUILD% LSS %V_MIN_BUILD% set "ST_NEXT=%C_AC%kiln update%C_0%   %NEED_LABEL% needs llama.cpp b%V_MIN_BUILD% or newer"
-if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    serve a model to Cursor"
+if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    start a model"
+:: OpenCode or pi on PATH but never connected: kiln start names them
+:: too. A findstr, not a parse; kiln opencode and kiln pi check.
+if not defined ST_NEXT call :unwired opencode && set "ST_NEXT=%C_AC%kiln opencode%C_0% connect OpenCode (installed here)"
+if not defined ST_NEXT call :unwired pi && set "ST_NEXT=%C_AC%kiln pi%C_0%       connect pi (installed here)"
 if not defined ST_NEXT if not exist ".kiln\cursor.json" set "ST_NEXT=%C_AC%kiln cursor%C_0%   connect Cursor to the server"
+exit /b 0
+
+:: :unwired <opencode|pi>  errorlevel 0 when the tool is on PATH and
+:: its config holds no "kiln" provider, the way kiln opencode and
+:: kiln pi write one.
+:unwired
+where %1 >nul 2>&1 || exit /b 1
+set "UW_CFG="
+if /i "%~1"=="pi" (
+    if defined PI_CODING_AGENT_DIR (set "UW_CFG=!PI_CODING_AGENT_DIR!\models.json") else set "UW_CFG=%USERPROFILE%\.pi\agent\models.json"
+) else (
+    if defined XDG_CONFIG_HOME (set "UW_D=!XDG_CONFIG_HOME!\opencode") else set "UW_D=%USERPROFILE%\.config\opencode"
+    for %%F in (opencode.jsonc opencode.json config.json) do if not defined UW_CFG if exist "!UW_D!\%%F" set "UW_CFG=!UW_D!\%%F"
+)
+if not defined UW_CFG exit /b 0
+findstr /r /c:"\"kiln\" *:" "%UW_CFG%" >nul 2>&1 && exit /b 1
 exit /b 0
 
 :: :probe <variant id> <out var>

@@ -286,12 +286,33 @@ status() {
         echo " Next:  mv llama-bin llama-bin-backup && ./kiln.sh setup"
         echo "        ${gname} needs llama.cpp b${gmin} or newer; this is b${build}."
     elif [ -z "$running" ]; then
-                                 echo " Next:  ./kiln.sh start    serve a model to Cursor"
+                                 echo " Next:  ./kiln.sh start    start a model"
+    elif unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
+    elif unwired pi;        then echo " Next:  ./kiln.sh pi       connect pi (installed here)"
     elif [ -f .kiln/cursor.json ]; then
                                  echo " Server is up. Cursor follows its tunnel."
     else                         echo " Next:  ./kiln.sh cursor   connect Cursor to the server"
     fi
     printf '\n'
+}
+
+# unwired TOOL: TOOL (opencode or pi) is on PATH and its config has no
+# kiln provider, the way kiln opencode and kiln pi write one. A grep,
+# not a parse: the board only suggests, and those commands check.
+unwired() {
+    local cfg
+    command -v "$1" >/dev/null 2>&1 || return 1
+    case "$1" in
+        opencode)
+            local d="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+            cfg="$d/opencode.json"
+            for f in "$d/opencode.jsonc" "$d/opencode.json" "$d/config.json"; do
+                if [ -f "$f" ]; then cfg="$f"; break; fi
+            done ;;
+        pi) cfg="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json" ;;
+        *)  return 1 ;;
+    esac
+    ! grep -q '"kiln"[[:space:]]*:' "$cfg" 2>/dev/null
 }
 
 # No arguments open the TUI. A missing Python, or a non-terminal,

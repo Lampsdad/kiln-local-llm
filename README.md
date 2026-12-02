@@ -215,7 +215,7 @@ to do next:
   tunnel         none
  ------------------------------------------------------------
 
- Next:  kiln start    serve a model to Cursor
+ Next:  kiln start    start a model
 ```
 
 The `Next:` line is the first unmet dependency, so following it
@@ -270,7 +270,7 @@ Fedora/RHEL and calls the right platform script for you:
 ./kiln.sh setup           # llama.cpp, cloudflared, models/; links kiln onto PATH
 ./kiln.sh hardware        # what this GPU can run, and at what context
 ./kiln.sh get both        # download the stock and abliterated weights
-./kiln.sh start           # serve a model to Cursor
+./kiln.sh start           # serve a model (Cursor, OpenCode, pi)
 ./kiln.sh start ablit     # or the abliterated build
 ./kiln.sh stop
 ./kiln.sh key show
