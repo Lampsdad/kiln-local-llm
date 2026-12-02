@@ -105,6 +105,15 @@ THINKING_LEVELS = {"off": "off", "minimal": None, "low": None,
                    "medium": "medium", "high": None, "xhigh": None,
                    "max": None}
 
+# A build whose template reads reasoning_effort (Inkling: none ... max)
+# ignores enable_thinking, so with the provider's settings every pi level
+# came out as the server's own --reasoning-effort, "off" included. Its
+# models get pi's OpenAI-style field instead, and the levels it has.
+EFFORT_COMPAT = {"thinkingFormat": "openai", "supportsReasoningEffort": True}
+EFFORT_LEVELS = {"off": "none", "minimal": None, "low": "low",
+                 "medium": "medium", "high": "high", "xhigh": None,
+                 "max": "max"}
+
 
 # ---------------------------------------------------------------
 #  What to write
@@ -168,7 +177,7 @@ def windows_shell_note(side=None):
 
 
 def model_entry(m):
-    return {
+    entry = {
         "id": m["alias"],
         "name": m["name"],
         "reasoning": True,
@@ -178,6 +187,10 @@ def model_entry(m):
         "maxTokens": opencode.output_budget(m["ctx"]),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
+    if m.get("effort"):
+        entry["thinkingLevelMap"] = dict(EFFORT_LEVELS)
+        entry["compat"] = dict(EFFORT_COMPAT)
+    return entry
 
 
 def provider_block(base_url, models, side=None):

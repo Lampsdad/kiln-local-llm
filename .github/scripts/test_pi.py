@@ -242,6 +242,27 @@ class SchemaTest(Base):
             self.assertEqual(self.run_cli("--url", url)[0], 0)
         self.assertEqual(violations(SCHEMA, json.loads(self.read_cfg())), [])
 
+    def test_inkling_gets_reasoning_effort_levels(self):
+        # Inkling's template ignores Qwen's enable_thinking, so pi's
+        # /thinking did nothing for it (a simulated user found "off"
+        # still thought at medium). Its entry sends reasoning_effort.
+        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"),
+             "w").close()
+        open(os.path.join(self.models,
+                          "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
+             "w").close()
+        self.assertEqual(self.run_cli()[0], 0)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(violations(SCHEMA, doc), [])
+        models = {m["id"]: m for m in doc["providers"]["kiln"]["models"]}
+        ink = models["inkling-2-mini-abliterated"]
+        self.assertEqual(ink["compat"], pi_agent.EFFORT_COMPAT)
+        self.assertEqual(ink["thinkingLevelMap"]["off"], "none")
+        self.assertEqual(ink["thinkingLevelMap"]["low"], "low")
+        qwen = models["qwen3.8-27b"]
+        self.assertNotIn("compat", qwen)
+        self.assertEqual(qwen["thinkingLevelMap"], pi_agent.THINKING_LEVELS)
+
 
 class WriteTest(Base):
     def test_creates_a_fresh_config(self):

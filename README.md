@@ -687,9 +687,9 @@ is not faster than 3.4B active suggests is in `NOTES.md`.
   from 2–2.5 minutes at `high` to 40–50 seconds, and `low` took 22–33.
   `high` passed more of that prompt's tests (two answers at each level),
   so ask for it on a hard problem; a request's own `reasoning_effort`
-  wins. pi's thinking levels do not reach it: pi sends Qwen's
-  `enable_thinking` switch, which Inkling's template ignores, so pi gets
-  `medium`.
+  wins. `kiln pi` gives Inkling's entries pi's OpenAI-style
+  `reasoning_effort`, so pi's `/thinking` levels reach it: `off` sends
+  `none`, and `low`, `medium`, `high` and `max` go as they are.
 - **N-gram speculation instead of a draft head.** `ngram-mod` looks
   for the text being written earlier in the context and drafts from
   there. Checking 8 drafted tokens takes 22 ms against 13 ms for
@@ -927,8 +927,10 @@ restart. Pick a model there, or run `pi --model kiln/qwen3.8-27b`.
   sends llama-server the same settings pi's own provider does.
 - **Every build you have downloaded is listed**, with the context window
   `kiln start` would open for it, the same as for OpenCode.
-- **Thinking is on or off.** `/thinking` offers `off` and `medium`,
-  which turn Qwen's thinking off and on through its chat template.
+- **Thinking levels.** For Qwen, `/thinking` offers `off` and
+  `medium`, which turn its thinking off and on through its chat
+  template. For Inkling it offers `off`, `low`, `medium`, `high` and
+  `max`, sent as `reasoning_effort` (`off` is `none`).
 - **The API key is referenced, not copied.** pi runs `cat` on
   `api_key.txt` for every request it sends to a kiln model, so `kiln key
   rotate` takes effect at once, with no re-run. On Windows pi runs that

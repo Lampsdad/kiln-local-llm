@@ -525,15 +525,17 @@ def local_models(live, notes, exact=False):
         name = fam["label"] + " (local)"
         if fam.get("third_party"):
             name = fam["label"] + " (local, third-party)"
+        # effort: the build takes reasoning_effort (Inkling), not Qwen's
+        # enable_thinking switch, so a client's levels must be sent as that.
         models.append({"alias": fam["alias"], "name": name, "ctx": ctx,
-                       "vision": vision})
+                       "vision": vision, "effort": bool(fam.get("effort"))})
 
     # Someone serving an alias the registry does not know.
     if (live_alias and live.get("ctx")
             and live_alias not in [m["alias"] for m in models]):
         models.append({"alias": live_alias, "name": live_alias + " (local)",
                        "ctx": live["ctx"],
-                       "vision": live.get("vision", False)})
+                       "vision": live.get("vision", False), "effort": False})
 
     if guessed:
         notes.append("Could not read the GPU, so context is set to %dK. Start"
