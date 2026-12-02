@@ -602,14 +602,19 @@ def key_step(rec, always):
     if rec.get("key") == tag:
         if not always:
             return []
-        return ["The API key is the one Cursor already has. If Cursor says",
-                "it is wrong, `kiln key show` prints it."]
+        # kiln cannot read the key Cursor holds (Cursor encrypts it), so
+        # this is only what kiln asked for last time, not a check.
+        return ["kiln asked you to paste this API key into Cursor before.",
+                "If Cursor says the key is wrong, paste it again: Cursor >",
+                "Settings > Models > OpenAI API Key (`kiln key show`",
+                "prints it)."]
     rec["key"] = tag
     where = ("It is on the clipboard." if to_clipboard(key)
              else "`kiln key show` prints it.")
-    return ["One step kiln cannot do for you: paste the API key into",
-            "Cursor > Settings > Models > OpenAI API Key. %s" % where,
-            "You only do this again after `kiln key rotate`."]
+    return ["Paste the API key into Cursor > Settings > Models >",
+            "OpenAI API Key. %s" % where,
+            "kiln cannot do this step for you. You only do it again",
+            "after `kiln key rotate`."]
 
 
 # ---------------------------------------------------------------
@@ -651,6 +656,12 @@ def say(lines):
         print(" " + line if line else "")
 
 
+def wrap(text, indent=""):
+    """text as lines for say(), continuation lines indented."""
+    import textwrap  # noqa: PLC0415
+    return textwrap.wrap(text, width=62, subsequent_indent=indent)
+
+
 def cmd_connect(db, url, dry, wait):
     tunnel, facts = live_server() if not url else ("", served())
     url = normalize(url) if url else tunnel
@@ -687,19 +698,30 @@ def cmd_connect(db, url, dry, wait):
 
     change = {"op": "connect", "db": db, "url": url, "models": models,
               "serving": serving}
+    given = rec.get("key")
     lines = key_step(rec, True)
+    new_key = rec.get("key") != given
     save_record(rec)
+    pick = ("its chat starts on %s." % serving if serving else
+            "pick %s in its model menu." % " or ".join(models))
     if cursor_running(db) and not (wait and wait_here(db)):
         later(change)
-        say(["Cursor is open, so this is made the moment it closes. Open",
-             "it again after that and the models are in its picker."])
-    elif serving:
-        perform(change)
-        say(["Done. Open Cursor: its chat starts on %s." % serving])
+        # Numbered, because it is the one place a step is easy to miss:
+        # Cursor writes its settings back when it quits, so kiln can
+        # only make the change after that. The key goes in first, while
+        # Cursor is still open.
+        steps = [" ".join(lines)] if new_key else []
+        steps += ["Quit Cursor (File > Exit). kiln makes the change the "
+                  "moment it closes; Cursor would undo it otherwise.",
+                  "Open Cursor again: " + pick]
+        say(["Cursor is open. To finish:"])
+        for i, step in enumerate(steps, 1):
+            say(wrap("%d. %s" % (i, step), indent="   "))
+        if new_key:
+            lines = []
     else:
         perform(change)
-        say(["Done. Open Cursor and pick %s in its model menu."
-             % " or ".join(models)])
+        say(["Done. Open Cursor: " + pick])
     if lines:
         print()
         say(lines)

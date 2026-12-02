@@ -381,6 +381,24 @@ class NextStep(unittest.TestCase):
         nothing = {cid: dict(c, here=False)
                    for cid, c in self.clients().items()}
         self.assertIsNone(step(nothing))
+        # A Cursor connect queued behind an open Cursor is unfinished
+        # business, ahead of anything else.
+        waiting = self.clients(cursor=True)
+        waiting["cursor"]["waiting"] = True
+        n = control.next_step("linux", self.LLAMA, self.HAVE, "ready",
+                              None, waiting)
+        self.assertEqual(n["action"], "cursor")
+        self.assertIn("quit it", n["text"])
+
+    def test_cursor_waiting_reads_the_queued_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pending = os.path.join(tmp, "cursor-pending.json")
+            with mock.patch.object(control, "CURSOR_PENDING", pending):
+                self.assertFalse(control.cursor_waiting())
+                for op, want in (("connect", True), ("disconnect", False)):
+                    with open(pending, "w") as fh:
+                        fh.write('{"op": "%s"}' % op)
+                    self.assertEqual(control.cursor_waiting(), want, op)
 
 
 class Clients(unittest.TestCase):

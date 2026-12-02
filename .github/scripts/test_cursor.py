@@ -422,6 +422,23 @@ class TheKey(Sandbox):
         with open(cursor.RECORD) as fh:
             self.assertNotIn(self.key, fh.read())
 
+    def test_an_open_cursor_gets_numbered_steps_key_first(self):
+        # A simulated first-timer missed "quit Cursor" in a paragraph.
+        self.open = True
+        _, out = self.kiln_cursor("--no-wait")
+        flat = " ".join(out.split())
+        self.assertIn("To finish:", out)
+        self.assertLess(flat.index("1. Paste the API key"),
+                        flat.index("2. Quit Cursor"))
+        self.assertIn("3. Open Cursor again", flat)
+        # The second time the key is not a step, and kiln does not claim
+        # to know Cursor holds it.
+        _, out = self.kiln_cursor("--no-wait")
+        flat = " ".join(out.split())
+        self.assertIn("1. Quit Cursor", flat)
+        self.assertNotIn("already has", flat)
+        self.assertIn("asked you to paste this API key", flat)
+
 
 class FindingCursor(unittest.TestCase):
     def test_from_wsl_it_is_the_windows_cursor(self):

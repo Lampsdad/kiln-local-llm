@@ -37,6 +37,7 @@ care who else holds it.
 
 import codecs
 import glob
+import json
 import os
 import re
 import shutil
@@ -65,6 +66,8 @@ CF_EXE_WINDOWS = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
 CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
 # Left by `kiln cursor`: Cursor is set up and follows the tunnel.
 CURSOR_RECORD = os.path.join(ROOT, ".kiln", "cursor.json")
+# What kiln cursor queues while Cursor is open (cursor.PENDING).
+CURSOR_PENDING = os.path.join(ROOT, ".kiln", "cursor-pending.json")
 TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
                     re.I)
 
@@ -503,6 +506,13 @@ def next_step(plat, llama, models, state, rec, clients=None):
             return {"action": "cursor", "label": "Cursor",
                     "text": "Connect Cursor to the server"}
         return None
+    # Cursor half set up comes first: the user is in the middle of it,
+    # and "nothing to do" would be wrong until Cursor has been quit.
+    cur = clients.get("cursor") or {}
+    if cur.get("waiting"):
+        return {"action": "cursor", "label": "Cursor",
+                "text": "Finish connecting Cursor: quit it, then open it "
+                        "again"}
     # The coding tools on this machine that kiln is not wired into yet,
     # in the order a local-first user reaches for them. One at a time:
     # each n wires one, and the line moves on to the next.
@@ -516,6 +526,17 @@ def next_step(plat, llama, models, state, rec, clients=None):
 
 
 CLIENT_ORDER = ("opencode", "pi", "cursor")
+
+
+def cursor_waiting():
+    """True while a connect is queued for Cursor to close: kiln cursor or
+    kiln start found it open, and Cursor writes its settings back when it
+    quits, so the change waits for that."""
+    try:
+        with open(CURSOR_PENDING, encoding="utf-8") as fh:
+            return json.load(fh).get("op") == "connect"
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def _read_or_empty(load, path):
@@ -556,7 +577,8 @@ def client_facts(cursor_here=False):
                "wired": pi_agent.PROVIDER_ID in (pi.get("providers") or {}),
                "starts_on": pi_on},
         "cursor": {"label": "Cursor", "here": bool(cursor_here),
-                   "wired": os.path.exists(CURSOR_RECORD), "starts_on": ""},
+                   "wired": os.path.exists(CURSOR_RECORD), "starts_on": "",
+                   "waiting": cursor_waiting()},
     }
 
 

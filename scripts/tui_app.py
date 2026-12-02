@@ -1052,6 +1052,8 @@ class KilnApp(App):
             if not c["wired"]:
                 line.append("not connected, %s" % self.CLIENT_KEYS[cid],
                             style="dim")
+            elif c.get("waiting"):
+                line.append("quit Cursor to finish", style=color["warning"])
             elif not live or cid == "cursor":
                 line.append("✓", style=color["success"])
             elif c["starts_on"] == "kiln/" + live:
