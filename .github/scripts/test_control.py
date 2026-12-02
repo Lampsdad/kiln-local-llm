@@ -210,6 +210,23 @@ class FindingTheServer(unittest.TestCase):
         # answered with its own kind of 401.
         self.assertEqual([a is not None for a in seen], [False, True])
 
+    def test_a_guarded_server_is_asked_with_the_key_from_then_on(self):
+        # b12608 guards /health and logs every keyless probe as an
+        # invalid key, and kiln tui probes every 3 s.
+        seen = []
+        port = self.serve((200, '{"status": "ok"}'), guarded=True, seen=seen)
+        root = "http://127.0.0.1:%d" % port
+        for _ in range(3):
+            self.assertEqual(control.llama_health(root, KEY), 200)
+        self.assertEqual([a is not None for a in seen],
+                         [False, True, True, True])
+
+    def test_a_port_with_nothing_on_it_is_asked_bare_again(self):
+        root = "http://127.0.0.1:%d" % _free_port()
+        control._KEYED.add(root)
+        self.assertEqual(control.llama_health(root, KEY), 0)
+        self.assertNotIn(root, control._KEYED)
+
 
 def _free_port():
     s = socket.socket()
@@ -334,6 +351,94 @@ class NextStep(unittest.TestCase):
                               [{"id": "base", "quant": ""},
                                {"id": "9b", "quant": "Q8_0"}], "stopped", None)
         self.assertEqual(n["variant"], "9b")
+
+    def test_start_names_the_model_not_a_client(self):
+        n = control.next_step("linux", self.LLAMA,
+                              [{"id": "base", "quant": "UD-Q5_K_XL",
+                                "label": "Qwen3.8-27B"}], "stopped", None)
+        self.assertEqual(n["text"], "Start Qwen3.8-27B")
+
+    @staticmethod
+    def clients(**wired):
+        return {cid: {"label": cid, "here": True,
+                      "wired": wired.get(cid, False), "starts_on": ""}
+                for cid in control.CLIENT_ORDER}
+
+    def test_a_ready_server_walks_the_tools_found_here(self):
+        def step(clients):
+            n = control.next_step("linux", self.LLAMA, self.HAVE, "ready",
+                                  None, clients)
+            return n and n["action"]
+        self.assertEqual(step(self.clients()), "opencode")
+        self.assertEqual(step(self.clients(opencode=True)), "pi")
+        self.assertEqual(step(self.clients(opencode=True, pi=True)), "cursor")
+        self.assertIsNone(step(self.clients(opencode=True, pi=True,
+                                            cursor=True)))
+        # A tool that is not on this machine is never suggested.
+        only_cursor = self.clients()
+        only_cursor["opencode"]["here"] = only_cursor["pi"]["here"] = False
+        self.assertEqual(step(only_cursor), "cursor")
+        nothing = {cid: dict(c, here=False)
+                   for cid, c in self.clients().items()}
+        self.assertIsNone(step(nothing))
+
+
+class Clients(unittest.TestCase):
+    def test_status_reads_end_to_end(self):
+        # Every helper status() calls, run for real once: a shadowed or
+        # renamed helper fails here, not as a TUI that never gets past
+        # "Reading this machine...".
+        with mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
+            s = control.Control().status()
+        for k in ("clients", "next", "server", "models", "llama"):
+            self.assertIn(k, s)
+        self.assertEqual(set(s["clients"]), set(control.CLIENT_ORDER))
+
+    def test_each_tool_is_read_from_its_own_config(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            pi_dir = os.path.join(tmp, "pi")
+            env = {"XDG_CONFIG_HOME": tmp, "PI_CODING_AGENT_DIR": pi_dir}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(control.shutil, "which",
+                                      lambda name: None), \
+                    mock.patch.object(control, "CURSOR_RECORD",
+                                      os.path.join(tmp, "cursor.json")):
+                c = control.client_facts(cursor_here=True)
+                self.assertEqual({k: (v["here"], v["wired"])
+                                  for k, v in c.items()},
+                                 {"opencode": (False, False),
+                                  "pi": (False, False),
+                                  "cursor": (True, False)})
+                os.makedirs(os.path.join(tmp, "opencode"))
+                with open(os.path.join(tmp, "opencode", "opencode.json"),
+                          "w") as fh:
+                    json.dump({"model": "kiln/qwen3.8-27b",
+                               "provider": {"kiln": {}}}, fh)
+                os.makedirs(pi_dir)
+                with open(os.path.join(pi_dir, "models.json"), "w") as fh:
+                    json.dump({"providers": {"kiln": {}}}, fh)
+                with open(os.path.join(pi_dir, "settings.json"), "w") as fh:
+                    json.dump({"defaultProvider": "kiln",
+                               "defaultModel": "inkling-2-mini"}, fh)
+                open(control.CURSOR_RECORD, "w").close()
+                c = control.client_facts(cursor_here=True)
+                self.assertEqual(c["opencode"]["starts_on"],
+                                 "kiln/qwen3.8-27b")
+                self.assertEqual(c["pi"]["starts_on"], "kiln/inkling-2-mini")
+                self.assertTrue(all(v["here"] and v["wired"]
+                                    for v in c.values()))
+
+    def test_a_broken_config_reads_as_not_connected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "opencode"))
+            with open(os.path.join(tmp, "opencode", "opencode.json"),
+                      "w") as fh:
+                fh.write("{ not json")
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}):
+                c = control.client_facts()
+            self.assertTrue(c["opencode"]["here"])
+            self.assertFalse(c["opencode"]["wired"])
 
 
 class Output(unittest.TestCase):

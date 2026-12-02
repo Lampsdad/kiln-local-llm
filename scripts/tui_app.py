@@ -194,11 +194,11 @@ On the main screen
   l        start with or without the Cloudflare tunnel
   b        benchmark: measure each setup and pick one
   k / u / t  copy the API key / local URL / tunnel URL
-  C        point Cursor at the model, and keep it there
-  o        list the models in OpenCode; each start then
-             moves it to the model served (from WSL, the
-             Windows OpenCode too)
+  o        connect OpenCode: once, and every start then
+             makes the model served its default (from WSL,
+             the Windows OpenCode too)
   p        the same for pi
+  C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
   g        upgrade llama.cpp (Windows)
   U        update kiln itself
@@ -767,13 +767,15 @@ class KilnApp(App):
         Binding("d", "download", "Download"),
         Binding("b", "benchmark", "Benchmark"),
         Binding("k", "copy('key')", "Copy key"),
-        Binding("u", "copy('url')", "Copy URL"),
+        Binding("u", "copy('url')", "Copy URL", show=False),
         Binding("t", "copy('tunnel')", "Copy tunnel", show=False),
         Binding("m", "toggle_mtp", "MTP on/off", show=False),
         Binding("l", "toggle_local", "Tunnel on/off", show=False),
-        Binding("C", "simple('cursor')", "Cursor", show=False),
-        Binding("o", "simple('opencode')", "OpenCode", show=False),
-        Binding("p", "simple('pi')", "pi", show=False),
+        # On the footer: a user of OpenCode or pi never sees Cursor's
+        # name and would not think to open help for these.
+        Binding("o", "simple('opencode')", "OpenCode"),
+        Binding("p", "simple('pi')", "pi"),
+        Binding("C", "simple('cursor')", "Cursor"),
         Binding("i", "simple('setup')", "Setup", show=False),
         Binding("g", "simple('update')", "Upgrade llama.cpp", show=False),
         Binding("U", "simple('self-update')", "Update kiln", show=False),
@@ -1009,6 +1011,9 @@ class KilnApp(App):
             if hint:
                 value.append("   " + hint, style="dim")
             rows.append((name, value))
+        clients = self.clients_line(s, color)
+        if clients is not None:
+            rows.append(("Clients", clients))
         if self.narrow:
             rows.append(("Machine", self.machine_line(s)))
         parts = [head, facts(rows)]
@@ -1020,6 +1025,39 @@ class KilnApp(App):
             parts.append(Text(text % (srv["port"], srv["port"]),
                               style=color["error"]))
         self.query_one("#server", Static).update(Group(*parts))
+
+    CLIENT_KEYS = {"opencode": "o", "pi": "p", "cursor": "C"}
+
+    def clients_line(self, s, color):
+        """One line on the coding tools found here: which are wired to
+        kiln, and whether each starts on the model being served. None
+        when none of them is on this machine."""
+        clients = s.get("clients") or {}
+        srv = s["server"]
+        live = srv["alias"] if srv["state"] == "ready" else ""
+        line = Text()
+        for cid in control.CLIENT_ORDER:
+            c = clients.get(cid)
+            if not c or not c["here"]:
+                continue
+            if len(line):
+                line.append("  ·  ")
+            line.append(c["label"] + " ")
+            if not c["wired"]:
+                line.append("not connected, %s" % self.CLIENT_KEYS[cid],
+                            style="dim")
+            elif not live or cid == "cursor":
+                line.append("✓", style=color["success"])
+            elif c["starts_on"] == "kiln/" + live:
+                line.append("✓ " + live, style=color["success"])
+            else:
+                # kiln start moves it; this one was started outside kiln,
+                # or by a kiln without that.
+                line.append("starts on %s, %s to fix"
+                            % (c["starts_on"] or "its own default",
+                               self.CLIENT_KEYS[cid]),
+                            style=color["warning"])
+        return line if len(line) else None
 
     def machine_line(self, s):
         """The machine panel in one line, for a narrow terminal."""

@@ -55,6 +55,7 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import hardware  # noqa: E402  (the registry and the sizing arithmetic)
 import opencode  # noqa: E402  (what is on disk, and what answers on the port)
+import pi_agent  # noqa: E402  (whether pi is wired to kiln)
 
 WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
@@ -211,7 +212,17 @@ def slow_facts(plat):
                     "cores": hardware.detect_cores(),
                     "ram_mib": hardware.detect_ram_mib()},
         "recommend": rec,
+        "cursor_here": cursor_installed(),
     }
+
+
+def cursor_installed():
+    """True when Cursor has run on this machine (from WSL: on Windows)."""
+    try:
+        import cursor  # noqa: PLC0415 -- only the board needs it
+        return bool(cursor.find_db())
+    except Exception:  # noqa: BLE001 -- unknown is "not here"
+        return False
 
 
 def _exists(name):
@@ -363,17 +374,31 @@ def roots(plat, port):
     return out
 
 
+# Addresses where llama-server has answered a keyless /health with its
+# own 401. Builds that guard /health (b12608 does) log "unauthorized:
+# Invalid API Key" for every keyless probe, which from the TUI's poll
+# was one warning every 3 s in server.log. Once a server has identified
+# itself this way, later probes send the key first. Any probe that finds
+# nothing there forgets the address, so whatever takes the port next is
+# asked without the key again.
+_KEYED = set()
+
+
 def llama_health(root, key):
     """200 serving, 503 loading -- but only when it is llama-server that
     answers, judged by its replies rather than by the port being open.
-    0 for nothing, or for some other program. The key is sent only when an
-    older llama-server asks for it, which is after it has identified itself."""
-    status, body = opencode._get(root + "/health", "")
+    0 for nothing, or for some other program. The key is sent only when a
+    llama-server asks for it, which is after it has identified itself."""
+    sent = key if key and root in _KEYED else ""
+    status, body = opencode._get(root + "/health", sent)
     doc = opencode._json(body)
     if status == 401 and opencode._auth_error(doc):
-        status, body = opencode._get(root + "/health", key)
-        doc = opencode._json(body)
+        _KEYED.add(root)
+        if not sent:
+            status, body = opencode._get(root + "/health", key)
+            doc = opencode._json(body)
     if not isinstance(doc, dict):
+        _KEYED.discard(root)
         return 0
     if status == 200 and doc.get("status") == "ok":
         return 200
@@ -443,9 +468,11 @@ def first_on_disk(models):
     return next((f for f in START_ORDER if f in have), "")
 
 
-def next_step(plat, llama, models, state, rec):
+def next_step(plat, llama, models, state, rec, clients=None):
     """The board's "Next:" line: the first unmet dependency, so following
-    it repeatedly walks an empty checkout to a served model."""
+    it repeatedly walks an empty checkout to a served model, and then to
+    each coding tool on this machine wired up to it. clients is
+    client_facts(); without it only Cursor is suggested."""
     if not llama["installed"]:
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
@@ -464,12 +491,73 @@ def next_step(plat, llama, models, state, rec):
                 "label": "Download",
                 "text": "Download the weights this GPU is sized for"}
     if state == "stopped":
-        return {"action": "start", "variant": first_on_disk(models),
-                "label": "Start", "text": "Serve a model to Cursor"}
-    if state == "ready" and not os.path.exists(CURSOR_RECORD):
-        return {"action": "cursor", "label": "Cursor",
-                "text": "Connect Cursor to the server"}
+        first = first_on_disk(models)
+        label = next((m.get("label") for m in models if m["id"] == first),
+                     "") or "a model"
+        return {"action": "start", "variant": first,
+                "label": "Start", "text": "Start %s" % label}
+    if state != "ready":
+        return None
+    if clients is None:
+        if not os.path.exists(CURSOR_RECORD):
+            return {"action": "cursor", "label": "Cursor",
+                    "text": "Connect Cursor to the server"}
+        return None
+    # The coding tools on this machine that kiln is not wired into yet,
+    # in the order a local-first user reaches for them. One at a time:
+    # each n wires one, and the line moves on to the next.
+    for cid in CLIENT_ORDER:
+        c = clients.get(cid)
+        if c and c["here"] and not c["wired"]:
+            return {"action": cid, "label": c["label"],
+                    "text": "Connect %s (found on this machine)"
+                            % c["label"]}
     return None
+
+
+CLIENT_ORDER = ("opencode", "pi", "cursor")
+
+
+def _read_or_empty(load, path):
+    """A config, or {} when it is missing or unreadable. The status poll
+    only reports; kiln opencode and kiln pi say what is wrong."""
+    try:
+        return load(path)[0]
+    except Exception:  # noqa: BLE001 -- a broken file is not wired
+        return {}
+
+
+def client_facts(cursor_here=False):
+    """The coding tools kiln can wire up from here: whether each is on
+    this machine, whether kiln is wired into it, and the model it starts
+    on. Two small files and a PATH lookup each, so cheap enough for the
+    status poll. Whether Cursor is here is a slow fact: from WSL, finding
+    it runs cmd.exe."""
+    oc_path = opencode.config_path(None)
+    oc = _read_or_empty(opencode.load_config, oc_path)
+    pi_path = pi_agent.config_path(None)
+    pi = _read_or_empty(pi_agent.load_config, pi_path)
+    pi_set = _read_or_empty(pi_agent.load_settings,
+                            pi_agent.settings_path(pi_path))
+    pi_on = ("%s/%s" % (pi_set.get("defaultProvider"),
+                        pi_set.get("defaultModel"))
+             if pi_set.get("defaultProvider") and pi_set.get("defaultModel")
+             else "")
+    return {
+        "opencode": {"label": "OpenCode",
+                     "here": bool(shutil.which("opencode"))
+                     or os.path.isfile(oc_path),
+                     "wired": opencode.PROVIDER_ID in (oc.get("provider")
+                                                       or {}),
+                     "starts_on": oc.get("model") or ""},
+        "pi": {"label": "pi",
+               "here": bool(shutil.which("pi"))
+               or os.path.isdir(pi_agent.agent_dir()),
+               "wired": pi_agent.PROVIDER_ID in (pi.get("providers") or {}),
+               "starts_on": pi_on},
+        "cursor": {"label": "Cursor", "here": bool(cursor_here),
+                   "wired": os.path.exists(CURSOR_RECORD), "starts_on": ""},
+    }
 
 
 # ---------------------------------------------------------------
@@ -777,8 +865,10 @@ class Control:
         key = opencode.read_key()
         server = server_facts(self.plat, self.port, key)
         busy = self.blocking(server["state"])
+        clients = client_facts(slow.get("cursor_here"))
         out = dict(slow)
         out.update({
+            "clients": clients,
             "platform": self.plat,
             "disk_free_gb": round(hardware.detect_free_disk_mib(ROOT) / 1024),
             "models": models,
@@ -787,7 +877,7 @@ class Control:
             "key": {"present": bool(key),
                     "masked": key[:6] + "\u2026" + key[-4:] if key else ""},
             "next": next_step(self.plat, slow["llama"], models,
-                              server["state"], rec),
+                              server["state"], rec, clients),
             "start_default": first_on_disk(models),
             "busy": busy.summary() if busy else None,
             "features": {"update": allowed("update", self.plat)},
