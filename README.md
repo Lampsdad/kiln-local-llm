@@ -30,6 +30,7 @@ folder.
 [Choosing a build](#choosing-a-build) ·
 [Gemma 4 (opt-in)](#gemma-4-opt-in) ·
 [Inkling 2 Mini (opt-in)](#inkling-2-mini-opt-in) ·
+[Qwen4-35B-A3B (opt-in)](#qwen4-35b-a3b-opt-in) ·
 [Choosing a quant](#choosing-a-quant) ·
 [Using with Cursor](#using-with-cursor) ·
 [Using with OpenCode](#using-with-opencode) ·
@@ -457,8 +458,8 @@ default.
 
 Two variants of the 27B are wired up. `kiln start` shows both, marks
 which are on disk, and downloads the one you pick. (The smaller
-distills are [above](#the-smaller-models), and Gemma 4 and Inkling 2
-Mini are [below](#gemma-4-opt-in).)
+distills are [above](#the-smaller-models), and Gemma 4, Inkling 2
+Mini and Qwen4-35B-A3B are [below](#gemma-4-opt-in).)
 
 | | Stock | Abliterated |
 |---|---|---|
@@ -690,6 +691,113 @@ is not faster than 3.4B active suggests is in `NOTES.md`.
 - **Plain sampling**: temperature 1.0 with top-p and top-k off. That is
   the checkpoint's own `generation_config.json`, and what unsloth
   recommends.
+
+---
+
+## Qwen4-35B-A3B (opt-in)
+
+Qwen's [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)
+(Apache-2.0, released 2026-12-03) is a fourth opt-in line: a 35B
+mixture of experts with 3B parameters active per token. It has an MTP
+head and takes images, and its native window is 1M tokens. Like
+Gemma and Inkling, **kiln never picks it for you**: a bare `kiln get`
+never fetches it, and a bare `kiln start` runs it only when it is the
+only model on disk. Otherwise it runs when you name it:
+
+```bat
+kiln get qwen4-35b        :: sized to this GPU, like any other build
+kiln start qwen4-35b
+```
+
+| Variant | Model | What it is | Cursor model name |
+|---|---|---|---|
+| `qwen4-35b` | Qwen4-35B-A3B | mixture of experts, 3B active, MTP and vision; 32 GB and up | `qwen4-35b-a3b` |
+
+The weights come from ggml-org's first conversion, now
+[`ggml-org/Qwen4-35B-A3B-GGUF-old`](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old):
+`Q8_0`, `Q6_K` and an imatrix `Q4_K_M`, plus a Q8_0 or Q4_K_M MTP head
+and a BF16 vision projector. A day after release, ggml-org put a
+reconversion under the original name. It splits each quant into three
+files, and so do unsloth's UD quants, in their own way. `kiln get`
+fetches one file per quant, so it can take neither yet. bartowski's
+quants are single files down to `IQ1_M`, which is what a 24 GB card
+would need, but they come without an MTP head.
+
+**It needs llama.cpp b12969 or newer**, the first build with
+[#33626](https://github.com/ggml-org/llama.cpp/pull/33626). On Windows
+that is `kiln update`. On macOS and Linux, `mv llama-bin
+llama-bin-backup && ./kiln.sh setup`. `kiln start` refuses an older
+build before it stops the running server.
+
+**What each card runs, if you ask for Qwen4-35B-A3B**
+
+| Card | Model | Quant | MTP | Vision | Context |
+|---|---|---|---|---|---|
+| 12 GB | — | — | — | — | does not fit |
+| 16 GB | — | — | — | — | does not fit |
+| 24 GB | — | — | — | — | does not fit |
+| 32 GB | Qwen4-35B-A3B | `Q4_K_M` | q8_0 | bf16 | 200K |
+| 48 GB | Qwen4-35B-A3B | `Q8_0` | q8_0 | bf16 | 260K |
+
+`python scripts/hardware.py --table qwen4` prints the per-quant
+matrix. On 32 GB, `kiln start qwen4-35b --no-mtp` trades the head for
+352K. Only the 32 GB row was loaded; the 48 GB row is the same
+arithmetic, not measured.
+
+**Measured on the 5090** at b12973 (WSL, CUDA 13.5), `Q4_K_M`, with
+Qwen3.8-27B and Inkling on the same build for comparison.
+`bench.py --thorough`:
+
+| Setup | Context | Prefill t/s | Generate t/s | At 32K deep | VRAM |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B, MTP | 200K | 2,490 | 195 | 148 | 29.2 GB |
+| Qwen4-35B-A3B, no MTP | 352K | 3,493 | 188 | 154 | 29.4 GB |
+| Qwen3.8-27B `UD-Q5_K_XL`, MTP | 112K | 1,890 | 123 | 81 | 30.1 GB |
+| Qwen3.8-27B, no MTP | 200K | 1,892 | 67 | 60 | 30.9 GB |
+| Inkling 2 Mini `IQ4_NL` | 144K | 1,025 | 116 | 112 | 23.6 GB |
+
+The benchmark's prompt continues raw source code, on which the MTP head
+gets 39% of its drafts accepted, so it shows the head as a tie. Through
+the chat API it wins: writing new code ran 233–250 t/s against 189–192
+without it, and rewriting code 266–268 against 198–201 (52–65%
+accepted). So kiln keeps the head by default.
+
+It found a password hidden in a 165K-token prompt, which it read at
+2,223 t/s. Tool calls with `tool_choice` set to `auto` and to
+`required` came back as proper tool calls, a tool result round-trip
+worked, and it described an image correctly.
+
+**How it differs:**
+
+- **Sparse attention, and a small cache.** Of its 40 layers, 30 are
+  linear-attention (Gated DeltaNet, a fixed state) and 10 attend, each
+  query reading at most 2,048 tokens that an indexer picks. Only those
+  10 keep a cache: 13.6 KB a token with the indexer's keys, against
+  34 KB for Qwen3.8-27B. That is why it fits twice the window.
+- **A 14–22 GB n-gram table that stays on disk.** The model looks up
+  bigram and trigram embeddings in a table of 160 million rows (20B
+  parameters). llama.cpp maps it and reads the rows it needs, so it
+  costs neither VRAM nor resident RAM, only disk space: `Q4_K_M` is a
+  36 GB file of which 21.6 GB goes to the GPU.
+- **Its compute buffer grows with context**: about 4 KB a token at
+  `--ubatch-size 512`, and more at 1024. So, like Inkling, **Qwen4 runs
+  at `--ubatch-size 512`** on both platforms. 1024 prefilled no faster.
+- **Thinking levels are `xhigh`, `high`, `low` and `off`.** The template
+  thinks at `high` by default, and kiln leaves it there. On a coding
+  prompt, `off` answered in 15–19 s, `low` in 47–92 s, and `high` and
+  `xhigh` in about 2 minutes.
+  One `high` run spent its whole 32K-token budget thinking. **A client
+  that sends `reasoning_effort` as `medium`, `minimal` or `max` gets a
+  400 error** from llama-server, because the template has no such
+  level. Send `low`, `high`, `xhigh` or `none` instead. As a template
+  argument, `"reasoning_effort": "off"` is a 500; turn thinking off with
+  the request field (`"reasoning_effort": "none"`) or with
+  `enable_thinking: false`, which is what pi sends.
+- **Sampling**: Qwen's thinking-mode values, the same as Qwen3.8.
+- **Not yet tried in Cursor.** Tool calls, vision and thinking were
+  checked through the API, but what `reasoning_effort` Cursor sends is
+  unknown. If it sends `medium`, every request fails with the 400
+  above.
 
 ---
 
@@ -962,7 +1070,7 @@ NOTES.md               why the tuned constants are what they are
 | `install.bat` | One-time setup: llama.cpp binaries, cloudflared, `models/`. Takes the newest CUDA build of the newest bNNNN release, with its matching cudart. |
 | `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. |
 | `download.bat` | Weights + MTP head + vision projector, for one build. Resumable. |
-| `launch.bat` | Model picker: every build, Qwen, Gemma and Inkling, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
+| `launch.bat` | Model picker: every build, Qwen, Gemma, Inkling and Qwen4, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. |
 | `probe_hardware.ps1` | Fallback sizer for machines without Python. `hardware.py` is the normal path. |
 | `benchmark.bat` | Quant speed, ubatch sweep, KV precision, throughput vs depth. |

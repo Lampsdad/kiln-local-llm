@@ -476,6 +476,11 @@ class ModelRows(unittest.TestCase):
     def test_nothing_that_loads_stays_none(self):
         self.assertIsNone(self.rows(12288)["inkling-mini"]["get"])
 
+    def test_qwen4_row_offers_32_gb_and_up(self):
+        get = self.rows(32607)["qwen4-35b"]["get"]
+        self.assertEqual((get["quant"], get["ctx"]), ("Q4_K_M", 204800))
+        self.assertIsNone(self.rows(24564)["qwen4-35b"]["get"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

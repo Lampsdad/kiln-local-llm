@@ -95,9 +95,9 @@ PY="$KILN_PY"
 . "$UNIX/lib_server.sh"
 
 # Every family the registry knows. Qwen3.8 is what kiln picks for
-# you; Gemma 4 and Inkling 2 Mini run when named, or when one of them
-# is all that is on disk.
-VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini"
+# you; Gemma 4, Inkling 2 Mini and Qwen4 run when named, or when one
+# of them is all that is on disk.
+VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, qwen4-35b"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -239,6 +239,13 @@ status() {
         [ -e "$f" ] || continue
         printf '  %-14s %s\n' "Inkling 2 Mini" "$(basename "$f")"; found=1; inkling=1
     done
+    # Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
+    # mmproj-Qwen4-*, and Qwen3.8's files never start with Qwen4.
+    local qwen4=0
+    for f in ./models/Qwen4-35B-A3B-*.gguf; do
+        [ -e "$f" ] || continue
+        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$(basename "$f")"; found=1; qwen4=1
+    done
     [ "$found" = 0 ] && printf '  %-14s %s\n' "weights" "none         ./kiln.sh get"
 
     printf ' %s\n' '------------------------------------------------------------'
@@ -272,6 +279,10 @@ status() {
     if [ "$inkling" = 1 ]; then
         _min="$(min_build_of inkling-mini)"
         if [ "${_min:-0}" -gt "$gmin" ]; then gmin="$_min"; gname="Inkling 2 Mini"; fi
+    fi
+    if [ "$qwen4" = 1 ]; then
+        _min="$(min_build_of qwen4-35b)"
+        if [ "${_min:-0}" -gt "$gmin" ]; then gmin="$_min"; gname="Qwen4-35B-A3B"; fi
     fi
     if   [ ! -x "$bin" ];   then echo " Next:  ./kiln.sh setup    install llama.cpp"
     elif [ "$found" = 0 ];  then echo " Next:  ./kiln.sh get      download the weights"
@@ -355,6 +366,8 @@ usage() {
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
                           and up. Opt-in. Needs llama.cpp b12600+.
+   qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
+                          32 GB and up. Opt-in. Needs llama.cpp b12969+.
 
 USAGE
 }

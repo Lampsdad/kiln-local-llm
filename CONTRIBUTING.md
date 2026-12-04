@@ -100,7 +100,7 @@ entries are the template for a new architecture. NOTES.md says how
 their sizing was measured. Load a new architecture at two contexts and
 two ubatch sizes before trusting the arithmetic. Inkling 2 Mini's
 compute buffer turned out to grow with context times ubatch, and only
-a load showed it.
+a load showed it. Qwen4-35B-A3B's grows with context too.
 `.github/scripts/test_hardware.py` checks that the new entry's files
 do not collide with an existing one.
 

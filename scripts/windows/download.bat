@@ -88,6 +88,7 @@ echo     [6] Gemma 4 26B-A4B          Google, MoE with 4B active, fast
 echo     [7] Gemma 4 12B              Google, dense, 12-16 GB
 echo     [8] Gemma 4 E4B              Google, small, weak at tool calls
 echo     [9] Inkling 2 Mini           Thinking Machines, MoE, 32 GB and up
+echo    [10] Qwen4-35B-A3B            Qwen's newest, MoE, 32 GB and up
 echo.
 echo      * = fits this machine best
 echo.
@@ -102,8 +103,11 @@ echo.
 echo   9 is Inkling 2 Mini, also opt-in: vision, no MTP head, and it
 echo   needs llama.cpp b12600 or newer.
 echo.
+echo   10 is Qwen4-35B-A3B, also opt-in: MTP head and vision, and it
+echo   needs llama.cpp b12969 or newer.
+echo.
 set "VCHOICE="
-set /p VCHOICE="Enter choice [1-9] (default=recommended): "
+set /p VCHOICE="Enter choice [1-10] (default=recommended): "
 if not defined VCHOICE (
     set "WANT=%REC_FAMILY%"
     if not defined WANT set "WANT=base"
@@ -117,6 +121,7 @@ if "!VCHOICE!"=="6" set "WANT=gemma-26b"
 if "!VCHOICE!"=="7" set "WANT=gemma-12b"
 if "!VCHOICE!"=="8" set "WANT=gemma-e4b"
 if "!VCHOICE!"=="9" set "WANT=inkling-mini"
+if "!VCHOICE!"=="10" set "WANT=qwen4-35b"
 
 :have_variant
 call "%~dp0lib_variants.bat" "%WANT%"

@@ -17,7 +17,7 @@
 # The base/ablit fallback below exists for one case: Python missing
 # on a machine that already has the weights (someone copied the GGUFs
 # in by hand). It covers the two original 27B variants only -- every
-# other family (9b, 4b, Gemma 4, Inkling) is Python-path only, because you
+# other family (9b, 4b, Gemma 4, Inkling, Qwen4) is Python-path only, because you
 # cannot have downloaded it without Python in the first place.
 
 _kiln_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -136,7 +136,7 @@ if [ -z "$V_ID" ]; then
         *)
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
             echo "       Use base, ablit, 9b, 4b, gemma-31b, gemma-26b," >&2
-            echo "       gemma-12b, gemma-e4b or inkling-mini." >&2
+            echo "       gemma-12b, gemma-e4b, inkling-mini or qwen4-35b." >&2
             echo "       (All but base and ablit need python3 on PATH.)" >&2
             exit 1
             ;;

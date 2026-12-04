@@ -278,6 +278,119 @@ all; that was not tested here. One consequence rests on the single
 13.4 data point: a Linux driver at 13.0–13.3 now gets the 13.5 build,
 where setup used to give it 12.8.
 
+## Qwen4-35B-A3B
+
+**Why opt-in.** Same reason as Gemma and Inkling: nobody has measured
+its coding quality in Cursor against Qwen3.8-27B. Also, llama.cpp
+merged the architecture (#33626, `qwen4exp`) the day the model came
+out.
+
+**Why ggml-org's `-old` repo.** The model was added from
+`ggml-org/Qwen4-35B-A3B-GGUF` as first published. On 2026-12-04 ggml-org
+renamed that repo `Qwen4-35B-A3B-GGUF-old` and published a
+reconversion under the original name: `Q8_0` and `Q4_K` only, without
+an imatrix, the n-gram table at IQ4_NL, a Q8_0 projector, and each
+quant split into three files. kiln's downloader fetches one file per
+quant, so the registry points at `-old`. The four files measured here
+(`Q4_K_M`, both MTP heads, the projector) match `-old` by sha256, so
+everything below holds. If ggml-org
+deletes `-old`, `kiln get qwen4-35b` breaks.
+
+The ways out: teach `kiln get` to fetch a split quant, which covers
+ggml-org's reconversion and unsloth's UD quants (weights and n-gram
+table as two files in a subfolder). Or use bartowski's, which are
+single files from `IQ1_M` (21.8 GB) to `Q6_K`. Those are what 24 GB
+cards need, since `Q4_K_M` here puts 21.6 GB on the GPU. bartowski
+has no MTP head, and whether another repo's head pairs with their
+quants is untested.
+
+**Sizing.** 30 of the 40 layers are Gated DeltaNet, with a fixed state.
+The other 10 are Qwen Sparse Attention, and only those keep a cache:
+2 KV heads × 256, plus the indexer's 128-wide keys, raw and pooled 4:1.
+At q8_0 that is 10,880 + 2,720 = 13,600 B a token. The `hardware.py`
+comment has the arithmetic.
+
+The n-gram table is `per_layer_token_embd`, 160M rows × 128. It takes
+14.1 GB in `Q4_K_M` (Q5_0) and 21.8 GB in `Q6_K` and `Q8_0`.
+llama.cpp's lazy loader (`--lazy-mode auto`, for tensors over 4 GiB)
+maps it and prefetches rows as tokens need them, so it never takes
+VRAM. The registry carries it as `host_bytes`, which the GPU sizing
+subtracts. On the 5090 at b12973 (CUDA 13.5, WSL), `Q4_K_M`, MiB:
+
+| Context | ubatch | Extras | Weights | KV + indexer | Compute | nvidia-smi delta |
+|---|---|---|---|---|---|---|
+| 32K | 512 | — | 20,628 | 425 | 192 | 21,871 |
+| 128K | 256 | — | 20,628 | 1,700 | 424 | 23,387 |
+| 128K | 512 | — | 20,628 | 1,700 | 571 | 23,519 |
+| 128K | 1024 | — | 20,628 | 1,700 | 850 | 23,816 |
+| 512K | 512 | — | 20,628 | 6,800 | 2,072 | 30,142 |
+| 512K | 1024 | — | 20,628 | 6,800 | 3,039 | 31,104 |
+| 128K | 512 | MTP q8_0 + vision | +1,399 | +320 | +295 | 26,796 |
+| 512K | 512 | MTP q8_0 + vision | +1,399 | +1,280 | +1,021 | 31,105 |
+
+The compute buffer grows with context: 4,003 B a token at ubatch 512
+and 5,837 at 1024. That is not linear in ubatch, so Qwen4 pins 512, as
+Inkling pins 256, and `ubatch_ctx_bytes = 8` is the 512 slope per row,
+rounded up. 512 costs no prefill: `llama-bench` pp8192 ran 3,731 t/s at
+512 and 3,474 at 1024. The MTP head keeps an f16 cache for its one
+attention layer (2,560 B a token), and its compute grows 1,937 B a
+token. That makes `draft_ctx_bytes = 4,608`.
+
+The cross-check was kiln's own 32 GB plan: 200K, MTP q8_0, BF16
+vision. The whole card sat at 29,116 MiB, desktop included, and at
+29,629 after a 165K-token prompt. Only `Q4_K_M` was loaded. The `Q8_0`
+row for 48 GB is the same arithmetic.
+
+**Minimum build.** #33626 merged as b12969. Everything here ran on
+b12973.
+
+**Thinking levels.** The template knows `xhigh`, `high`, `low` and
+`off`, and defaults to `high`. One coding prompt: an ISO-8601 duration
+parser with tests, max_tokens 32K, MTP on, two runs each. Each answer's
+parser was run on the same 8 values and 4 malformed inputs:
+
+| Effort | Time | Output tokens | Score |
+|---|---|---|---|
+| `off` | 15–19 s | 3.1–3.7K | 11/12; the other run's code imports pytest |
+| `low` | 47–92 s | 8.8–17K | 11/12, 12/12 |
+| `high` | 109–119 s | 21–33K | 10/12; the other run thought for all 32K tokens and gave no answer |
+| `xhigh` | 120–129 s | 23–25K | 12/12, 10/12 |
+
+Two runs a level don't separate the levels' quality. So kiln leaves the
+default, `high`, and sets no `effort`, unlike Inkling's `medium`.
+Revisit this if `high` hits its token cap in real Cursor use.
+
+What a request can send, on b12973:
+
+| Request | Result |
+|---|---|
+| `"reasoning_effort"`: `none`, `low`, `high`, `xhigh` | OK |
+| `"reasoning_effort"`: `medium`, `minimal`, `max` | 400: not one of the template's levels |
+| `chat_template_kwargs.enable_thinking`: `true` / `false` | OK (what pi sends) |
+| `chat_template_kwargs.reasoning_effort`: `"off"` | 500: the template raises "Conflicting thinking settings", because llama-server also passes `enable_thinking=true` |
+
+Server capabilities list `reasoning_effort_levels` as `low`, `high`,
+`xhigh`. If Cursor sends `medium`, every request will fail. Check that
+before calling Qwen4 Cursor-ready.
+
+**MTP.** `bench.py --thorough` shows the head as a wash: 195 t/s with
+it, 189 without, 39% of drafts accepted. Its prompt continues raw
+source, so the head rarely guesses right. Through the chat API,
+thinking off, two runs each:
+
+| Prompt | MTP | No MTP | Accepted |
+|---|---|---|---|
+| write new code | 233–250 t/s | 189–192 t/s | 52–54% |
+| rewrite given code | 266–268 t/s | 198–201 t/s | 64–65% |
+
+That is +25–33%, so the head stays on by default, and 32 GB gets 200K
+with it rather than 352K without.
+
+**Baselines on the same build.** Qwen3.8-27B `UD-Q5_K_XL` prefilled at
+1,890 t/s on b12973, against about 3,100 on b11669. That was not
+investigated. If it is a regression, it is upstream and it is not
+Qwen4's.
+
 ## cmd.exe traps found the hard way
 
 An audit pass on 2026-09-01 turned these up. All were latent in shipped

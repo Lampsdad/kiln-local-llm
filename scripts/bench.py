@@ -179,7 +179,8 @@ def runs_uncensored(status, preferred=""):
 
 
 def line_of(variant):
-    """The model line a family belongs to: "qwen", "gemma" or "inkling"."""
+    """The model line a family belongs to: "qwen", "gemma", "inkling"
+    or "qwen4"."""
     return hardware.MODELS.get(variant, {}).get("group", "qwen")
 
 

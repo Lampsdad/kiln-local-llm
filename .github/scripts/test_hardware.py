@@ -138,19 +138,23 @@ class Registry(unittest.TestCase):
                 self.assertEqual(fam["mtp_heads"], {}, fid)
         self.assertEqual([f for f in M if M[f].get("ngram")], ["inkling-mini"])
 
-    def test_only_inkling_pins_a_ubatch(self):
+    def test_only_a_growing_compute_buffer_pins_a_ubatch(self):
         # Everything else launches at the start script's own ubatch, which
-        # its sizing (COMPUTE_BUF_MIB) already assumes.
+        # its sizing (COMPUTE_BUF_MIB) already assumes. Inkling and Qwen4
+        # have a compute buffer that grows with context, sized for one
+        # ubatch, so they launch at that one.
         pinned = [f for f in M if keys(["--variant", f])["V_UBATCH"]]
-        self.assertEqual(pinned, ["inkling-mini"])
+        self.assertEqual(pinned, ["inkling-mini", "qwen4-35b"])
         for fid in M:
-            if fid != "inkling-mini":
+            if fid not in pinned:
                 self.assertEqual(hardware.ctx_bytes(M[fid]), M[fid]["kv_bytes"])
+            else:
+                self.assertGreater(M[fid]["ubatch_ctx_bytes"], 0, fid)
 
 
 class OptIn(unittest.TestCase):
     def test_opt_in_lines_are_never_picked_for_you(self):
-        self.assertTrue(set(GEMMA) | {"inkling-mini"} <= set(OPT_IN))
+        self.assertTrue(set(GEMMA) | {"inkling-mini", "qwen4-35b"} <= set(OPT_IN))
         for vram in range(6000, 98000, 1024):
             plan = hardware.recommend(vram)
             if plan:
@@ -195,6 +199,23 @@ class OptIn(unittest.TestCase):
             self.assertEqual(pick(), "inkling-mini")
             open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
             self.assertEqual(pick(), "4b")
+
+    def test_disk_pick_runs_qwen4_only_when_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            # Its head and projector are not weights.
+            for extra in ("mtp-Qwen4-35B-A3B-Q8_0.gguf",
+                          "mmproj-Qwen4-35B-A3B-BF16.gguf"):
+                open(os.path.join(tmp, extra), "w").close()
+            self.assertEqual(pick(), "")
+            open(os.path.join(tmp, "Qwen4-35B-A3B-Q4_K_M.gguf"), "w").close()
+            self.assertEqual(pick(), "qwen4-35b")
+            # Opt-in: Inkling, then Qwen3.8, come first.
+            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
+            self.assertEqual(pick(), "inkling-mini")
+            open(os.path.join(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+            self.assertEqual(pick(), "base")
 
 
 class Sizing(unittest.TestCase):
@@ -261,6 +282,61 @@ class Sizing(unittest.TestCase):
         self.assertEqual(v["V_MMPROJ_FILES"],
                          "mmproj-Inkling-2-Mini-BF16.gguf "
                          "mmproj-Inkling-2-Mini-Q8_0.gguf")
+
+    def test_qwen4_per_card(self):
+        # The README's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
+        # 200K NOTES.md says loaded on the 5090 at 29,116 MiB.
+        fam = M["qwen4-35b"]
+        self.assertEqual(hardware.ctx_bytes(fam), 13600 + 512 * 8)
+        want = {CARD_32: ("Q4_K_M", "q8_0", "bf16", 204800),
+                49140: ("Q8_0", "q8_0", "bf16", 266240)}
+        for vram, expect in want.items():
+            plan = hardware.plan_for(vram, "qwen4-35b")
+            self.assertEqual((plan["quant"], plan["mtp"], plan["mmproj"],
+                              plan["ctx"]), expect, vram)
+        # ggml-org's smallest puts 20,628 MiB on the GPU before any context.
+        self.assertIsNone(hardware.recommend(CARD_24, family="qwen4-35b"))
+
+    def test_qwen4_weights_leave_the_ngram_table_on_disk(self):
+        fam = M["qwen4-35b"]
+        q4 = dict(fam["quants"])["Q4_K_M"]
+        self.assertEqual(hardware.gpu_mib(fam, "Q4_K_M", q4),
+                         hardware.mib(q4) - 13428)
+        for quant, _ in fam["quants"]:
+            self.assertIn(quant, fam["host_bytes"])
+
+    def test_qwen4_window_is_not_cut_at_256k(self):
+        # --size-model used to cap every family at 262144 whatever its own
+        # max_ctx. Qwen4's native window is 1M.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Qwen4-35B-A3B-Q4_K_M.gguf")
+            with open(path, "wb") as fh:
+                fh.truncate(dict(M["qwen4-35b"]["quants"])["Q4_K_M"])
+            ctx = int(keys(["--size-model", path, "--vram", "49140"])["CTX"])
+            self.assertGreater(ctx, 262144)
+            self.assertLessEqual(ctx, 1048576)
+            # Families whose window is 256K stay there.
+            path = os.path.join(tmp, "Qwen3.8-4B-Q4_K_M.gguf")
+            with open(path, "wb") as fh:
+                fh.truncate(2783446304)
+            self.assertEqual(int(keys(["--size-model", path, "--vram",
+                                       "49140"])["CTX"]), 262144)
+
+    def test_qwen4_launches_with_its_own_flags(self):
+        v = keys(["--variant", "qwen4-35b"])
+        self.assertEqual(v["V_SAMPLING"],
+                         "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0")
+        self.assertEqual(v["V_REASONING"], "")
+        self.assertEqual(v["V_EFFORT"], "")     # the template knows no medium
+        self.assertEqual(v["V_MIN_BUILD"], "12969")
+        self.assertEqual(v["V_UBATCH"], "512")
+        self.assertEqual(v["V_NGRAM"], "")
+        self.assertEqual(v["V_MTP"], "1")
+        self.assertEqual(v["V_MTP_FILES"],
+                         "mtp-Qwen4-35B-A3B-Q8_0.gguf "
+                         "mtp-Qwen4-35B-A3B-Q4_K_M.gguf")
+        self.assertEqual(v["V_MMPROJ_FILES"], "mmproj-Qwen4-35B-A3B-BF16.gguf")
+        self.assertEqual(v["V_ALIAS"], "qwen4-35b-a3b")
 
     def test_e4b_weights_leave_the_embeddings_in_ram(self):
         fam = M["gemma-e4b"]

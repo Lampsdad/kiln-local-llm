@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Qwen4-35B-A3B, opt-in.** `kiln get qwen4-35b` and `kiln start
+  qwen4-35b` serve Qwen's Qwen4-35B-A3B: a 35B mixture of experts with
+  3B active, an MTP head, vision, and a 1M-token native window. Like
+  Gemma and Inkling, kiln never picks it on its own. The weights are
+  ggml-org's first conversion (`Q8_0`, `Q6_K` and `Q4_K_M`), which now
+  lives in its `-old` repo. Its 14–22 GB n-gram table
+  stays on disk, read on demand, so `Q4_K_M` takes 21.6 GB of VRAM and
+  32 GB cards are the floor: they get `Q4_K_M` with the MTP head and
+  vision at 200K (352K with `--no-mtp`). On the 5090 that generated
+  195 t/s in `bench.py`, and 233–268 t/s through the chat API with the
+  head on (189–201 without), against 123 for Qwen3.8-27B with MTP. Its
+  compute buffer grows with context, so it launches at `--ubatch-size
+  512`. It needs llama.cpp b12969 or newer. The template's thinking
+  levels are `xhigh`, `high`, `low` and `off`; llama-server answers 400
+  to a request that sends `reasoning_effort: "medium"`. The Windows
+  menus have it as item 10, and `hardware.py --table qwen4` prints its
+  per-card plan. `hardware.py --max-ctx` now defaults to each family's
+  own window instead of a flat 256K, which would have capped Qwen4's
+  352K and 260K plans.
+
 ## [1.3.0] — 2026-11-21
 
 ### Added

@@ -52,7 +52,7 @@ Usage:
     hardware.py --detect                 what is in this machine
     hardware.py --recommend              what to download and run on it
     hardware.py --size-model PATH [...]  context for a file already on disk
-    hardware.py --table [gemma|inkling]  the README matrix
+    hardware.py --table [gemma|inkling|qwen4]  the README matrix
 """
 
 import argparse
@@ -601,6 +601,131 @@ MODELS.update({
     },
 })
 
+# --- Qwen4: opt-in -----------------------------------------------
+#
+# Qwen4-35B-A3B (Apache-2.0, released 2026-12-03): a 35B mixture of
+# experts with 3B active, 8 of 256 experts plus a shared one, a 1-layer
+# MTP head, vision, and a 1M native window. Opt-in like Gemma and
+# Inkling: in no FAMILY_ORDER, so it runs when named: kiln start
+# qwen4-35b.
+#
+# From ggml-org's first conversion. On 2026-12-04 ggml-org renamed it
+# Qwen4-35B-A3B-GGUF-old and put a reconversion under the old name:
+# Q8_0 and Q4_K only, the n-gram table at IQ4_NL, each quant split in
+# three files. The downloader fetches one file a quant, so it cannot
+# take those, nor unsloth's UD quants (weights and n-gram table as two
+# files in a subfolder). bartowski's are single files down to IQ1_M,
+# which is what a 24 GB card would need, but come with no MTP head.
+# Everything below was measured on the -old files (sha256 checked).
+# Its smallest, Q4_K_M, puts 20,628 MiB on the GPU before any context.
+#
+# Of its 40 layers, 30 are Gated DeltaNet (fixed recurrent state) and
+# 10 are Qwen Sparse Attention: 2 KV heads x 256, each query reading at
+# most 2,048 tokens picked by an indexer. Only those 10 keep a cache,
+# and in full, one cell per token, plus the indexer's keys (128 wide,
+# raw and pooled 4:1), both in the --cache-type-k type:
+#
+#   kv_bytes = 10 x 2 x 256 x 2 (K+V) x 34/32 = 10,880
+#            + 10 x 128 x 2 (raw + pooled) x 34/32 = 2,720
+#            = 13,600
+#
+# The n-gram table (per_layer_token_embd, 160M rows x 128) is 14-22 GB
+# but never reaches the GPU: llama.cpp maps it and reads rows on demand
+# (--lazy-mode auto, for tensors over 4 GiB). So it is host_bytes, and
+# with page cache it costs neither VRAM nor resident RAM.
+#
+# The compute buffer grows with context, from the indexer's scores
+# over every cached token: 4,003 B per token at ubatch 512, 5,837 at
+# 1024 (3,030 at 256, by one point). Not linear in ubatch, so Qwen4
+# pins ubatch 512 and the per-row figure is that slope over 512,
+# rounded up:
+#
+#   ubatch_ctx_bytes = 8   (4,096 B a token at ubatch 512)
+#
+# 512 costs no prefill: llama-bench pp8192 ran 3,731 t/s at 512 and
+# 3,474 at 1024 (b12973).
+#
+# The MTP head keeps its own cache for its one QSA layer, in f16 (kiln
+# passes no draft cache type): 2,048 B a token plus 512 for its
+# indexer. Its compute buffer grows 1,937 B a token at ubatch 512.
+#
+#   draft_ctx_bytes = 2,560 + 2,048 = 4,608
+#   draft_mib       = 128   (52 MiB of compute that does not grow,
+#                            7 MiB of recurrent snapshots)
+#
+# Its file counts in full though 515 MiB of it (token_embd) stays in
+# RAM, which is margin.
+#
+# Measured on the 5090 at b12973 (CUDA 13.5, WSL), Q4_K_M, MiB:
+#
+#   context ubatch extras        weights  KV+idx  compute  smi delta
+#   32K     512    -              20,628     425      192     21,871
+#   128K    512    -              20,628   1,700      571     23,519
+#   128K    1024   -              20,628   1,700      850     23,816
+#   512K    512    -              20,628   6,800    2,072     30,142
+#   512K    1024   -              20,628   6,800    3,039     31,104
+#   128K    512    MTP q8 + mm    +1,399     +320     +295     26,796
+#   512K    512    MTP q8 + mm    +1,399   +1,280   +1,021     31,105
+#
+# The recurrent state was 63 MiB, 70 with the MTP head. The projector
+# adds its 861 MiB file and a 248 MiB compute buffer, which the slack
+# in COMPUTE_BUF_MIB (192 MiB used of 2,048) covers. kiln's 200K plan
+# on 32 GB (MTP q8_0 + vision) used 29,116 MiB with the desktop's 765,
+# and 29,629 after a 165K-token prompt.
+#
+# Sampling: Qwen's thinking-mode values, as for Qwen3.8. The template
+# thinks by default (reasoning_effort "high") and knows xhigh, high,
+# low and off; llama-server answers 400 to "medium", "minimal" or
+# "max". kiln leaves the default; see NOTES.md for the timings.
+#
+# min_build: #33626 is b12969.
+QWEN4_REPO = "ggml-org/Qwen4-35B-A3B-GGUF-old"
+
+MODELS.update({
+    "qwen4-35b": {
+        "group": "qwen4",
+        "label": "Qwen4-35B-A3B",
+        "repo": QWEN4_REPO,
+        "prefix": "Qwen4-35B-A3B",
+        "alias": "qwen4-35b-a3b",
+        "params": "35B-A3B",
+        "uncensored": False,
+        "kv_bytes": 13600,
+        "ubatch": 512,
+        "ubatch_ctx_bytes": 8,
+        "state_mib": 72,
+        "max_ctx": 1048576,
+        "draft_mib": 128,
+        "draft_ctx_bytes": 4608,
+        "spec_n_max": 3,
+        "sampling": QWEN_SAMPLING,
+        "reasoning": "",
+        "min_build": 12969,
+        "mtp_heads": {
+            "q8_0":   _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+                             2018664448),
+            "q4_k_m": _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
+                             1288913120),
+        },
+        "mmproj": {
+            "bf16": _extra(QWEN4_REPO, "mmproj-Qwen4-35B-A3B-BF16.gguf",
+                           902822368),
+        },
+        # The n-gram embedding table, per_layer_token_embd, read from
+        # disk on demand: Q8_0 in Q8_0 and Q6_K, Q5_0 in Q4_K_M.
+        "host_bytes": {
+            "Q8_0": 21760487424, "Q6_K": 21760487424,
+            "Q4_K_M": 14080315392,
+        },
+        "quants": [
+            ("Q8_0",   59402710432),
+            ("Q6_K",   51009596832),
+            ("Q4_K_M", 36007915136),
+        ],
+        "min_quality": 2,       # Q4_K_M; the whole ladder is usable
+    },
+})
+
 # Derived rather than written down twice: a family has MTP or vision
 # exactly when it lists a head or a projector to load.
 for _fam in MODELS.values():
@@ -617,16 +742,17 @@ FAMILY_ORDER = ["base", "9b", "4b"]
 # on purpose; see its entry.
 GEMMA_ORDER = ["gemma-31b", "gemma-26b", "gemma-12b"]
 INKLING_ORDER = ["inkling-mini"]
+QWEN4_ORDER = ["qwen4-35b"]
 SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
-            "inkling": INKLING_ORDER}
+            "inkling": INKLING_ORDER, "qwen4": QWEN4_ORDER}
 
 # The family `kiln start` runs when none is named and several are on
 # disk: best first, so it is the one you would have picked by hand.
-# Qwen first: Gemma and Inkling are opt-in, so each runs on its own
-# only when it is all there is.
+# Qwen3.8 first: Gemma, Inkling and Qwen4 are opt-in, so each runs on
+# its own only when it is all there is.
 DISK_ORDER = ["base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-              "inkling-mini"]
+              "inkling-mini", "qwen4-35b"]
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README
@@ -871,7 +997,7 @@ def _score(fam, quant_idx, mtp_id, mmproj_id, ctx):
     return (
         1 if mtp_id else 0,
         n - quant_idx,
-        {"q8_0": 2, "q4_0": 1}.get(mtp_id, 0),
+        {"q8_0": 2, "q4_0": 1, "q4_k_m": 1}.get(mtp_id, 0),
         {"f16": 2, "bf16": 2, "q8_0": 1}.get(mmproj_id, 0),
         ctx,
     )
@@ -1293,11 +1419,13 @@ def _fmt_ctx(ctx):
 def cmd_table(args):
     """The README matrix, generated from the same arithmetic the
     launcher uses -- so the docs cannot drift from the code.
-    --table gemma and --table inkling print those sections instead."""
+    --table gemma, inkling and qwen4 print those sections instead."""
     if args.table == "gemma":
         return _gemma_table()
     if args.table == "inkling":
         return _line_table(INKLING_ORDER, "Inkling 2 Mini")
+    if args.table == "qwen4":
+        return _line_table(QWEN4_ORDER, "Qwen4-35B-A3B")
     _matrices(FAMILY_ORDER)
 
     # The matrix above fixes the MTP head at q8_0 and vision at f16.
@@ -1404,9 +1532,9 @@ def main():
     g.add_argument("--recommend", action="store_true")
     g.add_argument("--size-model", metavar="PATH")
     g.add_argument("--table", nargs="?", const="qwen",
-                   choices=["qwen", "gemma", "inkling"],
-                   help="the README matrix; gemma or inkling for the "
-                        "opt-in lines")
+                   choices=["qwen", "gemma", "inkling", "qwen4"],
+                   help="the README matrix; gemma, inkling or qwen4 for "
+                        "the opt-in lines")
     g.add_argument("--variant", metavar="ID",
                    help="emit V_* registry fields for one family")
     g.add_argument("--quants", metavar="ID",
@@ -1425,7 +1553,9 @@ def main():
                    help="only recommend official Qwen weights")
     p.add_argument("--mtp", default="", help="MTP head path, for --size-model")
     p.add_argument("--mmproj", default="", help="mmproj path, for --size-model")
-    p.add_argument("--max-ctx", type=int, default=262144)
+    # 0: the family's own max_ctx. A fixed 262144 here capped Qwen4,
+    # whose native window is 1M, at 256K on any card.
+    p.add_argument("--max-ctx", type=int, default=0)
     p.add_argument("--disk-path", default=".")
     p.add_argument("--models-dir", default=MODELS_DIR,
                    help="where to look, for --pick-on-disk")
