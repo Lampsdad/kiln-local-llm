@@ -236,6 +236,50 @@ class ShutdownHandler(Sandbox):
         self.assertIsNone(tunnel.poll())
 
 
+@unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
+class TunnelRefused(Sandbox):
+    """Cloudflare answers a burst of quick-tunnel requests with HTTP 429. A
+    simulated user hit it on four starts out of five and was told only to
+    check cloudflared.log."""
+
+    def failed(self, log_text):
+        log = os.path.join(self.tmp, "cf.log")
+        with open(log, "w") as fh:
+            fh.write(log_text)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'kiln_tunnel_failed "$2" 8080', "-", LIB, log],
+                           cwd=self.tmp, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.tmp, ".kiln", "tunnel-error")) as fh:
+            return r.stdout, fh.read()
+
+    def test_a_429_is_named_and_kept_for_the_board(self):
+        out, kept = self.failed(
+            "INF Requesting new quick Tunnel on trycloudflare.com...\n"
+            "quick tunnel provisioning failed with status 429: [10000] "
+            "Tunnelstore request failed\n")
+        self.assertIn("HTTP 429", out)
+        self.assertIn("kiln start", out)
+        self.assertIn("localhost:8080", out)
+        self.assertIn("HTTP 429", kept)
+
+    def test_anything_else_quotes_cloudflared(self):
+        # "429" inside an id is not a refusal.
+        out, kept = self.failed("connector id 74291ab\nERR failed to dial\n")
+        self.assertNotIn("HTTP 429", out)
+        self.assertIn("failed to dial", kept)
+
+    def test_ctrl_c_turns_cursor_following_off(self):
+        server = self.spawn("server", "sleep", "300")
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'kiln_cursor_unfollow() { echo UNFOLLOWED; }; '
+                            'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("UNFOLLOWED", r.stdout)
+
+
 class StartScripts(unittest.TestCase):
     SCRIPTS = ("start_linux.sh", "start_mac.sh", "start_fedora.sh")
 
@@ -250,7 +294,12 @@ class StartScripts(unittest.TestCase):
                 self.assertNotIn("sleep 12", text)
                 self.assertNotIn("grep -o 'https", text)
                 self.assertIn("kiln_wait_tunnel_url", text)
-                self.assertIn("WARNING: the tunnel URL has not appeared", text)
+                # A start without a URL says why, and each start clears
+                # the last one's reason before trying.
+                self.assertIn('kiln_tunnel_failed "$CF_LOG" "$PORT"', text)
+                self.assertIn('rm -f "$KILN_TUNNEL_ERROR"', text)
+                self.assertLess(text.index('rm -f "$KILN_TUNNEL_ERROR"'),
+                                text.index("KILN_NO_TUNNEL"))
 
     def test_stops_its_own_server_by_port(self):
         for f in self.SCRIPTS:

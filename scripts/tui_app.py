@@ -1013,7 +1013,7 @@ class KilnApp(App):
             head.append("  %s  ·  %s context%s" % (
                 srv["alias"], kctx(srv["ctx"]),
                 "  ·  vision" if srv["vision"] else ""))
-        tunnel = srv["tunnel"] or (
+        tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
             "cloudflared not installed, so no public URL"
             if not s["cloudflared"] else
             "opens with the server" if srv["state"] == "stopped" else "none")

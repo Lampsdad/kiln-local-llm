@@ -289,6 +289,11 @@ status() {
                                  echo " Next:  ./kiln.sh start    start a model"
     elif unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
     elif unwired pi;        then echo " Next:  ./kiln.sh pi       connect pi (installed here)"
+    elif [ -f .kiln/cursor.json ] && [ -f .kiln/tunnel-error ]; then
+        # The start's tunnel failed (Cloudflare 429, say): Cursor points
+        # nowhere until a start gets one.
+        echo " Server is up, but there is no tunnel for Cursor: $(cut -c1-120 .kiln/tunnel-error)"
+        echo " Next:  ./kiln.sh start    restart to try for a tunnel"
     elif [ -f .kiln/cursor.json ]; then
                                  echo " Server is up. Cursor follows its tunnel."
     else                         echo " Next:  ./kiln.sh cursor   connect Cursor to the server"

@@ -98,6 +98,8 @@ until printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
     fi
 done
 echo "Server is ready."
+# A reason left by the last start that had no tunnel; this one may.
+rm -f "$KILN_TUNNEL_ERROR"
 # OpenCode and pi start on this model, where kiln has set them up.
 kiln_clients_follow
 
@@ -140,8 +142,7 @@ if [ -n "$TUNNEL_URL" ]; then
 else
     # A URL left from an earlier tunnel is for a process that is gone.
     rm -f ./cloudflared.url
-    echo "WARNING: the tunnel URL has not appeared. Check $CF_LOG."
-    echo "The API is reachable at http://localhost:$PORT/v1"
+    kiln_tunnel_failed "$CF_LOG" "$PORT"
 fi
 fi
 # Cursor follows the tunnel once `kiln cursor` has been run here.
@@ -149,6 +150,8 @@ if [ -f ./cloudflared.url ]; then
     kiln_cursor_follow "$(cat ./cloudflared.url)"
 fi
 
+# Without a tunnel Cursor has nothing to paste the key next to.
+if [ ! -f "$KILN_TUNNEL_ERROR" ]; then
 echo
 echo "============================================================"
 echo "  API key (paste into Cursor's OpenAI API Key field):"
@@ -162,6 +165,7 @@ if [ ! -f .kiln/cursor.json ]; then
     echo "  \`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
 fi
 echo "============================================================"
+fi
 echo
 echo "Press Ctrl+C to stop everything."
 

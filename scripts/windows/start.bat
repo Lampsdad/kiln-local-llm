@@ -431,6 +431,9 @@ echo.
 call :clients_follow
 
 :: ---- tunnel ----
+:: Why the last start got no tunnel, for kiln tui and kiln status; this
+:: start may get one.
+del /q ".kiln\tunnel-error" >nul 2>&1
 :: KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
 :: can still reach the port. The benchmark in kiln tui sets it, so
 :: measuring a setup never puts a server on the internet.
@@ -467,12 +470,30 @@ call :sleep 3
 set /a TTRIES+=1
 findstr "https://.*trycloudflare\.com" "%CF_LOG%" >nul 2>&1
 if not errorlevel 1 goto got_tunnel
+:: Cloudflare answers a burst of quick-tunnel requests with HTTP 429, and
+:: cloudflared gives up at once: no point waiting out the two minutes.
+findstr /c:"status 429" /c:"Tunnelstore request failed" "%CF_LOG%" >nul 2>&1
+if not errorlevel 1 goto tunnel_refused
 if %TTRIES% GEQ 40 (
+    if not exist .kiln mkdir .kiln
+    > ".kiln\tunnel-error" echo cloudflared gave no URL in two minutes. See %CF_LOG%.
     echo  WARNING: tunnel did not come up. Local URL still works:
     echo    http://localhost:%PORT%/v1
     pause & exit /b 0
 )
 goto tunnel_loop
+
+:tunnel_refused
+if not exist .kiln mkdir .kiln
+> ".kiln\tunnel-error" echo Cloudflare refused a new quick tunnel (HTTP 429, too many requests). It is on Cloudflare's side and usually passes within a few minutes.
+echo.
+echo  WARNING: no tunnel. Cloudflare refused a new quick tunnel ^(HTTP 429,
+echo  too many requests^). That is on Cloudflare's side and usually passes
+echo  within a few minutes. Tools on this machine ^(OpenCode, pi^) reach the
+echo  model at http://localhost:%PORT%/v1. Cursor needs the tunnel: run
+echo  kiln start again in a few minutes to try for one.
+call :cursor_unfollow
+pause & exit /b 0
 
 :got_tunnel
 set "KILN_PS_FILE=%CD%\%CF_LOG%"

@@ -390,6 +390,23 @@ class NextStep(unittest.TestCase):
         self.assertEqual(n["action"], "cursor")
         self.assertIn("quit it", n["text"])
 
+    def test_a_refused_tunnel_offers_a_restart_if_cursor_is_around(self):
+        models = [{"id": "base", "quant": "UD-Q5_K_XL",
+                   "alias": "qwen3.8-27b", "label": "Qwen3.8-27B"},
+                  {"id": "ablit", "quant": "UD-Q5_K_XL",
+                   "alias": "qwen3.8-27b-abliterated", "label": "Q abl"}]
+        why = "Cloudflare refused a new quick tunnel (HTTP 429)."
+        c = self.clients(opencode=True, pi=True, cursor=True)
+        n = control.next_step("linux", self.LLAMA, models, "ready", None, c,
+                              why, "qwen3.8-27b-abliterated")
+        self.assertEqual((n["action"], n["variant"]), ("start", "ablit"))
+        self.assertIn("tunnel", n["text"])
+        # No Cursor here: the tunnel is nobody's business.
+        c["cursor"]["here"] = c["cursor"]["wired"] = False
+        self.assertIsNone(control.next_step("linux", self.LLAMA, models,
+                                            "ready", None, c, why,
+                                            "qwen3.8-27b-abliterated"))
+
     def test_cursor_waiting_reads_the_queued_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             pending = os.path.join(tmp, "cursor-pending.json")

@@ -68,6 +68,8 @@ CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
 CURSOR_RECORD = os.path.join(ROOT, ".kiln", "cursor.json")
 # What kiln cursor queues while Cursor is open (cursor.PENDING).
 CURSOR_PENDING = os.path.join(ROOT, ".kiln", "cursor-pending.json")
+# Why the last start got no tunnel, in words; each start clears it.
+TUNNEL_ERROR = os.path.join(ROOT, ".kiln", "tunnel-error")
 TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
                     re.I)
 
@@ -456,6 +458,13 @@ def server_facts(plat, port, key):
     if state in ("ready", "loading") and cf_up:
         url = tunnel_url()
         out["tunnel"] = url + "/v1" if url else ""
+    out["tunnel_error"] = ""
+    if state == "ready" and not out["tunnel"]:
+        try:
+            with open(TUNNEL_ERROR, encoding="utf-8", errors="replace") as fh:
+                out["tunnel_error"] = fh.read().strip()
+        except OSError:
+            pass
     return out
 
 
@@ -471,7 +480,8 @@ def first_on_disk(models):
     return next((f for f in START_ORDER if f in have), "")
 
 
-def next_step(plat, llama, models, state, rec, clients=None):
+def next_step(plat, llama, models, state, rec, clients=None,
+              tunnel_error="", serving_alias=""):
     """The board's "Next:" line: the first unmet dependency, so following
     it repeatedly walks an empty checkout to a served model, and then to
     each coding tool on this machine wired up to it. clients is
@@ -509,6 +519,14 @@ def next_step(plat, llama, models, state, rec, clients=None):
     # Cursor half set up comes first: the user is in the middle of it,
     # and "nothing to do" would be wrong until Cursor has been quit.
     cur = clients.get("cursor") or {}
+    if tunnel_error and (cur.get("here") or cur.get("wired")):
+        # No tunnel verb: a start of the model being served asks again.
+        serving = next((m["id"] for m in models
+                        if m.get("alias") and m.get("alias") == serving_alias),
+                       first_on_disk(models))
+        return {"action": "start", "variant": serving, "label": "Retry",
+                "text": "No tunnel for Cursor (Cloudflare refused one). "
+                        "Restart the model to try again"}
     if cur.get("waiting"):
         return {"action": "cursor", "label": "Cursor",
                 "text": "Finish connecting Cursor: quit it, then open it "
@@ -906,7 +924,9 @@ class Control:
             "key": {"present": bool(key),
                     "masked": key[:6] + "\u2026" + key[-4:] if key else ""},
             "next": next_step(self.plat, slow["llama"], models,
-                              server["state"], rec, clients),
+                              server["state"], rec, clients,
+                              server.get("tunnel_error", ""),
+                              server.get("alias", "")),
             "start_default": first_on_disk(models),
             "busy": busy.summary() if busy else None,
             "features": {"update": allowed("update", self.plat)},
