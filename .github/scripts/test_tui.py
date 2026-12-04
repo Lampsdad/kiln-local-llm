@@ -426,6 +426,14 @@ class App(unittest.TestCase):
                 self.assertTrue(app.local)
             self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
 
+    def test_downloaded_models_are_listed_first(self):
+        st = canned_status()
+        st["models"].insert(0, st["models"].pop())   # not on disk, first
+
+        async def go(app, pilot):
+            self.assertEqual(app.row_ids, ["base", "ablit", "9b"])
+        self.drive(go, FakeControl(st))
+
     def test_quitting_says_what_is_still_serving(self):
         st = canned_status("ready")
         self.assertIn("alias-base is still serving",

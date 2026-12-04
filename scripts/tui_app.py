@@ -940,7 +940,10 @@ class KilnApp(App):
         live = s["server"]["alias"] if s["server"]["state"] == "ready" else ""
         pick = ((s.get("benchmark") or {}).get("chosen") or {}).get("variant")
         rows = []
-        for m in s["models"]:
+        # Downloaded first: a simulated user scrolled nine rows down a
+        # six-row list to reach the model she had. Otherwise the
+        # registry's order, which sorted() keeps.
+        for m in sorted(s["models"], key=lambda m: not m["quant"]):
             marks = []
             if live and live == m["alias"]:
                 marks.append("●")
@@ -952,7 +955,7 @@ class KilnApp(App):
                 disk = m["quant"]
                 ctx = kctx(m["ctx"])
                 if m["has_mtp_head"] and m["ctx_no_mtp"]:
-                    ctx += " / %s no MTP" % kctx(m["ctx_no_mtp"])
+                    ctx += " / %s without MTP" % kctx(m["ctx_no_mtp"])
             elif m["get"]:
                 disk = "no"
                 ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]), m["get"]["gb"])
