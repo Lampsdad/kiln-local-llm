@@ -140,7 +140,10 @@ if "$KILN_PY" -c 'import huggingface_hub' >/dev/null 2>&1; then
     echo "[OK] huggingface_hub already available."
 else
     echo "[*] Installing huggingface_hub..."
-    if ! "$KILN_PY" -m pip install -q "huggingface_hub>=0.22"; then
+    # Expected to fail on PEP 668 systems, so its error wall is not shown
+    # (a simulated first-time user took it for the download failing). The
+    # retry's own errors, if it fails too, still are.
+    if ! "$KILN_PY" -m pip install -q "huggingface_hub>=0.22" 2>/dev/null; then
         echo "[*] System pip refused the install. Retrying for this user only."
         "$KILN_PY" -m pip install -q --user --break-system-packages "huggingface_hub>=0.22"
     fi
