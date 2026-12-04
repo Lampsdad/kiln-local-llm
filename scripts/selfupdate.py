@@ -221,14 +221,21 @@ def require_clean(root):
 
 # ---- what an update would move to ---------------------------
 
-def remote_target(root, channel, timeout):
-    """(label, commit) as GitHub has it now. Reads refs only, fetches nothing."""
+def remote_refs(root, timeout):
+    """{ref name: sha} for GitHub's main and its v* tags. Reads refs only."""
     out = git(root, "ls-remote", REMOTE, "refs/heads/" + BRANCH,
               "refs/tags/v*", timeout=timeout)
     refs = {}
     for line in out.splitlines():
         sha, _, name = line.partition("\t")
         refs[name] = sha
+    return refs
+
+
+def remote_target(root, channel, timeout, refs=None):
+    """(label, commit) as GitHub has it now. Reads refs only, fetches nothing."""
+    if refs is None:
+        refs = remote_refs(root, timeout)
     if channel == "main":
         sha = refs.get("refs/heads/" + BRANCH)
         return (BRANCH, sha) if sha else (None, None)
@@ -322,7 +329,8 @@ def check(root, channel=None):
     require_clone(root)
     saved = get_channel(root)
     channel = channel or saved
-    label, commit = remote_target(root, channel, 30)
+    refs = remote_refs(root, 30)
+    label, commit = remote_target(root, channel, 30, refs)
     if channel == saved:
         save_cache(root, channel, label, commit)
     current = describe(root)
@@ -338,8 +346,22 @@ def check(root, channel=None):
             % (KILN, "" if channel == saved else " --" + channel))
     else:
         say("Up to date, following %s: %s." % (channel_text(channel), current))
+        main = refs.get("refs/heads/" + BRANCH)
+        if channel == "release" and main and main != commit and behind(root,
+                                                                         main):
+            say(*MAIN_AHEAD)
     say("")
     return 0
+
+
+# Said when the release channel is current but GitHub's main has moved on.
+# A simulated user who had heard of a new model on main got "Up to date"
+# from every update path and never learnt that --main existed.
+MAIN_AHEAD = ("",
+              "GitHub's main has changes that are not in a release yet,",
+              "new models among them. To follow main instead:",
+              "",
+              "    %s self-update --main" % KILN)
 
 
 def update(root, channel=None):
@@ -393,7 +415,12 @@ def fast_forward(root, channel):
     current = describe(root)
 
     if target == head:
-        say("Up to date: %s." % current, "")
+        say("Up to date: %s." % current)
+        if channel == "release" and behind(
+                root, git(root, "rev-parse",
+                          "refs/remotes/%s/%s" % (REMOTE, BRANCH))):
+            say(*MAIN_AHEAD)
+        say("")
         return 0
 
     if is_ancestor(root, target, head):
