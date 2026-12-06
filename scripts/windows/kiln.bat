@@ -148,6 +148,7 @@ call :row " 4B distill"  "%ST_4B_S%"
 if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
 if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
 if defined ST_Q4_S call :row "Qwen4-35B-A3B" "%ST_Q4_S%"
+if defined ST_Q4A_S call :row " abliterated" "%ST_Q4A_S%"
 call :row "shared files" "%ST_SHARED_S%"
 call :rule
 call :row "server"       "%ST_RUN_S%"
@@ -299,12 +300,21 @@ if exist "models\Inkling-2-Mini-*.gguf" (
 )
 
 :: Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
-:: mmproj-Qwen4-*, and no Qwen3.8 file starts with Qwen4.
+:: mmproj-Qwen4-*, and no Qwen3.8 file starts with Qwen4. The wildcard
+:: also finds the abliterated build (Qwen4-35B-A3B-Uncensored-*), which
+:: gets the row under it. With only that one on disk the stock row says
+:: "not downloaded", so the abliterated row is not read as Inkling's.
 set "ST_Q4_S="
+set "ST_Q4A_S="
+set "Q_Q4="
+set "Q_Q4A="
 if exist "models\Qwen4-35B-A3B-*.gguf" (
     call :probe qwen4-35b Q_Q4
-    if defined Q_Q4 set "ST_Q4_S=%C_OK%!Q_Q4!%C_0%"
+    call :probe qwen4-35b-ablit Q_Q4A
 )
+if defined Q_Q4 set "ST_Q4_S=%C_OK%!Q_Q4!%C_0%"
+if defined Q_Q4A set "ST_Q4A_S=%C_OK%!Q_Q4A!%C_0%"
+if defined ST_Q4A_S if not defined ST_Q4_S set "ST_Q4_S=%C_MU%not downloaded%C_0%"
 
 :: Both builds share these two, so they are their own row rather
 :: than being counted against either one.
@@ -382,7 +392,7 @@ setlocal
 call "%~dp0lib_variants.bat" "%~1" >nul 2>&1
 set "FOUND="
 for %%Q in (%V_QUANTS%) do (
-    if not defined FOUND if exist "models\%V_PREFIX%-%%Q.gguf" set "FOUND=%%Q"
+    if not defined FOUND if exist "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" set "FOUND=%%Q"
 )
 endlocal & set "%~2=%FOUND%"
 exit /b 0
@@ -779,7 +789,10 @@ echo                           distills. kiln picks from these for you.
 echo   %C_AC%gemma-31b gemma-26b%C_0%     Gemma 4: 31B dense, 26B-A4B MoE, 12B and
 echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
 echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
-echo                           and up. Opt-in. Needs llama.cpp b12600+.
+echo                           and up. Opt-in. Needs llama.cpp b12942+.
+echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
+echo   %C_AC%qwen4-35b-ablit%C_0%         32 GB and up, stock or abliterated. Opt-in.
+echo                           Needs llama.cpp b13005+.
 echo.
 echo  %C_MU%With no command, kiln opens the TUI.%C_0%
 echo  %C_MU%kiln status prints the status board.%C_0%

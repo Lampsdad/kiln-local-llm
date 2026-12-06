@@ -439,6 +439,16 @@ published by `ggml-org/Qwen3.8-27B-GGUF`, so it is paired with unsloth
 weights — both are conversions of the same upstream checkpoint, so vocab
 and hidden dims match.
 
+kiln passes that with llama.cpp's greedy drafts, except for the stock
+27B on an NVIDIA card, which gets `--spec-draft-n-max 4
+--spec-draft-sampling probabilistic` when the build has the flag
+(b11368 or newer). Sampled drafts are accepted by rejection sampling,
+so the output keeps the model's own distribution. On the 5090 they
+made the deeper draft pay: chat 14–17% faster, a prompt 32K deep 22%
+faster, and a replayed agentic session 12% faster. Depth 4 with greedy
+drafts was slower than 3 at depth, so kiln never uses one without the
+other. See NOTES.md.
+
 **3. The vocab is enormous — 248,320 tokens, untied embeddings.** That is
 `248320 × 5120` for the input embedding *and* again for the output head:
 roughly 2.5B params, ~9% of the model, concentrated in two tensors. Naive
@@ -594,22 +604,22 @@ kiln start inkling-mini
 
 | Variant | Model | What it is | Cursor model name |
 |---|---|---|---|
-| `inkling-mini` | Inkling 2 Mini | mixture of experts, 3.4B active; 32 GB and up | `inkling-2-mini` |
+| `inkling-mini` | Inkling 2 Mini | mixture of experts, 3.4B active; 24 GB and up on NVIDIA, 32 GB elsewhere | `inkling-2-mini` |
 
 The weights come from [ggml-org's GGUF repo](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF):
 `Q8_0` and an imatrix `IQ4_NL`, plus a BF16 or Q8_0 vision projector.
 unsloth's UD quants are not used. They are laid out for unsloth's own
 llama.cpp fork, and the llama.cpp kiln installs is upstream's, which
-loads only ggml-org's layout. There is no draft head: unsloth's DSpark
-drafter goes with their files and fork. kiln runs llama.cpp's n-gram
-speculation instead (`--spec-type ngram-mod`), which needs no model;
-see below.
+loads only ggml-org's layout. There is no draft head, and kiln runs it
+without a drafter; see below.
 
-**It needs llama.cpp b12600 or newer**, the first build with
-[#32694](https://github.com/ggml-org/llama.cpp/pull/32694). On Windows
-that is `kiln update`. On macOS and Linux, `mv llama-bin
-llama-bin-backup && ./kiln.sh setup`. `kiln start` refuses an older
-build before it stops the running server.
+**It needs llama.cpp b12942 or newer.** b12600 is the first build that
+loads it ([#32694](https://github.com/ggml-org/llama.cpp/pull/32694)).
+b12801 added [#33063](https://github.com/ggml-org/llama.cpp/pull/33063),
+which gives it far more context on NVIDIA (below). b12942 also fixes a
+slower decode in b12816–b12941 (#33424). On Windows that is `kiln update`. On macOS and
+Linux, `mv llama-bin llama-bin-backup && ./kiln.sh setup`. `kiln start`
+refuses an older build before it stops the running server.
 
 **What each card runs, if you ask for Inkling 2 Mini**
 
@@ -617,19 +627,40 @@ build before it stops the running server.
 |---|---|---|---|---|---|
 | 12 GB | — | — | — | — | does not fit |
 | 16 GB | — | — | — | — | does not fit |
-| 24 GB | Inkling 2 Mini | `IQ4_NL` | off | off | 48K, under the 96K bar |
-| 32 GB | Inkling 2 Mini | `IQ4_NL` | off | bf16 | 144K |
-| 48 GB | Inkling 2 Mini | `Q8_0` | off | bf16 | 228K |
+| 24 GB | Inkling 2 Mini | `IQ4_NL` | off | bf16 | 104K |
+| 32 GB | Inkling 2 Mini | `IQ4_NL` | off | bf16 | 256K |
+| 48 GB | Inkling 2 Mini | `Q8_0` | off | bf16 | 256K |
 
-`python scripts/hardware.py --table inkling` prints the per-quant
-matrix. A 24 GB card loads it, but with only about half the 96K window
-kiln wants for Cursor's agent. `kiln get` warns that the window is
-short, `kiln start` points at the Qwen build that fits, and either one
-still serves Inkling if you ask. `Q8_0` reaches only 20K on a 32 GB
-card with vision, 28K without. Only the 32 GB row was loaded. The 24 GB and 48 GB rows, and
-`Q8_0` anywhere, are the same arithmetic, not measured.
+These are NVIDIA cards. `python scripts/hardware.py --table inkling`
+prints the per-quant matrix. 256K is the model's own limit. `Q8_0`
+reaches 52K on a 32 GB card with vision, 72K without. Only the 32 GB
+row was loaded. The 24 GB and 48 GB rows, and `Q8_0` anywhere, are the
+same arithmetic, not measured.
 
-Measured on the 5090 at b12600, `IQ4_NL`:
+**On a Mac, an AMD card or the CPU**, llama.cpp still builds the
+attention bias in full (below), so kiln sizes Inkling as it used to:
+144K where an NVIDIA card gets 256K. On 24 GB that leaves 48K, about
+half the 96K window kiln wants for Cursor's agent. `kiln get` warns
+that the window is short, `kiln start` points at the Qwen build that
+fits, and either one still serves Inkling if you ask. kiln takes an
+NVIDIA driver (`nvidia-smi`) to mean the CUDA build. `KILN_BACKEND=cuda`,
+or any other value, overrides that.
+
+Measured on the 5090 at b12973 (WSL), `IQ4_NL` with the BF16 projector
+at 256K and ubatch 1024:
+
+| | |
+|---|---|
+| Whole card in use after a 226K-token prompt | 27.7 of 32.6 GB |
+| Prefill, one 226K-token prompt | about 1,390 t/s, the same at ubatch 512 |
+| Prefill against ubatch 256, same context | 78% faster on an 8K prompt, 62% on 32K |
+| Generation 32K deep, ubatch 256 / 512 / 1024 | 112.7 / 109.5 / 107.3 t/s, within noise |
+
+It found a password hidden in that 226K-token prompt, and passed the
+tool-call and vision checks.
+
+Measured on the 5090 at b12600, `IQ4_NL`, at the 144K plan and ubatch
+256 that kiln used before:
 
 | | |
 |---|---|
@@ -648,11 +679,13 @@ KV): with Qwen's MTP head off, Inkling generates 77 t/s to Qwen's 65,
 and 60 to 49 at 96K deep. kiln runs Qwen with its head, at 98–134 t/s
 on the same prompts, so Qwen is the faster of the two. Qwen also reads
 prompts 2.5–3.6× faster: 3,508 against 1,437 t/s for a 4K prompt, and
-3,072 against 855 with 32K already in context. Inkling's tokenizer
-needs 8–15% more tokens for the same text, so its 144K holds about what
-125–135K of Qwen's would. Inkling often answers sooner anyway, because
-it thinks less: 10–11 s against 15–17 s for a short explanation. Why it
-is not faster than 3.4B active suggests is in `NOTES.md`.
+3,072 against 855 with 32K already in context. Those Inkling figures
+are at ubatch 256; at 1024 it reads 8K–32K prompts 62–78% faster.
+Inkling's tokenizer needs 8–15% more tokens for the same text, so its
+256K holds about what 220–240K of Qwen's would. Inkling often answers
+sooner anyway, because it thinks less: 10–11 s against 15–17 s for a
+short explanation. Why it is not faster than 3.4B active suggests is in
+`NOTES.md`.
 
 **How it differs:**
 
@@ -660,15 +693,18 @@ is not faster than 3.4B active suggests is in `NOTES.md`.
   per token, and each pass keeps its own KV cache. Five of every six
   layers use a 1,024-token sliding window, so only 8 global layer
   passes grow with context, and its KV cache is just 17 KB a token.
-- **But its attention bias is not cheap.** It has no RoPE. A learned
-  relative-position bias carries the positions, and llama.cpp builds
-  that bias in full: context × ubatch × 24 heads, in f32, twice. That
-  costs about 200 bytes per token of context per ubatch row. At ubatch
-  256 that is three times the KV cache. So **Inkling runs at
-  `--ubatch-size 256`**, not the 512 or 1024 the start scripts use for
-  everything else. At 1024, 256K of context would need 50 GB for the
-  bias alone. 256 prefills about a fifth slower than 512, but 512 would
-  leave only 80K on 32 GB. The measurements are in `scripts/hardware.py`,
+- **Its attention bias used to be expensive.** It has no RoPE. A
+  learned relative-position bias carries the positions, and llama.cpp
+  built that bias in full: context × ubatch × 24 heads, in f32, twice.
+  That cost about 200 bytes per token of context per ubatch row, three
+  times the KV cache at ubatch 256. So kiln ran Inkling at
+  `--ubatch-size 256`, and a 32 GB card got 144K. Since b12801
+  ([#33063](https://github.com/ggml-org/llama.cpp/pull/33063)), flash
+  attention on NVIDIA reads the bias by index instead, and the cost is
+  about 10 bytes per row at ubatch 1024. So on NVIDIA **Inkling runs at
+  `--ubatch-size 1024`**, like everything else, and gets the full 256K
+  on 32 GB. Metal, Vulkan and the CPU still build the bias in full, so
+  there kiln keeps 256. The measurements are in `scripts/hardware.py`,
   above the Inkling entry.
 - **It always thinks.** The template's default reasoning effort is
   `high`, and the thinking lands in `reasoning_content`. A client can
@@ -681,13 +717,14 @@ is not faster than 3.4B active suggests is in `NOTES.md`.
   wins. pi's thinking levels do not reach it: pi sends Qwen's
   `enable_thinking` switch, which Inkling's template ignores, so pi gets
   `medium`.
-- **N-gram speculation instead of a draft head.** `ngram-mod` looks
-  for the text being written earlier in the context and drafts from
-  there. Checking 8 drafted tokens takes 22 ms against 13 ms for
-  generating one, so a draft that matches is cheap. Rewriting code it was
-  given ran at 100–110 t/s instead of 74. New code found few matches
-  and ran about 5% slower; prose, arithmetic and questions about a
-  long file found none and came out byte-identical.
+- **No drafter.** Until 2026-12 kiln ran llama.cpp's `ngram-mod`
+  speculation, which drafts from matching text earlier in the context.
+  Measured twice against no drafter on the 5090, only rewriting given
+  code was faster with it, by 10–13%. Without it, a replayed agentic
+  session ran 13% faster (`ngram-mod` accepted 7% of its drafts), a
+  prompt 32K deep 6% faster and chat 8–9% faster. unsloth's DSpark
+  drafter loads on upstream llama.cpp too, and is faster still, but is
+  not used yet: see NOTES.md.
 - **Plain sampling**: temperature 1.0 with top-p and top-k off. That is
   the checkpoint's own `generation_config.json`, and what unsloth
   recommends.
@@ -707,24 +744,32 @@ only model on disk. Otherwise it runs when you name it:
 ```bat
 kiln get qwen4-35b        :: sized to this GPU, like any other build
 kiln start qwen4-35b
+
+kiln get qwen4-35b-ablit  :: or the abliterated build
+kiln start qwen4-35b-ablit
 ```
 
 | Variant | Model | What it is | Cursor model name |
 |---|---|---|---|
-| `qwen4-35b` | Qwen4-35B-A3B | mixture of experts, 3B active, MTP and vision; 32 GB and up | `qwen4-35b-a3b` |
+| `qwen4-35b` | Qwen4-35B-A3B | mixture of experts, 3B active, MTP and vision; 32 GB and up (24 GB gets a short window) | `qwen4-35b-a3b` |
+| `qwen4-35b-ablit` | Qwen4-35B-A3B abliterated | OpenUncensored's ablation, refusal behaviour removed; 32 GB and up | `qwen4-35b-a3b-abliterated` |
 
-The weights come from ggml-org's first conversion, now
-[`ggml-org/Qwen4-35B-A3B-GGUF-old`](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF-old):
-`Q8_0`, `Q6_K` and an imatrix `Q4_K_M`, plus a Q8_0 or Q4_K_M MTP head
-and a BF16 vision projector. A day after release, ggml-org put a
-reconversion under the original name. It splits each quant into three
-files, and so do unsloth's UD quants, in their own way. `kiln get`
-fetches one file per quant, so it can take neither yet. bartowski's
-quants are single files down to `IQ1_M`, which is what a 24 GB card
-would need, but they come without an MTP head.
+The weights come from [ggml-org's GGUF repo](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF):
+`Q8_0` and `Q4_K`, plus a Q8_0 or Q4_0 MTP head and a Q8_0 vision
+projector. Each quant is published as three files, and `kiln get`
+fetches all three, the first part last, and llama.cpp loads them as
+one model. The status board lists them as one quant (on macOS and
+Linux, `Qwen4-35B-A3B-Q4_K.gguf (3 parts)`). unsloth's UD
+quants come in parts too, but laid out in subfolders, which kiln does
+not fetch. bartowski's are single files down to `IQ1_M`, the size a
+24 GB card would need, but they come without an MTP head.
 
-**It needs llama.cpp b12969 or newer**, the first build with
-[#33626](https://github.com/ggml-org/llama.cpp/pull/33626). On Windows
+**It needs llama.cpp b13005 or newer.** b12969 is the first build
+that loads it ([#33626](https://github.com/ggml-org/llama.cpp/pull/33626));
+b13004 and b13005 fix its MTP head
+([#33702](https://github.com/ggml-org/llama.cpp/pull/33702),
+[#33778](https://github.com/ggml-org/llama.cpp/pull/33778)), which then
+drafts better. On Windows
 that is `kiln update`. On macOS and Linux, `mv llama-bin
 llama-bin-backup && ./kiln.sh setup`. `kiln start` refuses an older
 build before it stops the running server.
@@ -735,37 +780,47 @@ build before it stops the running server.
 |---|---|---|---|---|---|
 | 12 GB | — | — | — | — | does not fit |
 | 16 GB | — | — | — | — | does not fit |
-| 24 GB | — | — | — | — | does not fit |
-| 32 GB | Qwen4-35B-A3B | `Q4_K_M` | q8_0 | bf16 | 200K |
-| 48 GB | Qwen4-35B-A3B | `Q8_0` | q8_0 | bf16 | 260K |
+| 24 GB | Qwen4-35B-A3B | `Q4_K` | off | off | 24K, under the 96K bar |
+| 32 GB | Qwen4-35B-A3B | `Q4_K` | q8_0 | q8_0 | 228K |
+| 48 GB | Qwen4-35B-A3B | `Q8_0` | q8_0 | q8_0 | 276K |
 
 `python scripts/hardware.py --table qwen4` prints the per-quant
 matrix. On 32 GB, `kiln start qwen4-35b --no-mtp` trades the head for
-352K. Only the 32 GB row was loaded; the 48 GB row is the same
-arithmetic, not measured.
+392K. Only the 32 GB row was loaded; the others are the same
+arithmetic, not measured. 24 GB is offered but flagged:
+`Q4_K` alone leaves 24K, too little for agentic coding.
 
-**Measured on the 5090** at b12973 (WSL, CUDA 13.5), `Q4_K_M`, with
+**Measured on the 5090** at b12973 (WSL, CUDA 13.5), `Q4_K`, with
 Qwen3.8-27B and Inkling on the same build for comparison.
-`bench.py --thorough`:
+`bench.py --thorough`, with VRAM as it prints it (MiB / 1024):
 
 | Setup | Context | Prefill t/s | Generate t/s | At 32K deep | VRAM |
 |---|---|---|---|---|---|
-| Qwen4-35B-A3B, MTP | 200K | 2,490 | 195 | 148 | 29.2 GB |
-| Qwen4-35B-A3B, no MTP | 352K | 3,493 | 188 | 154 | 29.4 GB |
-| Qwen3.8-27B `UD-Q5_K_XL`, MTP | 112K | 1,890 | 123 | 81 | 30.1 GB |
-| Qwen3.8-27B, no MTP | 200K | 1,892 | 67 | 60 | 30.9 GB |
-| Inkling 2 Mini `IQ4_NL` | 144K | 1,025 | 116 | 112 | 23.6 GB |
+| Qwen4-35B-A3B, MTP | 228K | 4,648 | 186 | 168 | 27.5 GB |
+| Qwen4-35B-A3B, no MTP | 392K | 8,053 | 178 | 154 | 27.8 GB |
+| Qwen3.8-27B `UD-Q5_K_XL`, MTP | 112K | 3,303 | 122 | 72 | 28.0 GB |
+| Qwen3.8-27B, no MTP | 200K | 3,395 | 67 | 62 | 28.7 GB |
+| Inkling 2 Mini `IQ4_NL`, ubatch 256 | 144K | 2,808 | 120 | 109 | 21.6 GB |
 
-The benchmark's prompt continues raw source code, on which the MTP head
-gets 39% of its drafts accepted, so it shows the head as a tie. Through
-the chat API it wins: writing new code ran 233–250 t/s against 189–192
-without it, and rewriting code 266–268 against 198–201 (52–65%
-accepted). So kiln keeps the head by default.
+The 8K prefill figure with the head (4,648) is probably low: the same
+run prefilled 32K at 7,016, against 8,045 without the head. Treat the
+head's prefill cost as about 13%, not 42%.
+The benchmark's prompt continues raw source code. The MTP head gets 40%
+of its drafts accepted on it, so the benchmark shows the head as close
+to a tie. Through the chat API it wins: writing new code ran 216–218
+t/s against 174–177 without it, and rewriting code 250–251 against
+177–179 (51–65% accepted). So kiln keeps the head by default.
+On NVIDIA it drafts two tokens ahead (`--spec-draft-n-max 2`),
+unsloth's setting for a 5090, rather than llama.cpp's 3: in four
+runs here 2 was at or above 3 each time, by 2–11% on a prompt 32K
+deep. Other backends keep 3, and so does the abliterated build. The
+figures above are at 3.
 
-It found a password hidden in a 165K-token prompt, which it read at
-2,223 t/s. Tool calls with `tool_choice` set to `auto` and to
-`required` came back as proper tool calls, a tool result round-trip
-worked, and it described an image correctly.
+It found a password hidden in a 186K-token prompt, which it read at
+5,256 t/s, at the 32 GB plan with the head and projector loaded
+(28,788 MiB in `nvidia-smi` afterwards). Tool calls with `tool_choice`
+set to `auto` and to `required` came back as proper tool calls, a tool
+result round-trip worked, and it described an image correctly.
 
 **How it differs:**
 
@@ -774,11 +829,11 @@ worked, and it described an image correctly.
   query reading at most 2,048 tokens that an indexer picks. Only those
   10 keep a cache: 13.6 KB a token with the indexer's keys, against
   34 KB for Qwen3.8-27B. That is why it fits twice the window.
-- **A 14–22 GB n-gram table that stays on disk.** The model looks up
+- **An 11.5 GB n-gram table that stays on disk.** The model looks up
   bigram and trigram embeddings in a table of 160 million rows (20B
   parameters). llama.cpp maps it and reads the rows it needs, so it
-  costs neither VRAM nor resident RAM, only disk space: `Q4_K_M` is a
-  36 GB file of which 21.6 GB goes to the GPU.
+  costs no VRAM and little RAM, only disk space: `Q4_K` is a 33 GB
+  download of which 19,861 MiB goes to the GPU.
 - **Its compute buffer grows with context**: about 4 KB a token at
   `--ubatch-size 512`, and more at 1024. So, like Inkling, **Qwen4 runs
   at `--ubatch-size 512`** on both platforms. 1024 prefilled no faster.
@@ -798,6 +853,33 @@ worked, and it described an image correctly.
   checked through the API, but what `reasoning_effort` Cursor sends is
   unknown. If it sends `medium`, every request fails with the 400
   above.
+
+**The abliterated build** is [OpenUncensored's
+ablation](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF),
+as their own `Q4_K_M`, `Q6_K` and `Q8_0`. Of the many uncensored Qwen4
+uploads in its first days, it is the one with a published method and an
+evaluation of the files themselves. The edit projects two refusal
+directions (one for thinking on, one for off) out of what layers 8–33
+write to the residual stream. The n-gram table, the router, the MTP
+layer, the vision tower and layers 0–7 and 34–39 are untouched, and
+the edit itself is published, so it can be checked. By the publisher's
+count, on 100 held-out harmful prompts, `Q4_K_M` refused 1 with
+thinking off and 0 with it on, where stock refuses 97 and 99, and
+scored 70.0% on a 300-question MMLU sample (71.3% unquantized). On a
+5090 it passed the same tool-call, vision and 196K-token needle checks
+as stock. It decoded faster than stock in chat and at long context, and
+the same on tool-call turns. The numbers are in [NOTES.md](NOTES.md).
+Nobody has measured its coding quality against stock.
+
+Its MTP layer and projector are unchanged, so kiln loads ggml-org's
+head and projector for it: whichever build you fetch second is weights
+only. Its quants are not ggml-org's, though. `Q4_K_M` keeps the
+attention at 4–6 bits where ggml-org's `Q4_K` keeps it at 8, and its
+n-gram table is 14 GB on disk rather than 11.5. It puts 20,912 MiB on
+the GPU to `Q4_K`'s 20,387, so the 32 GB plan is 208K rather than 228K.
+`Q6_K` and `Q8_0` are for 48 GB cards. It answers what stock declines;
+the notes on [what abliteration costs](#choosing-a-build) and the
+[security warning](#security) apply to it too.
 
 ---
 
@@ -1122,7 +1204,7 @@ NOTES.md               why the tuned constants are what they are
 | `--flash-attn` | `auto` | not `on` — gated attention at 256 head-dim falls back cleanly instead of erroring |
 | `--cache-type-k/v` | `q8_0` | halves KV vs f16; **not** `q4_0`, see the recurrent-layer note above |
 | `--parallel` | `1` | **the easy win.** The default (`-1` = auto) splits the KV cache across slots, so each request gets `ctx/N`. Single-user Cursor wants the whole window in one slot. |
-| `--batch-size` / `--ubatch-size` | 4096 / 1024 | larger prefill batches; a 32 GB card has the bandwidth and headroom |
+| `--batch-size` / `--ubatch-size` | 4096 / 1024 | larger prefill batches; a 32 GB card has the bandwidth and headroom. Windows and Linux; macOS keeps llama.cpp's 2048 / 512. Qwen4 pins 512, and Inkling 256 off NVIDIA |
 | `--threads` | detected | physical cores only — with everything on GPU, counting SMT siblings just adds contention |
 | `--jinja` | on | correct tool-call parsing for agentic use |
 | `--reasoning-format` | `deepseek` | puts chain-of-thought in `message.reasoning_content` so thinking tokens stay out of code output |
@@ -1218,10 +1300,10 @@ largest capable coding model that fits a 32 GB card *while keeping the MTP
 head resident*. See [what makes it
 different](#what-makes-qwen38-27b-different).
 
-**Is the abliterated build safe to expose?** It has had its refusal
-behaviour removed and no published evaluation of its behaviour. If you
-tunnel it, your API key is the only control in front of it. Read
-[SECURITY.md](SECURITY.md) first.
+**Are the abliterated builds safe to expose?** Qwen3.8's and Qwen4's
+have both had their refusal behaviour removed, and neither has a
+published safety evaluation. If you tunnel one, your API key is the
+only control in front of it. Read [SECURITY.md](SECURITY.md) first.
 
 ---
 

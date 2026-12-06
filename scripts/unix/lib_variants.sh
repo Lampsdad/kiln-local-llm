@@ -6,8 +6,9 @@
 #
 # Sets: V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
 #       V_THIRD_PARTY V_MTP V_VISION V_PARAMS V_QUANTS
-#       V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SAMPLING V_REASONING
-#       V_MIN_BUILD V_UBATCH V_NGRAM V_EFFORT
+#       V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
+#       V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
+#       V_UBATCH V_NGRAM V_EFFORT
 #
 # The registry itself lives in scripts/hardware.py, which is also
 # what sizes the launch -- one file knows what a variant IS, so
@@ -75,9 +76,10 @@ fi
 
 V_ID=""; V_LABEL=""; V_REPO=""; V_PREFIX=""; V_ALIAS=""
 V_UNCENSORED=0; V_THIRD_PARTY=0; V_MTP=0; V_VISION=0
-V_PARAMS=""; V_QUANTS=""
-V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SAMPLING=""
-V_REASONING=""; V_MIN_BUILD=0; V_UBATCH=""; V_NGRAM=""; V_EFFORT=""
+V_PARAMS=""; V_QUANTS=""; V_SPLIT=""
+V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SPEC_SAMPLING=""
+V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
+V_UBATCH=""; V_NGRAM=""; V_EFFORT=""
 
 if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
     # Read only the keys we expect. The output is ours, but parsing
@@ -96,9 +98,12 @@ if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
             V_VISION)      V_VISION="$_v" ;;
             V_PARAMS)      V_PARAMS="$_v" ;;
             V_QUANTS)      V_QUANTS="$_v" ;;
+            V_SPLIT)       V_SPLIT="$_v" ;;
             V_MTP_FILES)   V_MTP_FILES="$_v" ;;
             V_MMPROJ_FILES) V_MMPROJ_FILES="$_v" ;;
             V_SPEC_N)      V_SPEC_N="$_v" ;;
+            V_SPEC_SAMPLING)   V_SPEC_SAMPLING="$_v" ;;
+            V_SPEC_SAMPLING_N) V_SPEC_SAMPLING_N="$_v" ;;
             V_SAMPLING)    V_SAMPLING="$_v" ;;
             V_REASONING)   V_REASONING="$_v" ;;
             V_MIN_BUILD)   V_MIN_BUILD="$_v" ;;
@@ -136,7 +141,8 @@ if [ -z "$V_ID" ]; then
         *)
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
             echo "       Use base, ablit, 9b, 4b, gemma-31b, gemma-26b," >&2
-            echo "       gemma-12b, gemma-e4b, inkling-mini or qwen4-35b." >&2
+            echo "       gemma-12b, gemma-e4b, inkling-mini, qwen4-35b or" >&2
+            echo "       qwen4-35b-ablit." >&2
             echo "       (All but base and ablit need python3 on PATH.)" >&2
             exit 1
             ;;

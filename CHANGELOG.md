@@ -12,21 +12,89 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   qwen4-35b` serve Qwen's Qwen4-35B-A3B: a 35B mixture of experts with
   3B active, an MTP head, vision, and a 1M-token native window. Like
   Gemma and Inkling, kiln never picks it on its own. The weights are
-  ggml-org's first conversion (`Q8_0`, `Q6_K` and `Q4_K_M`), which now
-  lives in its `-old` repo. Its 14–22 GB n-gram table
-  stays on disk, read on demand, so `Q4_K_M` takes 21.6 GB of VRAM and
-  32 GB cards are the floor: they get `Q4_K_M` with the MTP head and
-  vision at 200K (352K with `--no-mtp`). On the 5090 that generated
-  195 t/s in `bench.py`, and 233–268 t/s through the chat API with the
-  head on (189–201 without), against 123 for Qwen3.8-27B with MTP. Its
-  compute buffer grows with context, so it launches at `--ubatch-size
-  512`. It needs llama.cpp b12969 or newer. The template's thinking
-  levels are `xhigh`, `high`, `low` and `off`; llama-server answers 400
-  to a request that sends `reasoning_effort: "medium"`. The Windows
-  menus have it as item 10, and `hardware.py --table qwen4` prints its
-  per-card plan. `hardware.py --max-ctx` now defaults to each family's
-  own window instead of a flat 256K, which would have capped Qwen4's
-  352K and 260K plans.
+  ggml-org's `Q8_0` and `Q4_K`. Its 11.5 GB n-gram table stays on disk,
+  read on demand, so `Q4_K` takes 20.8 GB of VRAM. 32 GB cards get
+  `Q4_K` with the MTP head and vision at 228K (392K with `--no-mtp`);
+  24 GB gets `Q4_K` alone at 24K, flagged as under the bar. On the 5090
+  that generated 186 t/s in `bench.py`, and 216–251 t/s through the
+  chat API with the head on (174–179 without), against 122 for
+  Qwen3.8-27B with MTP. Its compute buffer grows with context, so it
+  launches at `--ubatch-size 512`. On NVIDIA its head drafts two tokens
+  ahead, which measured at or above llama.cpp's three. It needs
+  llama.cpp b13005 or newer, which has the MTP head fixes (#33702,
+  #33778).
+  The template's thinking levels are `xhigh`, `high`, `low` and `off`;
+  llama-server answers 400 to a request that sends `reasoning_effort:
+  "medium"`. The Windows menus have it as item 10, and `hardware.py
+  --table qwen4` prints its per-card plan. `hardware.py --max-ctx` now
+  defaults to each family's own window instead of a flat 256K, which
+  would have capped Qwen4's 392K and 276K plans.
+- **An abliterated Qwen4-35B-A3B.** `kiln get qwen4-35b-ablit` and
+  `kiln start qwen4-35b-ablit` serve OpenUncensored's ablation, as their
+  own `Q4_K_M`, `Q6_K` and `Q8_0`, under the name
+  `qwen4-35b-a3b-abliterated`. Its MTP layer and vision tower are
+  untouched, so it loads ggml-org's head and projector, and whichever
+  Qwen4 build you fetch second is weights only. `Q4_K_M` puts 20,912 MiB
+  on the GPU (stock `Q4_K`: 20,387), so a 32 GB card runs it with the
+  head and vision at 208K. Refusal removal is the publisher's
+  measurement (1 and 0 of 100 at `Q4_K_M`, thinking off and on). On a
+  5090 at 208K it passed kiln's tool-call, vision and long-context
+  needle checks with 1.8 GB to spare. Nobody has measured its coding
+  against stock. Opt-in like stock Qwen4. The
+  Windows menus have it as item 11, and both status boards list it on
+  its own row.
+- **Split downloads.** A quant published in parts
+  (`...-00001-of-00003.gguf`) downloads whole: `kiln get` fetches every
+  part under its published name, part 1 last, so an interrupted
+  download is never taken for a model. Sizing counts all the parts, and
+  the status board lists the quant once, as `... (3 parts)`. Qwen4 is
+  the first family that needs it; a registry entry opts in with
+  `"split"`.
+
+### Changed
+
+- **Inkling 2 Mini gets its full 256K on a 32 GB NVIDIA card**, up from
+  144K. llama.cpp b12801 (#33063) stopped building its attention bias
+  in full on CUDA, so it now launches at `--ubatch-size 1024` instead of
+  256. On the 5090 that prefilled 8K–32K prompts 62–78% faster, with
+  generation unchanged, and a 226K-token prompt used 27.7 of 32.6 GB.
+  24 GB NVIDIA cards now clear the 96K bar at 104K (arithmetic, not
+  measured). Metal, Vulkan and the CPU still build the bias, so off
+  NVIDIA it keeps ubatch 256 and the old windows. kiln assumes CUDA
+  when `nvidia-smi` is on PATH, except on macOS; `KILN_BACKEND=cuda`,
+  or any other value, overrides that. It now needs llama.cpp b12942 or newer on
+  every backend, which also fixes a decode slowdown.
+- **Inkling 2 Mini runs without a drafter.** `ngram-mod` speculation
+  only paid on rewrites of given code (10–13%). Without it, on the
+  5090, a replayed agentic session ran 13% faster, a prompt 32K deep 6%
+  faster and chat 8–9% faster.
+- **Qwen3.8-27B drafts four tokens ahead, sampled, on NVIDIA.** The
+  stock 27B launches with `--spec-draft-n-max 4 --spec-draft-sampling
+  probabilistic` where the build has that flag (b11368 or newer): on
+  the 5090, chat 14–17% faster, a prompt 32K deep 22% faster and a
+  replayed agentic session 12% faster. Drafts are accepted by rejection
+  sampling, which keeps the model's output distribution; a test that
+  detects a change of temperature from 1.0 to 1.1 found no change.
+  Older builds, other backends and the abliterated build keep
+  greedy drafts at three.
+- **Linux and Fedora launch with `--batch-size 4096 --ubatch-size
+  1024`**, as `start.bat` and `slurm-llama.sh` always have and as
+  kiln's VRAM plan assumes. llama.cpp's own 2048/512 applied before: on
+  the 5090, Qwen3.8-27B at its 112K plan prefilled 3.5–4% slower, with
+  the same generation speed. A family that pins its own ubatch keeps it.
+
+### Fixed
+
+- **The Unix start scripts warn before serving an abliterated build**,
+  as `start.bat` always has.
+- **`bench.py` read prefill low.** It warmed up with 256 tokens and took
+  the median of one or two runs, so the first full-size prompt's slow
+  run set the figure: on one server it read Qwen4's 8K prefill at 4,648
+  t/s and its 32K at 7,016. It now warms up with a full-size prompt and
+  takes the median of three runs (five with `--thorough`).
+- **The Windows launch menu sized stock Qwen4 at ~38–62 GB**, the first
+  conversion's files. ggml-org's current parts, head and projector come
+  to ~36–52 GB. `kiln help` on Windows now lists the Qwen4 builds.
 
 ## [1.3.0] — 2026-11-21
 

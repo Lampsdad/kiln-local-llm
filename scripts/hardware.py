@@ -181,12 +181,19 @@ QUANTS_27B = [
 #   min_build     llama.cpp build below which start refuses. 0: Qwen
 #                 runs on any build, and the MTP head is probed for
 #                 separately (it needs b9180)
+#   spec_sampling  --spec-draft-sampling for the MTP head, or "" for
+#                 llama.cpp's own (greedy drafts), and
+#   spec_sampling_n_max  the n-max that goes with it. The start scripts
+#                 pass both only when the build's --help lists the flag
+#                 (b11368+), and spec_n_max without it
 _QWEN = {
     "group": "qwen",
     "uncensored": False,
     "draft_mib": 512,
     "draft_ctx_bytes": 0,
     "spec_n_max": 3,        # llama.cpp's default; matches the released head
+    "spec_sampling": "",
+    "spec_sampling_n_max": 0,
     "sampling": QWEN_SAMPLING,
     "reasoning": "",
     "min_build": 0,
@@ -194,6 +201,25 @@ _QWEN = {
     "mmproj": {},
 }
 
+# Draft sampling, for the stock 27B only. With --spec-draft-sampling
+# probabilistic the MTP head samples its drafts and the server accepts
+# them by rejection sampling, so the output keeps the model's own
+# distribution. llama.cpp documents the flag for its DFlash and DSpark
+# drafters and keeps greedy drafts and n-max 3 as the defaults; on the
+# 5090 the measurements beat both (b12973, UD-Q5_K_XL, 112K plan,
+# 2026-12-05/06). Against n-max 3 with greedy drafts, n-max 4 with
+# sampled drafts ran chat 14-17% faster, a 32K-deep prompt x1.22 (11
+# wins of 12) and a replayed tool-call session 12% faster. With the
+# client asking for temperature 0, deep x1.07 (12 of 12) and replay
+# +11%; at 0.3, deep x1.12 and replay -3%. n-max 4 with greedy drafts
+# lost at depth (37% of drafts accepted), so the start scripts never
+# pass 4 without the flag. Greedy output left no drafter's only at
+# near-ties. At temperature 1, on a loaded-die prompt where a change
+# of temperature from 1.0 to 1.1 shows plainly (p < 0.0001), sampled
+# drafts moved the output by 7% of that, within noise (p 0.64; 1,200
+# samples a setting, b13019). Tool calls, vision and a 106K-token
+# needle passed. Measured on CUDA only, so other backends keep llama.cpp's
+# defaults, and not on the abliterated build, which keeps them too.
 MODELS = {
     "base": dict(_QWEN, **{
         "label": "Qwen3.8-27B",
@@ -209,6 +235,9 @@ MODELS = {
         "quants": [(n, a) for n, a, _ in QUANTS_27B],
         "min_quality": 5,       # UD-IQ4_XS; see MIN_QUALITY note above
         "rank": 3,              # quality rank across families, high = better
+        "spec_sampling": "probabilistic",
+        "spec_sampling_n_max": 4,
+        "non_cuda": {"spec_sampling": ""},
     }),
     "ablit": dict(_QWEN, **{
         "label": "Qwen3.8-27B abliterated",
@@ -495,32 +524,29 @@ MODELS.update({
 #   kv_bytes = 8 global x 8 KV heads x 128 head-dim x 2 (K+V) x 34/32
 #            = 17,408
 #
-# No flash-attention scratch is counted, unlike Gemma: on CUDA the
-# compute buffer grew by 198 B x ubatch a token (below) and by nothing
-# else.
+# No flash-attention scratch is counted, unlike Gemma: what the
+# compute buffer grows by per token is all in ubatch_ctx_bytes (below).
 #
 #   state_mib = 40 sliding x 8 x 128 x 2 x (1024 + 1024) x 34/32
 #             = 170 MiB, plus the short-conv cache (48 x 3 x 2304 x
 #             4 B, about 1 MiB), rounded up to 176
 #
-# Most of the cost is neither of those. The model has no RoPE: a
-# learned relative-position bias carries the positions, and llama.cpp
-# builds it in full for every global layer, n_kv x ubatch x 24 heads
-# in f32, twice over (the gather and its permuted copy). That is a
-# compute buffer that grows with context AND with ubatch:
+# Most of the cost used to be neither of those. The model has no RoPE:
+# a learned relative-position bias carries the positions, and llama.cpp
+# built it in full for every global layer, n_kv x ubatch x 24 heads in
+# f32, twice over (the gather and its permuted copy). That made a
+# compute buffer that grew with context AND with ubatch:
 #
 #   ubatch_ctx_bytes = 200 per token of context per ubatch row
 #
-# At ubatch 1024, which start.bat uses for everything else, that is
-# 200 KB a token, and 256K of context would need 50 GB for it alone.
-# So Inkling pins its own ubatch, and the start scripts pass it.
-#
-# Which ubatch: the largest that keeps a 32 GB card well over MIN_CTX.
-# On the 5090 at b12600, prefill of a 32K prompt ran 1,027 t/s at
-# ubatch 256, 1,178 at 384 and 1,272 at 512 (1,192 / 1,548 / 1,623 at
+# At ubatch 1024, the start scripts' own, that was 200 KB a token, and
+# 256K of context would have needed 50 GB for it alone. So Inkling
+# pinned ubatch 256, the largest that kept a 32 GB card well over
+# MIN_CTX. On the 5090 at b12600, prefill of a 32K prompt ran 1,027 t/s
+# at ubatch 256, 1,178 at 384 and 1,272 at 512 (1,192 / 1,548 / 1,623 at
 # 16K for 256 / 512 / 1024); generation held at 71-74 t/s throughout.
-# 512 leaves 80K, under the bar; 384 leaves 104K; 256 leaves 144K, a
-# fifth slower to prefill than 512 for 40K more room than 384.
+# 512 left 80K, under the bar; 384 left 104K; 256 left 144K, a fifth
+# slower to prefill than 512 for 40K more room than 384.
 #
 # KV and the SWA cache were read off the GGUF header
 # (sliding_window_pattern, head_count_kv, key_length,
@@ -534,18 +560,49 @@ MODELS.update({
 # showed 350-600 MiB more than llama.cpp's own total, which
 # DRIVER_RESERVE covers. Only IQ4_NL was loaded; Q8_0 is arithmetic.
 #
-# No draft head. unsloth ships a DSpark drafter for its own files and
-# fork, and ggml-org ships none.
+# llama.cpp #33063 ("Flash Attention with indexed bias", b12801) stopped
+# building the bias on CUDA and HIP: flash attention reads it by index
+# instead. Re-measured on the 5090 at b12973 (CUDA, WSL2), IQ4_NL with
+# the BF16 projector and q8_0 KV, nvidia-smi load deltas in MiB:
 #
-# ngram: llama.cpp's ngram-mod speculation instead, which drafts from
-# text already in the context and needs no model. Generation here is
-# a fixed ~13 ms a step, not memory bandwidth (4.1 GB a token read at
-# 77 t/s is 334 of the 5090's 1,792 GB/s), so checking a draft is
-# cheap: 4 tokens cost 19 ms and 8 cost 22 ms. On a rewrite-this-code
-# prompt the answer ran at 100-110 t/s instead of 74. From-scratch
-# code drafted little and ran ~5% slower; prose, arithmetic and a
-# question about a long file drafted nothing and came out
-# byte-identical (b12600, 2026-11-21).
+#   context   ubatch 256      512      1024
+#   147,456   21,130-21,500   21,445   22,070-22,236
+#   262,144   -               24,152   25,048
+#
+# From 147,456 to 262,144 the load grew ~7,342 B a token more than the
+# KV at ubatch 512 and ~9,088 at 1024; KV itself stayed 17,408. At 1024
+# that is ~8.9 B a token per ubatch row, rounded up:
+#
+#   ubatch_ctx_bytes = 10   (at ubatch 1024)
+#
+# As with Qwen4, that is the slope at one ubatch, not a constant per
+# row (at 512 it is ~14.3), so Inkling still pins its ubatch: 1024, the
+# start scripts' own, passed anyway so the pairing stays plain.
+#
+# At 1024 a 32 GB card reaches the model's 262,144 with IQ4_NL and the
+# BF16 projector. That plan was loaded: the whole card sat at 27.7 GB
+# of 32.6 after a 226,169-token prompt with a password hidden in it,
+# which it found; tool calls and vision passed. Against ubatch 256
+# at the same context, prefill was 78% faster on an 8K prompt and 62%
+# on 32K. On the 226K prompt, 512 and 1024 both ran ~1,390 t/s, bound
+# by attention, so the gain is at short and medium prompts. Generation
+# did not move: 112.7 / 109.5 / 107.3 t/s 32K deep at 256 / 512 / 1024,
+# within noise. 24 GB now gets 104K, which is arithmetic, not measured.
+#
+# Every other backend still builds the bias: Metal on macOS, Vulkan
+# (AMD) and the CPU. HIP has #33063 too, but is untested here, and kiln
+# installs no HIP build. So "non_cuda" keeps 256 and 200 for all of
+# them, and 144K on 32 GB; see set_backend below.
+#
+# No drafter. ggml-org ships no draft head; unsloth ships a DSpark
+# drafter (see NOTES.md). Until 2026-12 kiln ran llama.cpp's ngram-mod
+# speculation, which drafts from text already in the context: it paid
+# only where the answer repeats that text. Measured twice on the 5090
+# against no drafter (b12973, 144K plan, 2026-12-05/06): a
+# rewrite-this-code prompt ran 10-13% faster with it, but a replayed
+# tool-call session ran 13% slower (7% of its drafts accepted), a
+# 32K-deep prompt 6% slower (12 of 12) and chat 8-9% slower. With no
+# drafter the output is the model's own by construction.
 #
 # Sampling: the checkpoint's generation_config.json sets temperature
 # 1.0 and nothing else, i.e. no truncation, which is what unsloth
@@ -558,7 +615,10 @@ MODELS.update({
 # "medium" did; the other accepted the malformed "P3DT". A request's
 # own reasoning_effort still wins (checked with /apply-template).
 #
-# min_build: #32694 is b12600.
+# min_build: b12942, on every backend. #32694 (b12600) is the first
+# build that loads the model, and #33063 (b12801) the first that the
+# CUDA sizing above holds for. b12942 also skips a decode slowdown in
+# b12816-12941 (#33424).
 INKLING_SAMPLING = "--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0"
 INKLING_REPO = "ggml-org/Inkling-2-Mini-GGUF"
 
@@ -572,18 +632,19 @@ MODELS.update({
         "params": "26B-A3B",
         "uncensored": False,
         "kv_bytes": 17408,
-        "ubatch": 256,
-        "ubatch_ctx_bytes": 200,
+        # On CUDA. Every other backend still builds the bias in full.
+        "ubatch": 1024,
+        "ubatch_ctx_bytes": 10,
+        "non_cuda": {"ubatch": 256, "ubatch_ctx_bytes": 200},
         "state_mib": 176,
         "max_ctx": 262144,
         "draft_mib": 0,
         "draft_ctx_bytes": 0,
         "spec_n_max": 3,
-        "ngram": "ngram-mod",
         "effort": "medium",
         "sampling": INKLING_SAMPLING,
         "reasoning": "",
-        "min_build": 12600,
+        "min_build": 12942,
         "mtp_heads": {},
         # Already named for the model, so nothing collides.
         "mmproj": {
@@ -609,15 +670,16 @@ MODELS.update({
 # Inkling: in no FAMILY_ORDER, so it runs when named: kiln start
 # qwen4-35b.
 #
-# From ggml-org's first conversion. On 2026-12-04 ggml-org renamed it
-# Qwen4-35B-A3B-GGUF-old and put a reconversion under the old name:
-# Q8_0 and Q4_K only, the n-gram table at IQ4_NL, each quant split in
-# three files. The downloader fetches one file a quant, so it cannot
-# take those, nor unsloth's UD quants (weights and n-gram table as two
-# files in a subfolder). bartowski's are single files down to IQ1_M,
-# which is what a 24 GB card would need, but come with no MTP head.
-# Everything below was measured on the -old files (sha256 checked).
-# Its smallest, Q4_K_M, puts 20,628 MiB on the GPU before any context.
+# From ggml-org's repo, as reconverted on 2026-12-04: Q8_0 and Q4_K,
+# without an imatrix, the n-gram table at IQ4_NL, the small non-expert
+# tensors at Q8_0, and each quant in three parts (metadata; experts and
+# the n-gram table; the rest), hence "split". The first conversion, now
+# ggml-org/Qwen4-35B-A3B-GGUF-old (Q8_0, Q6_K, an imatrix Q4_K_M, one
+# file each), was measured first. The cache and compute figures below
+# are the same on both. unsloth's UD quants are in parts too, but in
+# subfolders, which kiln does not fetch. bartowski's are single files
+# down to IQ1_M, what a 24 GB card would need, but have no MTP head.
+# Q4_K puts 19,861 MiB on the GPU before any context.
 #
 # Of its 40 layers, 30 are Gated DeltaNet (fixed recurrent state) and
 # 10 are Qwen Sparse Attention: 2 KV heads x 256, each query reading at
@@ -629,10 +691,12 @@ MODELS.update({
 #            + 10 x 128 x 2 (raw + pooled) x 34/32 = 2,720
 #            = 13,600
 #
-# The n-gram table (per_layer_token_embd, 160M rows x 128) is 14-22 GB
-# but never reaches the GPU: llama.cpp maps it and reads rows on demand
-# (--lazy-mode auto, for tensors over 4 GiB). So it is host_bytes, and
-# with page cache it costs neither VRAM nor resident RAM.
+# The n-gram table (per_layer_token_embd, 160M rows x 128) is 11.5 GB
+# at IQ4_NL but never reaches the GPU: llama.cpp maps it and reads rows
+# on demand (--lazy-mode auto, for tensors over 4 GiB). So it is
+# host_bytes, and costs neither VRAM nor much resident RAM: the first
+# 8K prompt brought about 200 MiB of the files back into the page
+# cache. Evicting them left no lasting slowdown (NOTES.md).
 #
 # The compute buffer grows with context, from the indexer's scores
 # over every cached token: 4,003 B per token at ubatch 512, 5,837 at
@@ -656,74 +720,162 @@ MODELS.update({
 # Its file counts in full though 515 MiB of it (token_embd) stays in
 # RAM, which is margin.
 #
-# Measured on the 5090 at b12973 (CUDA 13.5, WSL), Q4_K_M, MiB:
+# Measured on the 5090 at b12973 (CUDA 13.5, WSL), Q4_K, MiB:
 #
 #   context ubatch extras        weights  KV+idx  compute  smi delta
-#   32K     512    -              20,628     425      192     21,871
-#   128K    512    -              20,628   1,700      571     23,519
-#   128K    1024   -              20,628   1,700      850     23,816
-#   512K    512    -              20,628   6,800    2,072     30,142
-#   512K    1024   -              20,628   6,800    3,039     31,104
-#   128K    512    MTP q8 + mm    +1,399     +320     +295     26,796
-#   512K    512    MTP q8 + mm    +1,399   +1,280   +1,021     31,105
+#   32K     512    -              19,861     425      192     21,152
+#   512K    512    -              19,861   6,800    2,072     29,352
+#   128K    512    MTP q8 + mm    +1,388     +320     +295     25,776
+#   512K    512    MTP q8 + mm    +1,388   +1,280   +1,021     30,967
+#
+# On the first conversion's Q4_K_M (20,628 MiB of weights), the same
+# loads gave the same cache and compute, plus: compute 571 at 128K,
+# 850 at 128K with ubatch 1024, 3,039 at 512K with 1024, and 424 at
+# 128K with 256.
 #
 # The recurrent state was 63 MiB, 70 with the MTP head. The projector
-# adds its 861 MiB file and a 248 MiB compute buffer, which the slack
-# in COMPUTE_BUF_MIB (192 MiB used of 2,048) covers. kiln's 200K plan
-# on 32 GB (MTP q8_0 + vision) used 29,116 MiB with the desktop's 765,
-# and 29,629 after a 165K-token prompt.
+# adds its 586 MiB file and a 248 MiB compute buffer, which the slack
+# in COMPUTE_BUF_MIB (192 MiB used of 2,048) covers.
+#
+# Cross-check: kiln's own 32 GB plan, Q4_K with the q8_0 head and the
+# Q8_0 projector at 228K (233,472), loaded at a 27,903 MiB delta
+# (28,273 in nvidia-smi) on the 32,607 MiB card. A second load of it,
+# 28,494, sat at 28,788 after a 186K-token prompt.
+#
+# spec_n_max 2, not llama.cpp's 3: unsloth's setting for a 5090, and
+# what the measurements favour. In four blocks on the 5090 (2026-12-05
+# and -06) n-max 2 was at or above 3 each time: a 32K-deep prompt
+# x1.11 (a noisy block), x1.076, x1.023 and x1.03, a replayed
+# tool-call session up to 2.5% faster, and no VRAM to tell apart. At
+# temperature 1 both match no drafter on a coarse digit test (two
+# blocks pooled; NOTES.md); tool calls, vision and a 191K-token needle passed at 2. Measured on CUDA
+# only: other backends keep 3, as does the abliterated build, which
+# was measured at 3.
 #
 # Sampling: Qwen's thinking-mode values, as for Qwen3.8. The template
 # thinks by default (reasoning_effort "high") and knows xhigh, high,
 # low and off; llama-server answers 400 to "medium", "minimal" or
 # "max". kiln leaves the default; see NOTES.md for the timings.
 #
-# min_build: #33626 is b12969.
-QWEN4_REPO = "ggml-org/Qwen4-35B-A3B-GGUF-old"
+# min_build: b13005. #33626 (b12969) is the first build that loads it;
+# #33702 (b13004) and #33778 (b13005) fix the MTP head, which drafts
+# better for it (#33778: 66.8% -> 73.2% accepted on code edits; the
+# output is unchanged). b13019 ran Qwen3.8 and Inkling exactly as
+# b12973 did (2026-12-06), so the shared build can move.
+QWEN4_REPO = "ggml-org/Qwen4-35B-A3B-GGUF"
+
+# What both Qwen4 builds share: everything but the weights. The MTP
+# heads and the projector are ggml-org's, for both: the ablation below
+# leaves the MTP layer and the vision tower untouched.
+_QWEN4 = {
+    "group": "qwen4",
+    "params": "35B-A3B",
+    "uncensored": False,
+    "kv_bytes": 13600,
+    "ubatch": 512,
+    "ubatch_ctx_bytes": 8,
+    "state_mib": 72,
+    "max_ctx": 1048576,
+    "draft_mib": 128,
+    "draft_ctx_bytes": 4608,
+    "spec_n_max": 2,
+    "non_cuda": {"spec_n_max": 3},
+    "sampling": QWEN_SAMPLING,
+    "reasoning": "",
+    "min_build": 13005,
+    "mtp_heads": {
+        "q8_0": _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+                       2006806176),
+        "q4_0": _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q4_0.gguf",
+                       1087188640),
+    },
+    "mmproj": {
+        "q8_0": _extra(QWEN4_REPO, "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+                       614194208),
+    },
+}
+
+# --- Qwen4-35B-A3B abliterated ------------------------------------
+#
+# OpenUncensored's directional ablation, as their own GGUFs. Of the
+# ~130 uncensored Qwen4 repos two days after release, it is the one
+# with a method and an evaluation to check (read 2026-12-05):
+#
+# - The edit: per layer, a rank-2 basis B for the refusal directions
+#   of thinking on and off (they differ, cosine ~0.3), applied to the
+#   residual writers of layers 8-33 as W' = W - 1.5 B B^T W, in float32,
+#   rounded once to BF16. The n-gram table, router, gated-residual
+#   mixers, MTP layer, vision tower and layers 0-7 and 34-39 are
+#   untouched. The 78 edited tensors' B and strength are published
+#   (edit.safetensors), so the edit can be checked and re-applied.
+# - Their numbers, on these files with llama.cpp b12973, 100 held-out
+#   harmful prompts, two judges: refusals 97 -> 1 (thinking off) and
+#   99 -> 0 (on) at Q4_K_M, 2 / 3 at Q8_0. MMLU (300 questions) 70.0%
+#   at both quants against 71.3% for BF16 on vLLM, which they call
+#   unchanged (p > 0.6). Nobody has measured its coding or tool calls.
+#
+# Their files are single GGUFs with the MTP layer and the projector
+# split off, the arrangement kiln already runs for stock Qwen4. So
+# this build loads ggml-org's heads and projector: one download serves
+# both builds, as huihui's ablation shares ggml-org's Qwen3.8 head.
+# Their own head and projector files are the same weights, converted
+# separately. bartowski requantized this model with an imatrix down to
+# IQ1_M, but builds the MTP layer into the weights at Q4_0, which kiln
+# has no path for, and nobody measured refusals on those files.
+#
+# Their converter was b12973; nothing between #33626 (b12969) and it
+# touches Qwen4's weights, and the head fixes after it are in the
+# runtime, so min_build carries over.
+#
+# Q4_K_M differs from ggml-org's Q4_K in more than the edit: experts
+# Q4_K with some Q6_K, the attention and other small tensors at Q4_K
+# and Q6_K rather than Q8_0, and an imatrix (from the stock model).
+# The n-gram table is Q5_0 (14.1 GB on disk, host_bytes) rather than
+# IQ4_NL, and Q6_K and Q8_0 keep it at Q8_0 (21.8 GB). On the GPU,
+# Q4_K_M is 20,912 MiB to Q4_K's 20,387. Q6_K (27,894 MiB) and Q8_0
+# (35,912) are for 48 GB cards.
+QWEN4_ABLIT_REPO = "OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF"
 
 MODELS.update({
-    "qwen4-35b": {
-        "group": "qwen4",
+    "qwen4-35b": dict(_QWEN4, **{
         "label": "Qwen4-35B-A3B",
         "repo": QWEN4_REPO,
         "prefix": "Qwen4-35B-A3B",
         "alias": "qwen4-35b-a3b",
-        "params": "35B-A3B",
-        "uncensored": False,
-        "kv_bytes": 13600,
-        "ubatch": 512,
-        "ubatch_ctx_bytes": 8,
-        "state_mib": 72,
-        "max_ctx": 1048576,
-        "draft_mib": 128,
-        "draft_ctx_bytes": 4608,
-        "spec_n_max": 3,
-        "sampling": QWEN_SAMPLING,
-        "reasoning": "",
-        "min_build": 12969,
-        "mtp_heads": {
-            "q8_0":   _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q8_0.gguf",
-                             2018664448),
-            "q4_k_m": _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
-                             1288913120),
-        },
-        "mmproj": {
-            "bf16": _extra(QWEN4_REPO, "mmproj-Qwen4-35B-A3B-BF16.gguf",
-                           902822368),
-        },
+        # Each quant is three files: metadata, then the experts and the
+        # n-gram table, then everything else.
+        "split": 3,
         # The n-gram embedding table, per_layer_token_embd, read from
-        # disk on demand: Q8_0 in Q8_0 and Q6_K, Q5_0 in Q4_K_M.
-        "host_bytes": {
-            "Q8_0": 21760487424, "Q6_K": 21760487424,
-            "Q4_K_M": 14080315392,
-        },
+        # disk on demand: IQ4_NL in both quants.
+        "host_bytes": {"Q8_0": 11520258048, "Q4_K": 11520258048},
+        # All parts together.
         "quants": [
-            ("Q8_0",   59402710432),
-            ("Q6_K",   51009596832),
-            ("Q4_K_M", 36007915136),
+            ("Q8_0", 49003965856),
+            ("Q4_K", 32897838496),
         ],
-        "min_quality": 2,       # Q4_K_M; the whole ladder is usable
-    },
+        "min_quality": 1,       # Q4_K; both are usable
+    }),
+    # Its prefix starts with the stock one, so anything that finds a
+    # family by file name must match the longer prefix first, as
+    # family_of does, and never glob Qwen4-35B-A3B-* alone.
+    "qwen4-35b-ablit": dict(_QWEN4, **{
+        "label": "Qwen4-35B-A3B abliterated",
+        "repo": QWEN4_ABLIT_REPO,
+        "prefix": "Qwen4-35B-A3B-Uncensored",
+        "alias": "qwen4-35b-a3b-abliterated",
+        "uncensored": True,
+        # Measured at 3, the llama.cpp default; 2 was not tried here.
+        "spec_n_max": 3,
+        # per_layer_token_embd: Q8_0 in Q8_0 and Q6_K, Q5_0 in Q4_K_M.
+        "host_bytes": {"Q8_0": 21760487424, "Q6_K": 21760487424,
+                       "Q4_K_M": 14080315392},
+        "quants": [
+            ("Q8_0",   59402710592),
+            ("Q6_K",   51009596992),
+            ("Q4_K_M", 36007915296),
+        ],
+        "min_quality": 2,       # Q4_K_M; all three are usable
+    }),
 })
 
 # Derived rather than written down twice: a family has MTP or vision
@@ -732,6 +884,55 @@ for _fam in MODELS.values():
     _fam["mtp"] = bool(_fam["mtp_heads"])
     _fam["vision"] = bool(_fam["mmproj"])
 
+
+# ---------------------------------------------------------------
+#  Backend
+#
+#  A family's compute buffer can depend on llama.cpp's backend, and
+#  kiln's speed settings were measured on CUDA only. An entry holds the
+#  CUDA values, and "non_cuda" what every other backend gets instead:
+#  Inkling's sizing, and llama.cpp's own defaults where kiln departs
+#  from them (Qwen3.8's draft sampling, Qwen4's n-max). See the entries.
+#
+#  Decided without a subprocess, since --variant runs on every start:
+#
+#    1. KILN_BACKEND: "cuda" is CUDA, anything else is not.
+#    2. A hypothetical card (--vram, --table) is CUDA. The README
+#       tables and the tests describe NVIDIA cards.
+#    3. macOS is not: Metal, or the CPU on an Intel Mac.
+#    4. Otherwise nvidia-smi on PATH. The installers fetch the CUDA
+#       build of llama.cpp when it is there, and Vulkan or the CPU
+#       build when it is not.
+#
+#  Applied at import, so control.py and opencode.py, which size windows
+#  without main(), agree with what kiln start opens. main() applies it
+#  again for a hypothetical card.
+# ---------------------------------------------------------------
+
+def backend_is_cuda(hypothetical=False):
+    env = os.environ.get("KILN_BACKEND", "").strip().lower()
+    if env:
+        return env == "cuda"
+    if hypothetical:
+        return True
+    if sys.platform == "darwin":
+        return False
+    return shutil.which("nvidia-smi") is not None
+
+
+# The CUDA values each "non_cuda" replaces, so set_backend goes both ways.
+_CUDA_SIZING = {fid: {k: fam[k] for k in fam["non_cuda"]}
+                for fid, fam in MODELS.items() if fam.get("non_cuda")}
+
+
+def set_backend(cuda):
+    """Set every family up for CUDA (True) or any other backend (False)."""
+    for fid, cuda_values in _CUDA_SIZING.items():
+        MODELS[fid].update(cuda_values if cuda else MODELS[fid]["non_cuda"])
+
+
+set_backend(backend_is_cuda())
+
 # Order families are tried in: best first. Only these are ever picked
 # for you.
 FAMILY_ORDER = ["base", "9b", "4b"]
@@ -739,7 +940,8 @@ FAMILY_ORDER = ["base", "9b", "4b"]
 # Which families a sibling may be suggested from. Running a family
 # that cannot clear the bar on this card gets the best sibling that
 # can, rather than a jump to a different model line. E4B is left out
-# on purpose; see its entry.
+# on purpose; see its entry. The abliterated builds are left out as
+# ablit is from FAMILY_ORDER: whether to run one is the user's choice.
 GEMMA_ORDER = ["gemma-31b", "gemma-26b", "gemma-12b"]
 INKLING_ORDER = ["inkling-mini"]
 QWEN4_ORDER = ["qwen4-35b"]
@@ -752,7 +954,7 @@ SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
 # its own only when it is all there is.
 DISK_ORDER = ["base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-              "inkling-mini", "qwen4-35b"]
+              "inkling-mini", "qwen4-35b", "qwen4-35b-ablit"]
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README
@@ -959,9 +1161,59 @@ def gpu_mib(fam, quant, nbytes):
     return mib(nbytes - fam.get("host_bytes", {}).get(quant, 0))
 
 
+# A quant published in parts (llama.cpp's gguf-split) is named
+# PREFIX-QUANT-00001-of-00003.gguf and so on. llama-server is given the
+# first part and finds the others by that pattern, so the files in
+# models/ keep exactly the names they were published under. "split"
+# in a family's entry is how many parts each of its quants has.
+SPLIT_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+
+
+def split_suffix(fam):
+    """What follows the quant in the name llama-server is given:
+    "-00001-of-00003" for a three-part quant, "" for a single file."""
+    n = fam.get("split", 1)
+    return "-%05d-of-%05d" % (1, n) if n > 1 else ""
+
+
+def weights_file(fam, quant):
+    """The weights file llama-server is given: the only one, or part 1."""
+    return "%s-%s%s.gguf" % (fam["prefix"], quant, split_suffix(fam))
+
+
+def weights_files(fam, quant):
+    """Every file of a quant, in the order kiln downloads them. Part 1
+    comes last, because it is the one the start scripts look for: it
+    holds only metadata, so with it first an interrupted download would
+    look complete."""
+    n = fam.get("split", 1)
+    if n == 1:
+        return [weights_file(fam, quant)]
+    parts = ["%s-%s-%05d-of-%05d.gguf" % (fam["prefix"], quant, i, n)
+             for i in range(1, n + 1)]
+    return parts[1:] + parts[:1]
+
+
+def parts_of(path):
+    """All files of the weights at path: path itself, or every part."""
+    m = SPLIT_RE.search(path)
+    if not m:
+        return [path]
+    stem, n = path[:m.start()], int(m.group(2))
+    return ["%s-%05d-of-%05d.gguf" % (stem, i, n) for i in range(1, n + 1)]
+
+
+def weights_bytes(path):
+    """Bytes of the weights at path, all parts together. OSError when
+    a part is missing."""
+    return sum(os.path.getsize(p) for p in parts_of(path))
+
+
 def quant_of(fam, filename):
-    """UD-Q5_K_XL out of Qwen3.8-27B-UD-Q5_K_XL.gguf."""
-    return os.path.basename(filename)[len(fam["prefix"]) + 1:-len(".gguf")]
+    """UD-Q5_K_XL out of Qwen3.8-27B-UD-Q5_K_XL.gguf, and Q4_K out of
+    Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf."""
+    base = SPLIT_RE.sub(".gguf", os.path.basename(filename))
+    return base[len(fam["prefix"]) + 1:-len(".gguf")]
 
 
 def _combos(family_id):
@@ -997,7 +1249,7 @@ def _score(fam, quant_idx, mtp_id, mmproj_id, ctx):
     return (
         1 if mtp_id else 0,
         n - quant_idx,
-        {"q8_0": 2, "q4_0": 1, "q4_k_m": 1}.get(mtp_id, 0),
+        {"q8_0": 2, "q4_0": 1}.get(mtp_id, 0),
         {"f16": 2, "bf16": 2, "q8_0": 1}.get(mmproj_id, 0),
         ctx,
     )
@@ -1224,9 +1476,15 @@ def cmd_size_model(args):
     base = os.path.basename(args.size_model)
     fam_id = family_of(base) or "base"
     fam = MODELS[fam_id]
+    try:
+        nbytes = weights_bytes(args.size_model)
+    except OSError:
+        # A split quant with a part missing: llama-server would refuse
+        # it, and its size would be a fraction of the real one.
+        emit([("PROBED", 0), ("CTX", 0), ("ERROR", "missing-part")])
+        return 1
     vram = args.vram if args.vram else detect_gpu()[0]
-    weights = gpu_mib(fam, quant_of(fam, base),
-                      os.path.getsize(args.size_model))
+    weights = gpu_mib(fam, quant_of(fam, base), nbytes)
     mtp_mib = mib(os.path.getsize(args.mtp)) if args.mtp and os.path.isfile(args.mtp) else 0
     mm_mib = mib(os.path.getsize(args.mmproj)) if args.mmproj and os.path.isfile(args.mmproj) else 0
 
@@ -1258,8 +1516,8 @@ def cmd_size_model(args):
     if best:
         rows += [
             # Exact, not a substring: Q6_K is inside UD-Q6_K_XL.
-            ("REC_SAME", 1 if base == "%s-%s.gguf" % (fam["prefix"],
-                                                       best["quant"]) else 0),
+            ("REC_SAME", 1 if base == weights_file(fam, best["quant"])
+             else 0),
             ("REC_FAMILY", fam_id),
             ("REC_QUANT", best["quant"]),
             ("REC_CTX", best["ctx"]),
@@ -1312,11 +1570,19 @@ def cmd_variant(args):
         # Best quant first -- start.* uses this to pick among the
         # files actually on disk.
         ("V_QUANTS", " ".join(q for q, _ in fam["quants"])),
+        # What follows the quant in the weights file's name: empty, or
+        # "-00001-of-00003" for a quant published in parts.
+        ("V_SPLIT", split_suffix(fam)),
         # The same, for the MTP head and the projector: local names
         # in models/, best first.
         ("V_MTP_FILES", " ".join(h.local for h in fam["mtp_heads"].values())),
         ("V_MMPROJ_FILES", " ".join(p.local for p in fam["mmproj"].values())),
         ("V_SPEC_N", fam["spec_n_max"]),
+        # --spec-draft-sampling and the n-max that goes with it, or
+        # empty: the start script probes --help for the flag first.
+        ("V_SPEC_SAMPLING", fam.get("spec_sampling", "")),
+        ("V_SPEC_SAMPLING_N", fam.get("spec_sampling_n_max", "")
+         if fam.get("spec_sampling") else ""),
         ("V_SAMPLING", fam["sampling"]),
         ("V_REASONING", fam["reasoning"]),
         ("V_MIN_BUILD", fam["min_build"]),
@@ -1355,11 +1621,22 @@ def cmd_build(args):
 
 
 def on_disk(fam_id, models_dir=MODELS_DIR):
-    """The best quant of a family present in models_dir, or ""."""
+    """The best quant of a family present in models_dir, every part of
+    it, or ""."""
     fam = MODELS[fam_id]
     return next((q for q, _ in fam["quants"]
-                 if os.path.isfile(os.path.join(
-                     models_dir, "%s-%s.gguf" % (fam["prefix"], q)))), "")
+                 if all(os.path.isfile(os.path.join(models_dir, f))
+                        for f in weights_files(fam, q))), "")
+
+
+def cmd_files(args):
+    """The weights files of one quant, one per line, in download order."""
+    if not args.quant:
+        print("ERROR=no-quant", file=sys.stderr)
+        return 1
+    for name in weights_files(MODELS[args.files], args.quant):
+        print(name)
+    return 0
 
 
 def cmd_pick_on_disk(args):
@@ -1543,6 +1820,9 @@ def main():
                    help="the family kiln start runs when none is named")
     g.add_argument("--build", metavar="EXE",
                    help="the build number of a llama-server binary")
+    g.add_argument("--files", metavar="ID", choices=list(MODELS),
+                   help="the weights files of one quant (--quant), in "
+                        "download order")
 
     p.add_argument("--vram", type=int, default=0,
                    help="override detected VRAM in MiB (for tables/testing)")
@@ -1561,6 +1841,10 @@ def main():
                    help="where to look, for --pick-on-disk")
     args = p.parse_args()
 
+    # A card that is not this one is an NVIDIA card; see set_backend.
+    if args.vram or args.table:
+        set_backend(backend_is_cuda(hypothetical=True))
+
     if args.detect:
         return cmd_detect(args)
     if args.pick_on_disk:
@@ -1575,6 +1859,8 @@ def main():
         return cmd_variant(args)
     if args.quants:
         return cmd_quants(args)
+    if args.files:
+        return cmd_files(args)
     return cmd_size_model(args)
 
 

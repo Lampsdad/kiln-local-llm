@@ -23,9 +23,12 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.dont_write_bytecode = True
+# hardware.py sizes Inkling by backend, picked at import from nvidia-smi
+# on PATH. Pin it, as test_hardware.py does.
+os.environ["KILN_BACKEND"] = "cuda"
 import control  # noqa: E402
 
-KEY = "0123456789abcdef0123456789abcdef"
+KEY ="0123456789abcdef0123456789abcdef"
 
 
 class BuildArgs(unittest.TestCase):
@@ -460,26 +463,33 @@ class ModelRows(unittest.TestCase):
             return {r["id"]: r for r in control.model_rows(vram, "base")}
 
     def test_a_short_window_is_offered_and_flagged(self):
-        # 24 GB: kiln get inkling-mini fetches IQ4_NL for about 48K, under
-        # the bar. The row must say so, not "does not fit".
+        # 24 GB off CUDA: kiln get inkling-mini fetches IQ4_NL for about
+        # 48K, under the bar. The row must say so, not "does not fit".
+        self.addCleanup(control.hardware.set_backend, True)
+        control.hardware.set_backend(False)
         get = self.rows(24564)["inkling-mini"]["get"]
         self.assertEqual(get["quant"], "IQ4_NL")
         self.assertLess(get["ctx"], 98304)
         self.assertTrue(get["below_min"])
 
     def test_a_comfortable_fit_is_not_flagged(self):
-        get = self.rows(32607)["inkling-mini"]["get"]
-        self.assertEqual((get["quant"], get["ctx"]), ("IQ4_NL", 147456))
-        self.assertFalse(get["below_min"])
-        self.assertFalse(get["below_quality"])
+        for vram, ctx in ((24564, 106496), (32607, 262144)):
+            get = self.rows(vram)["inkling-mini"]["get"]
+            self.assertEqual((get["quant"], get["ctx"]), ("IQ4_NL", ctx))
+            self.assertFalse(get["below_min"])
+            self.assertFalse(get["below_quality"])
 
     def test_nothing_that_loads_stays_none(self):
         self.assertIsNone(self.rows(12288)["inkling-mini"]["get"])
 
-    def test_qwen4_row_offers_32_gb_and_up(self):
+    def test_qwen4_row_offers_32_gb_and_flags_24(self):
         get = self.rows(32607)["qwen4-35b"]["get"]
-        self.assertEqual((get["quant"], get["ctx"]), ("Q4_K_M", 204800))
-        self.assertIsNone(self.rows(24564)["qwen4-35b"]["get"])
+        self.assertEqual((get["quant"], get["ctx"]), ("Q4_K", 233472))
+        self.assertFalse(get["below_min"])
+        get = self.rows(24564)["qwen4-35b"]["get"]
+        self.assertEqual((get["quant"], get["ctx"]), ("Q4_K", 24576))
+        self.assertTrue(get["below_min"])
+        self.assertIsNone(self.rows(16384)["qwen4-35b"]["get"])
 
 
 if __name__ == "__main__":

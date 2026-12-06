@@ -7,8 +7,9 @@
 ::  Usage:   call lib_variants.bat <id>
 ::  Sets:    V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
 ::           V_THIRD_PARTY V_MTP V_VISION V_PARAMS V_QUANTS
-::           V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SAMPLING
-::           V_REASONING V_MIN_BUILD V_UBATCH V_NGRAM V_EFFORT
+::           V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
+::           V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
+::           V_UBATCH V_NGRAM V_EFFORT
 ::  Returns: errorlevel 1 on an unknown id
 ::
 ::  Deliberately has NO setlocal -- the caller wants these
@@ -45,9 +46,12 @@ set "V_MTP=0"
 set "V_VISION=0"
 set "V_PARAMS="
 set "V_QUANTS="
+set "V_SPLIT="
 set "V_MTP_FILES="
 set "V_MMPROJ_FILES="
 set "V_SPEC_N=3"
+set "V_SPEC_SAMPLING="
+set "V_SPEC_SAMPLING_N="
 set "V_SAMPLING="
 set "V_REASONING="
 set "V_MIN_BUILD=0"

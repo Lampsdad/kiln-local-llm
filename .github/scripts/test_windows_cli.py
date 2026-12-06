@@ -329,6 +329,28 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.out)
         self.assertIn("ON " + drive, p.out.upper())
 
+    def test_status_board_tells_the_two_qwen4_builds_apart(self):
+        # models\Qwen4-35B-A3B-*.gguf also matches the abliterated files,
+        # which get the row under stock's.
+        def board(*files):
+            dst = self.checkout()
+            os.makedirs(os.path.join(dst, "models"))
+            for f in files:
+                open(os.path.join(dst, "models", f), "w").close()
+            p = self.run_kiln(os.path.join(dst, "kiln.bat"), "status")
+            self.assertEqual(p.returncode, 0, p.out)
+            return [" ".join(line.split()) for line in p.out.splitlines()]
+        parts = ["Qwen4-35B-A3B-Q4_K-0000%d-of-00003.gguf" % i for i in (1, 2, 3)]
+        out = board("Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+        self.assertIn("Qwen4-35B-A3B not downloaded", out)
+        self.assertIn("abliterated Q4_K_M", out)
+        out = board(*parts, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+        self.assertIn("Qwen4-35B-A3B Q4_K", out)
+        self.assertIn("abliterated Q4_K_M", out)
+        out = board(*parts)
+        self.assertIn("Qwen4-35B-A3B Q4_K", out)
+        self.assertNotIn("abliterated Q4_K_M", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

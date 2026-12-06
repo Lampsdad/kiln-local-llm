@@ -97,7 +97,7 @@ PY="$KILN_PY"
 # Every family the registry knows. Qwen3.8 is what kiln picks for
 # you; Gemma 4, Inkling 2 Mini and Qwen4 run when named, or when one
 # of them is all that is on disk.
-VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, qwen4-35b"
+VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, qwen4-35b, qwen4-35b-ablit"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -115,6 +115,21 @@ min_build_of() {
     [ -n "$PY" ] || { echo 0; return; }
     "$PY" "$ROOT/scripts/hardware.py" --variant "$1" 2>/dev/null |
         kiln_strip_cr | sed -n 's/^V_MIN_BUILD=//p' | head -1
+}
+
+# The status board's name for a weights file: its own name, or, for
+# part 1 of a quant published in parts, the quant's name. Fails for
+# the other parts, so each quant is one row.
+weights_label() {
+    local b parts; b="$(basename "$1")"
+    case "$b" in
+        *-00001-of-[0-9][0-9][0-9][0-9][0-9].gguf)
+            parts="${b##*-of-}"; parts="${parts%.gguf}"
+            echo "${b%-00001-of-*}.gguf ($((10#$parts)) parts)" ;;
+        *-[0-9][0-9][0-9][0-9][0-9]-of-[0-9][0-9][0-9][0-9][0-9].gguf)
+            return 1 ;;
+        *) echo "$b" ;;
+    esac
 }
 
 # ---- status board ------------------------------------------
@@ -208,43 +223,50 @@ status() {
     fi
 
     printf ' %s\n' '------------------------------------------------------------'
-    local found=0
+    local found=0 f n
     for f in ./models/Qwen3.8-27B-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' "Qwen3.8-27B" "$(basename "$f")"; found=1
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Qwen3.8-27B" "$n"; found=1
     done
     for f in ./models/Huihui-Qwen3.8-27B-abliterated-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' " abliterated" "$(basename "$f")"; found=1
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " abliterated" "$n"; found=1
     done
     for f in ./models/Qwen3.8-9B-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' " 9B distill" "$(basename "$f")"; found=1
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " 9B distill" "$n"; found=1
     done
     for f in ./models/Qwen3.8-4B-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' " 4B distill" "$(basename "$f")"; found=1
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " 4B distill" "$n"; found=1
     done
     # Gemma 4 is opt-in, so it has rows only once something is on
     # disk. Its MTP heads and projectors are named mtp-gemma-4-* and
     # mmproj-gemma-4-*, so this glob only finds weights.
     local gemma=0
     for f in ./models/gemma-4-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' "Gemma 4" "$(basename "$f")"; found=1; gemma=1
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Gemma 4" "$n"; found=1; gemma=1
     done
     # Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*.
     local inkling=0
     for f in ./models/Inkling-2-Mini-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' "Inkling 2 Mini" "$(basename "$f")"; found=1; inkling=1
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Inkling 2 Mini" "$n"; found=1; inkling=1
     done
     # Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
     # mmproj-Qwen4-*, and Qwen3.8's files never start with Qwen4.
+    # The abliterated files start Qwen4-35B-A3B- too, so the stock
+    # glob skips them and they get their own row.
     local qwen4=0
     for f in ./models/Qwen4-35B-A3B-*.gguf; do
-        [ -e "$f" ] || continue
-        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$(basename "$f")"; found=1; qwen4=1
+        case "$f" in */Qwen4-35B-A3B-Uncensored-*) continue ;; esac
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$n"; found=1; qwen4=1
+    done
+    for f in ./models/Qwen4-35B-A3B-Uncensored-*.gguf; do
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " abliterated" "$n"; found=1; qwen4=1
     done
     [ "$found" = 0 ] && printf '  %-14s %s\n' "weights" "none         ./kiln.sh get"
 
@@ -365,9 +387,10 @@ usage() {
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
-                          and up. Opt-in. Needs llama.cpp b12600+.
+                          and up. Opt-in. Needs llama.cpp b12942+.
    qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
-                          32 GB and up. Opt-in. Needs llama.cpp b12969+.
+   qwen4-35b-ablit        32 GB and up, stock or abliterated. Opt-in.
+                          Needs llama.cpp b13005+.
 
 USAGE
 }

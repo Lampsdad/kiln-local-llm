@@ -323,9 +323,10 @@ def on_disk(fam_id):
     """(weights, MTP head, vision projector) exactly as lib_select.sh and
     start.bat pick them, or None when the family is not downloaded."""
     fam = hardware.MODELS[fam_id]
-    weights = _first("%s-%s.gguf" % (fam["prefix"], q) for q, _ in fam["quants"])
-    if not weights:
+    quant = hardware.on_disk(fam_id, MODELS_DIR)
+    if not quant:
         return None
+    weights = os.path.join(MODELS_DIR, hardware.weights_file(fam, quant))
     mtp = _first(h.local for h in fam["mtp_heads"].values())
     mm = _first(p.local for p in fam["mmproj"].values())
     return weights, mtp, mm
@@ -344,8 +345,11 @@ def planned_ctx(fam_id, files, vram):
             return 0
 
     weights, mtp, mm = files
-    on_gpu = hardware.gpu_mib(fam, hardware.quant_of(fam, weights),
-                              os.path.getsize(weights)) if size(weights) else 0
+    try:
+        on_gpu = hardware.gpu_mib(fam, hardware.quant_of(fam, weights),
+                                  hardware.weights_bytes(weights))
+    except OSError:
+        on_gpu = 0
     return hardware.fam_context(fam, vram, on_gpu, size(mtp), size(mm))
 
 

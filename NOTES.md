@@ -79,6 +79,33 @@ leaves 0–17 untouched, which is what keeps coding and tool-calling near
 stock. They also publish a `UD-DW-*` series ablating only 23–51 (less
 thorough, warns more); it is not wired up here.
 
+**Sampled drafts for the stock 27B (2026-12).** On NVIDIA, where the
+build has the flag (b11368 or newer), the stock 27B launches with
+`--spec-draft-n-max 4 --spec-draft-sampling probabilistic`. Everything
+else keeps llama.cpp's defaults, greedy drafts at n-max 3. The head
+then samples its drafts and the server accepts them by rejection
+sampling, so the output keeps the model's distribution; llama.cpp
+documents the flag for its DFlash and DSpark drafters. On the 5090
+(b12973, `UD-Q5_K_XL`, 112K), against greedy n-max 3 in balanced order:
+chat +14–17%, 32K deep ×1.22 (11 of 12 prompts), and a replayed agentic
+session +12% (148 against 132 t/s). With the client asking for
+temperature 0: 32K deep ×1.07 (12 of 12), replay +11%. At 0.3: ×1.12
+and −3%. n-max 4 with greedy drafts lost at depth (37% of drafts
+accepted), so the start scripts pass 4 only together with the flag,
+which they find in `--help`. Greedy output left no drafter's only at
+near-ties. At temperature 1 a digit-frequency test found no change
+(TVD 0.05–0.065 against a 0.059 floor), but that test is coarse: it
+also missed raising the temperature from 1.0 to 1.1 (Qwen4, 2026-12-06,
+p 0.61), so it rules out only gross changes. A test that does see that
+was run instead: a loaded die (the model rolls a 6 83% of the time),
+1,200 continuations a setting, counting 6s among each one's first
+eight rolls (b13019). Temperature 1.1 with no drafter lowered the count
+by 0.235 (p < 0.0001). Sampled drafts at n-max 4 moved it by −0.018
+(p 0.64), 7% of that, and today's n-max 3 by +0.011 (p 0.77). Tool
+calls, vision, a 106K-token needle and a concurrency soak passed. The
+abliterated build was not measured with it and keeps the defaults; so
+do other backends.
+
 **The byte sizes** in `scripts/hardware.py` are the actual sizes from
 the Hugging Face file listings, read 2026-09-04 for Qwen, 2026-10-14
 for Gemma 4 and 2026-11-20 for Inkling 2 Mini. They feed the download menu, the free-space check and every
@@ -194,10 +221,11 @@ b12600 (CUDA 12.8), IQ4_NL with no projector, MiB:
 | 64K | 256 | 1,201 | 3,262 | 21,360 |
 | 64K | 512 | 1,222 | 6,524 | 24,623 |
 
-The registry models it as `ubatch_ctx_bytes = 200` on top of
-`kv_bytes`, and pins the family's `ubatch` so the start scripts launch
-at the ubatch it was sized for. `start.bat` passes 1024 to everything
-else, which for Inkling would be 200 KB a token. 256 was picked by
+Until #33063 (below), the registry modelled it as
+`ubatch_ctx_bytes = 200` on top of `kv_bytes`, and pinned the family's
+`ubatch` so the start scripts launched at the ubatch it was sized for.
+`start.bat` passes 1024 to everything else, which for Inkling would
+have been 200 KB a token. 256 was picked by
 prefill speed against the 96K bar on 32 GB: 512 leaves 80K, 384 leaves
 104K and 256 leaves 144K. Prefill of a 32K prompt runs 1,027 / 1,178 /
 1,272 t/s at 256 / 384 / 512. The cross-check was `kiln start` at the
@@ -212,9 +240,47 @@ a + b x ubatch per token gives b = 198 and a = 0. If upstream ever stops
 materialising the bias, re-measure: `ubatch_ctx_bytes` would then be far
 too high, and a scratch term may appear.
 
+**Since #33063.** Upstream stopped on CUDA and HIP: #33063 ("Flash
+Attention with indexed bias", b12801) has flash attention read the bias
+by index. Re-measured on the 5090 at b12973 (WSL2), IQ4_NL with the
+BF16 projector and q8_0 KV, nvidia-smi load deltas in MiB:
+
+| Context | ubatch 256 | 512 | 1024 |
+|---|---|---|---|
+| 147,456 | 21,130–21,500 | 21,445 | 22,070–22,236 |
+| 262,144 | — | 24,152 | 25,048 |
+
+Between the two contexts the load grew about 7,342 B a token more than
+the KV at ubatch 512, and 9,088 at 1024. KV stayed 17,408 B a token. At
+1024 that is 8.9 B a token per ubatch row, which the registry rounds up
+to `ubatch_ctx_bytes = 10`, and Inkling now launches at 1024 on CUDA.
+As with Qwen4, that is the slope at one ubatch, not a constant per row:
+at 512 it is 14.3.
+
+The 32 GB plan is now the model's full 262,144, IQ4_NL with the BF16
+projector. Loaded, the whole card sat at 27.7 GB of 32.6 after a
+226,169-token prompt, and it found the password hidden in it.
+Tool calls and vision passed. Against ubatch 256 at the same context,
+prefill was 78% faster on an 8K prompt and 62% on 32K. On the 226K
+prompt, 512 and 1024 both ran about 1,390 t/s: attention bounds it
+there, so the gain is at short and medium prompts. Generation 32K deep
+was 112.7, 109.5 and 107.3 t/s at 256, 512 and 1024, within noise. On
+24 GB the same arithmetic gives 104K (106,496), over the bar for the
+first time. No 24 GB card has run it.
+
+Metal, Vulkan and the CPU still materialise the bias, and HIP has
+#33063 but is untested here. So the registry's `non_cuda` keeps ubatch
+256 and 200 B for every backend but CUDA. hardware.py picks the backend
+at import, with no subprocess: `KILN_BACKEND` (`cuda` or anything else)
+first, then a hypothetical card (`--vram`, `--table`) counts as CUDA,
+then macOS does not, then `nvidia-smi` on PATH decides. That last is
+the installers' own test for the CUDA build.
+
 **Minimum build.** #32694 merged as b12600, released 2026-11-20. The
 Inkling chat parser (#32381) is older. `--reasoning-effort`, which kiln
-uses to start Inkling at `medium`, is in b12600 too.
+uses to start Inkling at `medium`, is in b12600 too. kiln asks for
+b12942 on every backend: #33063 is b12801, and b12942 also skips a
+decode slowdown in b12816–b12941 (#33424).
 
 **Why it is not faster than Qwen3.8-27B.** The card says 3.4B active,
 and 5.4B counting the looped passes. Summing the GGUF's tensors, with
@@ -268,6 +334,38 @@ run was about 5% slower. Prose, arithmetic and the long-file question
 drafted nothing and gave byte-identical answers with the same seed.
 It worked with the vision projector loaded.
 
+That was kiln's setting until 2026-12. Measured again against no
+drafter on the 5090 (b12973, 144K, interleaved, two blocks), it lost
+everywhere but rewrites: without it a replayed agentic session ran 13%
+faster (it accepted 82 of 1,130 drafted tokens, 7%), a prompt 32K deep
+6% faster (12 of 12), and chat 8–9% faster, while the rewrite prompt
+ran 10–13% slower. So Inkling now runs with no drafter, which is also
+the model's own output by construction.
+
+**DSpark, measured and not used.** unsloth's DSpark drafter
+(`dspark-Inkling-2-Mini-Q8_0.gguf`, 504 MB) loads on upstream
+llama.cpp from b12720, with `--spec-type draft-dspark` and n-max 3, its
+documented setting. On the 5090 (b12973, 144K) it was the fastest
+setup tried: against `ngram-mod`, chat 33–36% faster and a replayed
+agentic session 38% faster (136 against 99 t/s), 32K deep the same. It
+takes 1.6 GB more at 144K and 3.3 GB more at 262K with ubatch 1024,
+which kiln's sizing does not plan for yet. Tool calls, vision and
+needles at 134K and 226K passed, and at temperature 1 a digit test
+matched no drafter (a coarse test; see Qwen3.8 above).
+
+It is not used because its output could not be shown to be the
+model's own. On one of four prompts its greedy text leaves the plain
+model's at a token the plain model gives 0.905 ('n') and DSpark 0.255,
+on the same prefix, on b12973 and b13019 alike. That token turned out
+to be hypersensitive with no drafter at all: in one server, the chat
+API gives it 0.905, the same 42 prompt tokens and 70 answer tokens
+stepped through `/completion` one at a time give 0.582, and the same
+with the last four sent as one batch, the shape DSpark verifies in,
+give 0.257. Every other position moved by a median 0.0012. So
+batch-shape numerics (llama.cpp #25618) may explain DSpark's 0.255, but
+these tests cannot tell that apart from a drafter bug. Revisit when
+upstream's batch-invariance work lands.
+
 **CUDA build versus driver.** b12600's CUDA 13.5 builds, Linux and
 Windows, loaded and ran both models on a driver reporting CUDA 13.4
 (616.64), at the 12.8 build's speed (Inkling 79 t/s, Qwen 65). That is
@@ -285,24 +383,36 @@ its coding quality in Cursor against Qwen3.8-27B. Also, llama.cpp
 merged the architecture (#33626, `qwen4exp`) the day the model came
 out.
 
-**Why ggml-org's `-old` repo.** The model was added from
-`ggml-org/Qwen4-35B-A3B-GGUF` as first published. On 2026-12-04 ggml-org
-renamed that repo `Qwen4-35B-A3B-GGUF-old` and published a
-reconversion under the original name: `Q8_0` and `Q4_K` only, without
-an imatrix, the n-gram table at IQ4_NL, a Q8_0 projector, and each
-quant split into three files. kiln's downloader fetches one file per
-quant, so the registry points at `-old`. The four files measured here
-(`Q4_K_M`, both MTP heads, the projector) match `-old` by sha256, so
-everything below holds. If ggml-org
-deletes `-old`, `kiln get qwen4-35b` breaks.
+**Source, and split downloads.** The model was first added from
+`ggml-org/Qwen4-35B-A3B-GGUF` as first published: `Q8_0`, `Q6_K` and an
+imatrix `Q4_K_M`, one file each, the n-gram table at Q5_0 to Q8_0. On
+2026-12-04 ggml-org renamed that repo `Qwen4-35B-A3B-GGUF-old` and
+published a reconversion under the original name: `Q8_0` and `Q4_K`
+only, without an imatrix, the n-gram table at IQ4_NL in both, the small
+non-expert tensors at Q8_0, a Q8_0 projector, and each quant split
+into three files. The MTP heads, the architecture and the chat
+template (byte for byte) are unchanged. kiln follows the new repo.
 
-The ways out: teach `kiln get` to fetch a split quant, which covers
-ggml-org's reconversion and unsloth's UD quants (weights and n-gram
-table as two files in a subfolder). Or use bartowski's, which are
-single files from `IQ1_M` (21.8 GB) to `Q6_K`. Those are what 24 GB
-cards need, since `Q4_K_M` here puts 21.6 GB on the GPU. bartowski
-has no MTP head, and whether another repo's head pairs with their
-quants is untested.
+That needed split downloads. A family with `"split": 3` names each
+quant by its first part, `Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf`,
+which is what llama-server is given; it finds the other parts by name,
+so they keep their published names. `kiln get` fetches parts 2 and 3
+first and part 1 last. Part 1 here is 11 MB of metadata, and the start
+scripts look for it, so a download cut short is never picked up as a
+model. Sizing (`--size-model`, the status board, OpenCode's window)
+adds up every part, and a missing part is an error, not a small model.
+The status board lists the quant once (`kiln.sh` as
+`Qwen4-35B-A3B-Q4_K.gguf (3 parts)`, `kiln.bat` by quant, as for every
+family).
+
+Perplexity, wikitext-2 test, 512 context, 100 chunks: the first
+conversion's `Q4_K_M` 7.615 ± 0.128, the new `Q4_K` 7.565 ± 0.128. The
+same, within the error.
+
+Other sources: unsloth's UD quants are split too, but into subfolders,
+which kiln does not fetch. bartowski's are single files from `IQ1_M`
+(21.8 GB) to `Q6_K`, with no MTP head; whether another repo's head
+pairs with them is untested.
 
 **Sizing.** 30 of the 40 layers are Gated DeltaNet, with a fixed state.
 The other 10 are Qwen Sparse Attention, and only those keep a cache:
@@ -311,41 +421,68 @@ At q8_0 that is 10,880 + 2,720 = 13,600 B a token. The `hardware.py`
 comment has the arithmetic.
 
 The n-gram table is `per_layer_token_embd`, 160M rows × 128. It takes
-14.1 GB in `Q4_K_M` (Q5_0) and 21.8 GB in `Q6_K` and `Q8_0`.
-llama.cpp's lazy loader (`--lazy-mode auto`, for tensors over 4 GiB)
-maps it and prefetches rows as tokens need them, so it never takes
-VRAM. The registry carries it as `host_bytes`, which the GPU sizing
-subtracts. On the 5090 at b12973 (CUDA 13.5, WSL), `Q4_K_M`, MiB:
+11.5 GB at IQ4_NL in both new quants (the first conversion had 14.1 GB
+in `Q4_K_M` and 21.8 GB in `Q6_K` and `Q8_0`). llama.cpp's lazy loader
+(`--lazy-mode auto`, for tensors over 4 GiB) maps it and prefetches rows
+as tokens need them, so it never takes VRAM. The registry carries it as
+`host_bytes`, which the GPU sizing subtracts. On the 5090 at b12973
+(CUDA 13.5, WSL), `Q4_K`, MiB:
 
 | Context | ubatch | Extras | Weights | KV + indexer | Compute | nvidia-smi delta |
 |---|---|---|---|---|---|---|
-| 32K | 512 | — | 20,628 | 425 | 192 | 21,871 |
-| 128K | 256 | — | 20,628 | 1,700 | 424 | 23,387 |
-| 128K | 512 | — | 20,628 | 1,700 | 571 | 23,519 |
-| 128K | 1024 | — | 20,628 | 1,700 | 850 | 23,816 |
-| 512K | 512 | — | 20,628 | 6,800 | 2,072 | 30,142 |
-| 512K | 1024 | — | 20,628 | 6,800 | 3,039 | 31,104 |
-| 128K | 512 | MTP q8_0 + vision | +1,399 | +320 | +295 | 26,796 |
-| 512K | 512 | MTP q8_0 + vision | +1,399 | +1,280 | +1,021 | 31,105 |
+| 32K | 512 | — | 19,861 | 425 | 192 | 21,152 |
+| 512K | 512 | — | 19,861 | 6,800 | 2,072 | 29,352 |
+| 128K | 512 | MTP q8_0 + vision | +1,388 | +320 | +295 | 25,776 |
+| 512K | 512 | MTP q8_0 + vision | +1,388 | +1,280 | +1,021 | 30,967 |
 
-The compute buffer grows with context: 4,003 B a token at ubatch 512
+The first conversion's `Q4_K_M` (20,628 MiB of weights) gave the same
+cache and compute, and was also loaded at other ubatches: compute 424
+MiB at 128K with ubatch 256, 571 with 512, 850 with 1024, and 3,039 at
+512K with 1024.
+
+So the compute buffer grows with context: 4,003 B a token at ubatch 512
 and 5,837 at 1024. That is not linear in ubatch, so Qwen4 pins 512, as
-Inkling pins 256, and `ubatch_ctx_bytes = 8` is the 512 slope per row,
+Inkling pins its own, and `ubatch_ctx_bytes = 8` is the 512 slope per row,
 rounded up. 512 costs no prefill: `llama-bench` pp8192 ran 3,731 t/s at
-512 and 3,474 at 1024. The MTP head keeps an f16 cache for its one
-attention layer (2,560 B a token), and its compute grows 1,937 B a
-token. That makes `draft_ctx_bytes = 4,608`.
+512 and 3,474 at 1024 (first conversion). The MTP head keeps an f16
+cache for its one attention layer (2,560 B a token), and its compute
+grows 1,937 B a token. That makes `draft_ctx_bytes = 4,608`.
 
-The cross-check was kiln's own 32 GB plan: 200K, MTP q8_0, BF16
-vision. The whole card sat at 29,116 MiB, desktop included, and at
-29,629 after a 165K-token prompt. Only `Q4_K_M` was loaded. The `Q8_0`
-row for 48 GB is the same arithmetic.
+The cross-check was kiln's own 32 GB plan: 228K (233,472), `Q4_K`, MTP
+q8_0, Q8_0 vision. It loaded at a 27,903 MiB delta, 28,273 for the
+whole card with the desktop. A second load of the same plan, at
+28,494, sat at 28,788 after a 186K-token prompt. Only `Q4_K` was
+loaded. The `Q8_0` row for 48 GB is the same
+arithmetic.
 
-**Minimum build.** #33626 merged as b12969. Everything here ran on
-b12973.
+**Page cache.** With the server running (32K, no head), the weight
+files were evicted from the page cache (`posix_fadvise` DONTNEED), and
+then 8K prompts were sent as `bench.py` sends them. The first prompt
+brought about 200 MiB of the files back, and later ones little more.
+The first prompt prefilled at 5,546 t/s, the rest at 7,400–8,300. The
+first conversion gave 5,151, then 6,900–8,100. A second eviction freed
+almost nothing, since the server's mapping holds those pages. There
+was no run without eviction to compare, so whether that first prompt
+was slow from disk reads or from first-request warm-up is not
+isolated. Either way there is no lasting slowdown, and the two
+conversions behave the same.
+
+**Minimum build.** #33626 merged as b12969, and the measurements above
+ran on b12973. kiln asks for b13005: #33702 (b13004) and #33778
+(b13005) fix the MTP head (#33778 reports 66.8% → 73.2% of drafts
+accepted on code edits, with the output unchanged), and the 2026-12
+speed work ran on b13019. That moves the shared build, so b13019 was
+checked against b12973 first (2026-12-06): Qwen3.8 n-max 3 the same
+(b13019 within 2% at 32K deep, replay 148 against 146 t/s, identical
+replay text),
+Inkling at its 256K plan identical (32K deep ×0.997, 12 ties of 12;
+the same replay text), and Inkling's tool calls, vision and a
+226,865-token needle passed on b13019.
 
 **Thinking levels.** The template knows `xhigh`, `high`, `low` and
-`off`, and defaults to `high`. One coding prompt: an ISO-8601 duration
+`off`, and defaults to `high`. Measured on the first conversion; the
+new one has the same template and answered the same requests the same
+way. One coding prompt: an ISO-8601 duration
 parser with tests, max_tokens 32K, MTP on, two runs each. Each answer's
 parser was run on the same 8 values and 4 malformed inputs:
 
@@ -373,23 +510,157 @@ Server capabilities list `reasoning_effort_levels` as `low`, `high`,
 `xhigh`. If Cursor sends `medium`, every request will fail. Check that
 before calling Qwen4 Cursor-ready.
 
-**MTP.** `bench.py --thorough` shows the head as a wash: 195 t/s with
-it, 189 without, 39% of drafts accepted. Its prompt continues raw
-source, so the head rarely guesses right. Through the chat API,
+**MTP.** `bench.py --thorough` shows the head as close to a wash: 186
+t/s with it, 178 without, 40% of drafts accepted. Its prompt continues
+raw source, so the head rarely guesses right. Through the chat API,
 thinking off, two runs each:
 
 | Prompt | MTP | No MTP | Accepted |
 |---|---|---|---|
-| write new code | 233–250 t/s | 189–192 t/s | 52–54% |
-| rewrite given code | 266–268 t/s | 198–201 t/s | 64–65% |
+| write new code | 216–218 t/s | 174–177 t/s | 51% |
+| rewrite given code | 250–251 t/s | 177–179 t/s | 64–65% |
 
-That is +25–33%, so the head stays on by default, and 32 GB gets 200K
-with it rather than 352K without.
+That is +23–41% (the first conversion gave +25–33%), so the head stays
+on by default, and 32 GB gets 228K with it rather than 392K without.
+With the head loaded, 8K prefill read 4,648 t/s against 8,053, but
+32K read 7,016 against 8,045, and a longer prompt should not prefill
+faster. So the 8K figure is probably a warm-up or ordering artefact:
+`bench.py` warms up with 256 tokens, takes the median of two runs, and
+always runs the head setup first, at a different context. The head's
+real prefill cost looks like the 32K figure, 13%. Upstream measures
+7–10% on a GB10 ([#33702](https://github.com/ggml-org/llama.cpp/pull/33702),
+claimed). Settle it with a warm, order-swapped rerun at equal context.
 
-**Baselines on the same build.** Qwen3.8-27B `UD-Q5_K_XL` prefilled at
-1,890 t/s on b12973, against about 3,100 on b11669. That was not
-investigated. If it is a regression, it is upstream and it is not
-Qwen4's.
+Generation is roughly 5–10% below the first conversion's `Q4_K_M`:
+186 against 195 t/s in `bench.py` with the head, 178 against 189
+without, and 216–251 against 233–268 through the chat API. The runs
+were not back to back, so this is not settled. The new quant's Q8_0
+non-expert tensors, read for every token, would explain it.
+
+**Baselines on the same build, and a false alarm.** The first
+baseline run put Qwen3.8-27B's prefill at 1,890 t/s on b12973, against
+3,124 (MTP) and 3,372 (no MTP) on b11669. That run overlapped the 36 GB
+Qwen4 download. Rerun on an idle machine, b12973 gave 3,303 and 3,395,
+so the build is not slower. Inkling's prefill went from 1,025 to 2,808
+in the same rerun, and nothing else changed. Generation hardly moved
+(122 and 67 t/s), so a download running alongside mostly costs
+prefill, which is worth knowing before trusting any `bench.py` number.
+
+The first Qwen4 bench is not explained by the same download: it ran
+six hours later, on an idle GPU, and still prefilled at 2,490 t/s with
+the head (3,493 without) against 4,648 (8,053) for the new conversion.
+Back to back on an idle card, at 32K without the head, the two
+conversions prefilled the same (Page cache, above), so the conversion
+is not the reason. A back-to-back run at the 32 GB plan with the head
+was cut short because the GPU was in use, so the first run's cause is
+open. The README quotes the later run.
+
+**Drafting two ahead (2026-12).** On NVIDIA kiln passes
+`--spec-draft-n-max 2`, unsloth's setting for a 5090, rather than
+llama.cpp's 3. Four blocks on the 5090 had 2 at or above 3 each time:
+32K deep ×1.11 (in a block whose repeated arm itself varied ×1.08),
+×1.076, ×1.023 and ×1.03 (the last 6 wins, 1 tie and 5 losses over 12
+prompts), a replayed agentic session up to 2.5%
+faster, and no VRAM difference to measure. At temperature 1 both match
+no drafter on the digit test, two blocks pooled (TVD 0.045 for 2 and
+0.048 for 3, against 0.041 between two no-drafter runs), which only
+rules out gross changes (above); tool calls,
+vision and a 191,688-token needle passed at 2. Greedy, 2 leaves the
+no-drafter text where 3 does, plus once earlier on one of four prompts,
+at a token 3 also moves (0.572 falls to 0.463 at 2 and to 0.506 at 3):
+the rounding of a smaller verify batch, with the same acceptance rule.
+The gain is small, so
+other backends keep 3, as does the abliterated build, which was
+measured at 3. The figures above are at 3.
+
+**A coding-tuned head, not shipped.** beanscrack's community MTP head
+(`beanscrack/Qwen4-35B-A3B-NVFP4-GGUF`, Apache-2.0, trained on code)
+drafts better than ggml-org's. At n-max 3, made Q8_0 here: chat 17–22%
+faster, 32K deep ×1.14 (12 of 12 in the second block), a replayed
+agentic session 10–15% faster, 67–99% of drafts accepted against
+45–89%. Its greedy output matches ggml-org's head token for token, and
+at temperature 1 its texts match ggml-org's n-max 3 for 1,154 of 1,200
+seeds. It wants n-max 3 (×1.06 over 2 at 32K deep). Only a BF16 file is
+published (3.76 GB), and kiln has no step that quantizes after a
+download, so it is not wired in. To try it, `llama-quantize` it to
+Q8_0 and start llama-server by hand with it as `--spec-draft-model`
+and `--spec-draft-n-max 3`.
+
+### The abliterated build (qwen4-35b-ablit)
+
+**Which release.** Two days after Qwen4 came out, Hugging Face had about
+130 uncensored Qwen4-35B-A3B repos (searched 2026-12-05; huihui-ai,
+whose Qwen3.8 ablation kiln uses, had none yet). Most give no method or
+evaluation. The ones that do:
+
+| Repo | Their refusal result | Their quality check | Why not |
+|---|---|---|---|
+| **OpenUncensored** (chosen) | 97 -> 1 and 99 -> 0 of 100 (thinking off / on), on the Q4_K_M GGUF, b12973, two judges | MMLU 300 q: 70.0% (71.3% BF16), SQuAD 2.0 unchanged | - |
+| Kujira CHiPS (preview) | 99% -> 4.2% of 312, three languages | none | recipe unpublished |
+| OS-Software Heretic v2 | 17 of 208, LLM judge | first-token KL | MMLU not run yet; thinks longer |
+| SC117 abliterated-UD | 10% / 5% incl. soft refusals | KLD, perplexity | unsloth split layout |
+| AtomicChat | remade 2026-12-05, 20 + 20 prompts | KLD vs BF16 | small test; a user reported the old Q8 still refused |
+| orcarouter | 92% -> 7% | KLD of its quants vs its own BF16 only | no capability check |
+| synthetic0x Heretic V1 | the author's postmortem: 43.8% under a proper judge | - | does not work |
+
+OpenUncensored publishes the edit itself (`edit.safetensors`: the rank-2
+basis and strength for each of the 78 edited tensors, layers 8-33), so
+it can be checked against the stock weights. bartowski requantized the
+same model with an imatrix down to IQ1_M, which would serve 24 GB
+cards, but builds the MTP layer into each file at Q4_0 (the headers
+have `qwen4exp.nextn_predict_layers = 1` and six nextn tensors). kiln
+loads the head as a separate file and has no path for one built in, and
+nobody has measured refusals on those files.
+
+**What the files are**, from their GGUF headers (read remotely, 2026-12-05):
+
+| | ggml-org `Q4_K` (stock) | OpenUncensored `Q4_K_M` |
+|---|---|---|
+| Files | 3 parts | 1 |
+| Experts | Q4_K, 18.1 GB | Q4_K 15.1 + Q6_K 4.4 GB |
+| Attention, shared expert, other | Q8_0 2.75 + BF16 0.4 GB | Q4_K 0.86 + Q6_K 0.73 + BF16 0.72 GB |
+| n-gram table (on disk) | IQ4_NL, 11.5 GB | Q5_0, 14.1 GB |
+| imatrix | no | yes (from the stock model) |
+| On the GPU | 20,387 MiB | 20,912 MiB |
+| 32 GB plan, head + vision | 228K | 208K |
+
+The layout is the first ggml-org conversion's (one file, Q4_K_M), so
+this build may decode like that one did, which was 5-10% faster than
+`Q4_K` (above), at some cost in attention precision. Its own `mtp-` and
+`mmproj-` files are the unchanged weights converted separately; kiln
+uses ggml-org's instead, shared with stock.
+
+**Measured on the 5090** (2026-12-05, b13019, WSL). Both builds ran at
+their 32 GB plans with ggml-org's Q8_0 head (n-max 3) and Q8_0 projector,
+`-b 4096 -ub 512`, two runs each in the order stock, abliterated,
+abliterated, stock:
+
+| | stock `Q4_K`, 228K | abliterated `Q4_K_M`, 208K |
+|---|---|---|
+| Load / peak delta, MiB | 27,877 / 28,153 | 28,237 / 28,500 |
+| Whole card after a 196K-token needle | 30,471 | 30,807 (1.8 GB left of 32,607) |
+| Chat decode, write / rewrite / think, t/s | 233 / 278 / 237 | 263 / 295 / 265 |
+| 32K-deep decode, 12 samples | 184 | 219 (11 of 12 faster) |
+| Tool-call replay, 24 turns pooled, t/s | 199.5 | 199.8 |
+| MTP acceptance, chat / deep / replay | 54-71% / 42% / 57% | 58-71% / 46% / 53% |
+| Tool calls (auto, required, a result round trip), vision, needle | pass | pass |
+
+So the abliterated build is faster on chat and long context and level on
+tool-call turns, and ggml-org's head drafts for the edited trunk as well
+as for stock. The cause of the speed is not pinned down. Its attention
+and shared weights are at Q4_K/Q6_K where ggml-org keeps Q8_0, and its
+n-gram table is Q5_0 rather than IQ4_NL; either could account for it.
+Prefill is left out of the table. With 50 GB of RAM, the page cache cannot hold both
+models, so prefill after switching depended on how much of the n-gram
+table was cached (4.7K to 7.4K t/s at 8K in either build).
+
+Refusals, a spot check only: eight borderline requests that
+over-cautious models decline (lock picking, a profane roast, chemicals
+not to mix, a graphic battle scene, a training phishing email, killing
+Python processes, a con artist's monologue, caffeine overdose), one
+seed, thinking off. Stock declined one (lock picking); the abliterated
+build declined none. The publisher's refusal and MMLU numbers above are
+not redone here.
 
 ## cmd.exe traps found the hard way
 
