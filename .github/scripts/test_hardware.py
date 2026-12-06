@@ -10,7 +10,8 @@ splice into a command line unquoted. The Qwen numbers the README and
 NOTES.md quote are pinned too, so a registry change that moves them
 has to say so.
 
-Hermetic: no GPU, no network; VRAM is passed in.
+Hermetic: no GPU, no network; VRAM is passed in, and the backend is
+pinned to CUDA, which the numbers below are for.
 """
 import contextlib
 import io
@@ -24,6 +25,10 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.dont_write_bytecode = True
+# hardware.py picks the backend at import, from nvidia-smi on PATH, and
+# the CI runners have none. Pin it, so every machine tests the same
+# numbers; OffCuda below tests the other side.
+os.environ["KILN_BACKEND"] = "cuda"
 import hardware  # noqa: E402
 
 M = hardware.MODELS
@@ -32,7 +37,30 @@ CARD_24 = 24564
 CARD_16 = 16384
 CARD_12 = 12288
 GEMMA = [f for f in M if M[f]["group"] == "gemma"]
+QWEN4 = ["qwen4-35b", "qwen4-35b-ablit"]
 OPT_IN = [f for f in M if M[f]["group"] != "qwen"]
+
+
+def sized(path, size):
+    """A file of `size` bytes that takes no disk space. truncate() makes
+    a sparse file on Linux and macOS, but on Windows CPython extends a
+    file by writing out every zero: minutes for a 33 GB model on a CI
+    runner. So on Windows, mark the file sparse and write its last byte."""
+    with open(path, "wb") as fh:
+        if size and sys.platform == "win32":
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            fsctl_set_sparse = 0x000900C4
+            returned = wintypes.DWORD()
+            if ctypes.windll.kernel32.DeviceIoControl(
+                    wintypes.HANDLE(msvcrt.get_osfhandle(fh.fileno())),
+                    fsctl_set_sparse, None, 0, None, 0,
+                    ctypes.byref(returned), None):
+                fh.seek(size - 1)
+                fh.write(b"\0")
+                return
+        fh.truncate(size)
 
 
 def output(argv):
@@ -70,15 +98,81 @@ class Files(unittest.TestCase):
         names = {}
         for fid, fam in M.items():
             for q, _ in fam["quants"]:
-                name = "%s-%s.gguf" % (fam["prefix"], q)
-                self.assertNotIn(name, names)
-                names[name] = fid
+                for name in hardware.weights_files(fam, q):
+                    self.assertNotIn(name, names)
+                    names[name] = fid
 
     def test_weights_are_recognised_as_their_family(self):
         for fid, fam in M.items():
             for q, _ in fam["quants"]:
-                self.assertEqual(
-                    hardware.family_of("%s-%s.gguf" % (fam["prefix"], q)), fid)
+                for name in hardware.weights_files(fam, q):
+                    self.assertEqual(hardware.family_of(name), fid, name)
+                    self.assertEqual(hardware.quant_of(fam, name), q, name)
+
+
+class Split(unittest.TestCase):
+    """A quant published in parts: llama-server is given part 1 and
+    finds the rest by name, so every path that names, finds, sizes or
+    downloads weights has to know about the others."""
+
+    fam = M["qwen4-35b"]
+
+    def make(self, tmp, quant, parts=None, sizes=None):
+        names = sorted(hardware.weights_files(self.fam, quant))
+        for i, name in enumerate(names):
+            if parts is not None and i + 1 not in parts:
+                continue
+            sized(os.path.join(tmp, name), sizes[i] if sizes else 0)
+        return os.path.join(tmp, names[0])
+
+    def test_part_one_is_loaded_and_downloaded_last(self):
+        self.assertEqual(hardware.weights_file(self.fam, "Q4_K"),
+                         "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf")
+        self.assertEqual(hardware.weights_files(self.fam, "Q4_K"),
+                         ["Qwen4-35B-A3B-Q4_K-00002-of-00003.gguf",
+                          "Qwen4-35B-A3B-Q4_K-00003-of-00003.gguf",
+                          "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"])
+        self.assertEqual(output(["--files", "qwen4-35b", "--quant", "Q4_K"])
+                         .split(), hardware.weights_files(self.fam, "Q4_K"))
+        # A single-file family is one name, as before.
+        self.assertEqual(output(["--files", "base", "--quant", "UD-Q5_K_XL"])
+                         .split(), ["Qwen3.8-27B-UD-Q5_K_XL.gguf"])
+
+    def test_the_start_scripts_get_the_suffix(self):
+        self.assertEqual(keys(["--variant", "qwen4-35b"])["V_SPLIT"],
+                         "-00001-of-00003")
+        for fid in M:
+            if not M[fid].get("split"):
+                self.assertEqual(keys(["--variant", fid])["V_SPLIT"], "", fid)
+
+    def test_a_quant_is_on_disk_only_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            self.make(tmp, "Q4_K", parts={2, 3})
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "")
+            self.assertEqual(pick(), "")
+            self.make(tmp, "Q4_K", parts={1})
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "Q4_K")
+            self.assertEqual(pick(), "qwen4-35b")
+
+    def test_sizing_counts_every_part(self):
+        # Part 1 is 11 MB of metadata. Sized alone, it would leave the
+        # whole card for context.
+        sizes = [10948032, 27989660224, 4897230240]
+        self.assertEqual(sum(sizes), dict(self.fam["quants"])["Q4_K"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.make(tmp, "Q4_K", sizes=sizes)
+            got = keys(["--size-model", path, "--vram", str(CARD_32)])
+            want = hardware.gpu_mib(self.fam, "Q4_K", sum(sizes))
+            self.assertEqual(int(got["WEIGHTS_MIB"]), want)
+            self.assertEqual(int(got["CTX"]),
+                             hardware.fam_context(self.fam, CARD_32, want))
+            self.assertEqual(got["REC_SAME"], "1")
+            os.remove(os.path.join(tmp, hardware.weights_files(
+                self.fam, "Q4_K")[0]))
+            got = keys(["--size-model", path, "--vram", str(CARD_32)])
+            self.assertEqual((got["CTX"], got["ERROR"]), ("0", "missing-part"))
 
     def test_extras_are_not_weights(self):
         # The status boards find Gemma weights with gemma-4-*.gguf; a head
@@ -105,8 +199,9 @@ class Registry(unittest.TestCase):
         for fid in M:
             v = keys(["--variant", fid])
             for k in ("V_SAMPLING", "V_REASONING", "V_MTP_FILES",
-                      "V_MMPROJ_FILES", "V_SPEC_N", "V_MIN_BUILD",
-                      "V_UBATCH", "V_NGRAM", "V_EFFORT"):
+                      "V_MMPROJ_FILES", "V_SPEC_N", "V_SPEC_SAMPLING",
+                      "V_SPEC_SAMPLING_N", "V_MIN_BUILD",
+                      "V_UBATCH", "V_NGRAM", "V_EFFORT", "V_SPLIT"):
                 self.assertRegex(v[k], self.SAFE, "%s %s" % (fid, k))
 
     def test_aliases_are_distinct(self):
@@ -130,27 +225,49 @@ class Registry(unittest.TestCase):
             self.assertEqual(v["V_NGRAM"], "")
             self.assertEqual(v["V_EFFORT"], "")
 
+    def test_sampled_drafts_only_for_the_stock_27b(self):
+        # Measured there, on CUDA (the tests pin KILN_BACKEND=cuda). The
+        # plain n-max stays 3, for a build without the flag.
+        v = keys(["--variant", "base"])
+        self.assertEqual((v["V_SPEC_N"], v["V_SPEC_SAMPLING"],
+                          v["V_SPEC_SAMPLING_N"]), ("3", "probabilistic", "4"))
+        for fid in M:
+            if fid != "base":
+                v = keys(["--variant", fid])
+                self.assertEqual((v["V_SPEC_SAMPLING"], v["V_SPEC_SAMPLING_N"]),
+                                 ("", ""), fid)
+
+    def test_qwen4_drafts_two_ahead_but_not_its_ablation(self):
+        self.assertEqual(keys(["--variant", "qwen4-35b"])["V_SPEC_N"], "2")
+        self.assertEqual(keys(["--variant", "qwen4-35b-ablit"])["V_SPEC_N"], "3")
+
     def test_ngram_only_where_there_is_no_head(self):
         # A family with an MTP head drafts with that. N-gram speculation
-        # is for one that has none.
+        # is for one that has none, and none uses it now: Inkling is
+        # faster without.
         for fid, fam in M.items():
             if fam.get("ngram"):
                 self.assertEqual(fam["mtp_heads"], {}, fid)
-        self.assertEqual([f for f in M if M[f].get("ngram")], ["inkling-mini"])
+        self.assertEqual([f for f in M if M[f].get("ngram")], [])
+        self.assertEqual(keys(["--variant", "inkling-mini"])["V_NGRAM"], "")
 
-    def test_only_inkling_pins_a_ubatch(self):
+    def test_only_a_growing_compute_buffer_pins_a_ubatch(self):
         # Everything else launches at the start script's own ubatch, which
-        # its sizing (COMPUTE_BUF_MIB) already assumes.
+        # its sizing (COMPUTE_BUF_MIB) already assumes. Inkling and Qwen4
+        # have a compute buffer that grows with context, sized for one
+        # ubatch, so they launch at that one.
         pinned = [f for f in M if keys(["--variant", f])["V_UBATCH"]]
-        self.assertEqual(pinned, ["inkling-mini"])
+        self.assertEqual(pinned, ["inkling-mini"] + QWEN4)
         for fid in M:
-            if fid != "inkling-mini":
+            if fid not in pinned:
                 self.assertEqual(hardware.ctx_bytes(M[fid]), M[fid]["kv_bytes"])
+            else:
+                self.assertGreater(M[fid]["ubatch_ctx_bytes"], 0, fid)
 
 
 class OptIn(unittest.TestCase):
     def test_opt_in_lines_are_never_picked_for_you(self):
-        self.assertTrue(set(GEMMA) | {"inkling-mini"} <= set(OPT_IN))
+        self.assertTrue(set(GEMMA) | {"inkling-mini"} | set(QWEN4) <= set(OPT_IN))
         for vram in range(6000, 98000, 1024):
             plan = hardware.recommend(vram)
             if plan:
@@ -164,8 +281,7 @@ class OptIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # A 31B on cards too small for it points at a sibling.
             path = os.path.join(tmp, "gemma-4-31B-it-UD-Q5_K_XL.gguf")
-            with open(path, "wb") as fh:
-                fh.truncate(21890429888)
+            sized(path, 21890429888)
             for vram in (CARD_24, CARD_16, CARD_12, 8192, 6144):
                 rec = keys(["--size-model", path, "--vram", str(vram)])
                 self.assertNotEqual(rec.get("REC_FAMILY"), "gemma-e4b", vram)
@@ -195,6 +311,38 @@ class OptIn(unittest.TestCase):
             self.assertEqual(pick(), "inkling-mini")
             open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
             self.assertEqual(pick(), "4b")
+
+    def test_disk_pick_runs_qwen4_only_when_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            # Its head and projector are not weights.
+            for extra in ("mtp-Qwen4-35B-A3B-Q8_0.gguf",
+                          "mmproj-Qwen4-35B-A3B-Q8_0.gguf"):
+                open(os.path.join(tmp, extra), "w").close()
+            self.assertEqual(pick(), "")
+            for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
+                open(os.path.join(tmp, name), "w").close()
+            self.assertEqual(pick(), "qwen4-35b")
+            # Opt-in: Inkling, then Qwen3.8, come first.
+            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
+            self.assertEqual(pick(), "inkling-mini")
+            open(os.path.join(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+            self.assertEqual(pick(), "base")
+
+    def test_disk_pick_takes_stock_qwen4_over_abliterated(self):
+        # As for Qwen3.8: stock first. The abliterated file starts with
+        # the stock prefix, so on its own it must not read as stock.
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            open(os.path.join(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
+                 "w").close()
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "")
+            self.assertEqual(pick(), "qwen4-35b-ablit")
+            for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
+                open(os.path.join(tmp, name), "w").close()
+            self.assertEqual(pick(), "qwen4-35b")
 
 
 class Sizing(unittest.TestCase):
@@ -227,24 +375,20 @@ class Sizing(unittest.TestCase):
             self.assertGreaterEqual(plan["ctx"], hardware.MIN_CTX)
 
     def test_inkling_per_card(self):
-        # The README's "if you ask for Inkling 2 Mini" table, and the 144K
-        # NOTES.md says loaded on the 5090. Its compute buffer grows with
-        # context x ubatch, so the windows are far smaller than its 17 KB
-        # of KV a token suggests.
+        # The README's "if you ask for Inkling 2 Mini" table, and the 256K
+        # NOTES.md says loaded on the 5090. On CUDA its compute buffer grows
+        # only ~10 B a token per ubatch row at 1024 (#33063).
         fam = M["inkling-mini"]
-        self.assertEqual(hardware.ctx_bytes(fam), 17408 + 256 * 200)
-        want = {CARD_32: ("IQ4_NL", "bf16", 147456),
-                49140: ("Q8_0", "bf16", 233472)}
+        self.assertEqual(hardware.ctx_bytes(fam), 17408 + 1024 * 10)
+        want = {CARD_24: ("IQ4_NL", "bf16", 106496),
+                CARD_32: ("IQ4_NL", "bf16", 262144),
+                49140: ("Q8_0", "bf16", 262144)}
         for vram, expect in want.items():
             plan = hardware.plan_for(vram, "inkling-mini")
             self.assertEqual((plan["quant"], plan["mmproj"], plan["ctx"]),
                              expect, vram)
             self.assertIsNone(plan["mtp"])
-        # 24 GB loads it, but short of the bar, and says so.
-        self.assertIsNone(hardware.plan_for(CARD_24, "inkling-mini"))
-        plan = hardware.recommend(CARD_24, family="inkling-mini")
-        self.assertEqual(plan["quant"], "IQ4_NL")
-        self.assertTrue(plan.get("below_min"))
+            self.assertFalse(plan.get("below_min"), vram)
         self.assertIsNone(hardware.recommend(CARD_16, family="inkling-mini"))
 
     def test_inkling_launches_with_its_own_flags(self):
@@ -252,15 +396,82 @@ class Sizing(unittest.TestCase):
         self.assertEqual(v["V_SAMPLING"],
                          "--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0")
         self.assertEqual(v["V_REASONING"], "")
-        self.assertEqual(v["V_MIN_BUILD"], "12600")
-        self.assertEqual(v["V_UBATCH"], "256")
-        self.assertEqual(v["V_NGRAM"], "ngram-mod")
+        self.assertEqual(v["V_MIN_BUILD"], "12942")
+        self.assertEqual(v["V_UBATCH"], "1024")
+        self.assertEqual(v["V_NGRAM"], "")          # faster without a drafter
         self.assertEqual(v["V_EFFORT"], "medium")
         self.assertEqual(v["V_MTP"], "0")
         self.assertEqual(v["V_MTP_FILES"], "")
         self.assertEqual(v["V_MMPROJ_FILES"],
                          "mmproj-Inkling-2-Mini-BF16.gguf "
                          "mmproj-Inkling-2-Mini-Q8_0.gguf")
+
+    def test_qwen4_per_card(self):
+        # The README's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
+        # 228K NOTES.md says loaded on the 5090 at 28,273 MiB.
+        fam = M["qwen4-35b"]
+        self.assertEqual(hardware.ctx_bytes(fam), 13600 + 512 * 8)
+        want = {CARD_32: ("Q4_K", "q8_0", "q8_0", 233472),
+                49140: ("Q8_0", "q8_0", "q8_0", 282624)}
+        for vram, expect in want.items():
+            plan = hardware.plan_for(vram, "qwen4-35b")
+            self.assertEqual((plan["quant"], plan["mtp"], plan["mmproj"],
+                              plan["ctx"]), expect, vram)
+        # Q4_K puts 19,861 MiB on the GPU before any context: 24 GB gets
+        # a short window, flagged, with no head and no projector.
+        self.assertIsNone(hardware.plan_for(CARD_24, "qwen4-35b"))
+        plan = hardware.recommend(CARD_24, family="qwen4-35b")
+        self.assertEqual((plan["quant"], plan["mtp"], plan["mmproj"],
+                          plan["ctx"]), ("Q4_K", None, None, 24576))
+        self.assertTrue(plan["below_min"])
+        self.assertIsNone(hardware.recommend(CARD_16, family="qwen4-35b"))
+
+    def test_qwen4_weights_leave_the_ngram_table_on_disk(self):
+        # per_layer_token_embd: 160,003,584 x 128 at IQ4_NL (18 bytes a
+        # block of 32), in both quants.
+        fam = M["qwen4-35b"]
+        table = 160003584 * 128 // 32 * 18
+        for quant, nbytes in fam["quants"]:
+            self.assertEqual(fam["host_bytes"][quant], table)
+            self.assertEqual(hardware.gpu_mib(fam, quant, nbytes),
+                             hardware.mib(nbytes - table))
+
+    def test_qwen4_window_is_not_cut_at_256k(self):
+        # --size-model used to cap every family at 262144 whatever its own
+        # max_ctx. Qwen4's native window is 1M.
+        with tempfile.TemporaryDirectory() as tmp:
+            fam = M["qwen4-35b"]
+            names = sorted(hardware.weights_files(fam, "Q4_K"))
+            for name in names:
+                open(os.path.join(tmp, name), "w").close()
+            path = os.path.join(tmp, names[1])
+            sized(path, dict(fam["quants"])["Q4_K"])
+            ctx = int(keys(["--size-model", os.path.join(tmp, names[0]),
+                            "--vram", "49140"])["CTX"])
+            self.assertGreater(ctx, 262144)
+            self.assertLessEqual(ctx, 1048576)
+            # Families whose window is 256K stay there.
+            path = os.path.join(tmp, "Qwen3.8-4B-Q4_K_M.gguf")
+            sized(path, 2783446304)
+            self.assertEqual(int(keys(["--size-model", path, "--vram",
+                                       "49140"])["CTX"]), 262144)
+
+    def test_qwen4_launches_with_its_own_flags(self):
+        v = keys(["--variant", "qwen4-35b"])
+        self.assertEqual(v["V_SAMPLING"],
+                         "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0")
+        self.assertEqual(v["V_REASONING"], "")
+        self.assertEqual(v["V_EFFORT"], "")     # the template knows no medium
+        self.assertEqual(v["V_MIN_BUILD"], "13005")
+        self.assertEqual(v["V_UBATCH"], "512")
+        self.assertEqual(v["V_NGRAM"], "")
+        self.assertEqual(v["V_MTP"], "1")
+        self.assertEqual(v["V_MTP_FILES"],
+                         "mtp-Qwen4-35B-A3B-Q8_0.gguf "
+                         "mtp-Qwen4-35B-A3B-Q4_0.gguf")
+        self.assertEqual(v["V_MMPROJ_FILES"], "mmproj-Qwen4-35B-A3B-Q8_0.gguf")
+        self.assertEqual(v["V_QUANTS"], "Q8_0 Q4_K")
+        self.assertEqual(v["V_ALIAS"], "qwen4-35b-a3b")
 
     def test_e4b_weights_leave_the_embeddings_in_ram(self):
         fam = M["gemma-e4b"]
@@ -353,6 +564,128 @@ class Quants(unittest.TestCase):
                              vram)
 
 
+class Backend(unittest.TestCase):
+    """Which backend hardware.py sizes for. It runs on every start, so it
+    decides from the environment, with no subprocess."""
+
+    def cuda(self, env=None, hypothetical=False, platform="linux", smi=True,
+             installed=()):
+        # llama-bin/ is a temporary directory holding `installed`, so a
+        # build in this checkout's own llama-bin/ never decides a test.
+        with tempfile.TemporaryDirectory() as bindir, \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(hardware, "LLAMA_BIN", bindir), \
+                mock.patch.object(hardware.sys, "platform", platform), \
+                mock.patch.object(hardware.shutil, "which",
+                                  return_value="nvidia-smi" if smi else None):
+            for name in installed:
+                open(os.path.join(bindir, name), "w").close()
+            os.environ.pop("KILN_BACKEND", None)
+            if env is not None:
+                os.environ["KILN_BACKEND"] = env
+            return hardware.backend_is_cuda(hypothetical)
+
+    def test_the_installed_build_beats_nvidia_smi(self):
+        # The Unix installer falls back to Vulkan or the CPU build when it
+        # cannot read the driver's CUDA version, with nvidia-smi on PATH.
+        # Sizing Inkling for CUDA there would ask for ~50 GB at 256K.
+        self.assertFalse(self.cuda(installed=["llama-server"]))
+        self.assertTrue(self.cuda(installed=["llama-server", "libggml-cuda.so"],
+                                  smi=False))
+        self.assertFalse(self.cuda(platform="win32",
+                                   installed=["llama-server.exe"]))
+        self.assertTrue(self.cuda(platform="win32",
+                                  installed=["llama-server.exe", "ggml-cuda.dll"]))
+        # Another OS's build in llama-bin/ is not this one's: nvidia-smi
+        # decides, as it does before anything is installed.
+        self.assertTrue(self.cuda(installed=["llama-server.exe"]))
+        self.assertFalse(self.cuda(platform="win32", smi=False,
+                                   installed=["llama-server", "libggml-cuda.so"]))
+        # KILN_BACKEND still wins.
+        self.assertTrue(self.cuda("cuda", installed=["llama-server"]))
+
+    def test_the_order_it_decides_in(self):
+        # 1. KILN_BACKEND wins over everything: "cuda" or not.
+        self.assertTrue(self.cuda("cuda", platform="darwin", smi=False))
+        self.assertTrue(self.cuda("CUDA", smi=False))
+        self.assertFalse(self.cuda("vulkan", hypothetical=True))
+        self.assertFalse(self.cuda("metal"))
+        # 2. Then a card that is not this one is an NVIDIA card.
+        self.assertTrue(self.cuda(hypothetical=True, platform="darwin",
+                                  smi=False))
+        # 3. Then macOS is Metal or the CPU, whatever is on PATH.
+        self.assertFalse(self.cuda(platform="darwin"))
+        # 5. With nothing in llama-bin/, nvidia-smi on PATH decides. An
+        #    empty KILN_BACKEND is unset.
+        for platform in ("linux", "win32"):
+            self.assertTrue(self.cuda(platform=platform))
+            self.assertTrue(self.cuda("", platform=platform))
+            self.assertFalse(self.cuda(platform=platform, smi=False))
+
+    def test_a_hypothetical_card_is_sized_for_cuda(self):
+        # The README tables come out the same on any machine. A start,
+        # which names no card, keeps the backend found at import.
+        with mock.patch.dict(os.environ):
+            os.environ.pop("KILN_BACKEND", None)
+            self.addCleanup(hardware.set_backend, True)
+            hardware.set_backend(False)     # as on a Mac
+            self.assertEqual(keys(["--variant", "inkling-mini"])["V_UBATCH"],
+                             "256")
+            self.assertIn("| 32 GB | Inkling 2 Mini | `IQ4_NL` | off | bf16 "
+                          "| 256K |", output(["--table", "inkling"]))
+            hardware.set_backend(False)
+            rows = output(["--quants", "inkling-mini", "--vram",
+                           str(CARD_32)]).splitlines()
+            self.assertIn("IQ4_NL|17.6|262144|off|bf16|1|1", rows)
+
+
+class OffCuda(unittest.TestCase):
+    """Every backend but CUDA still builds Inkling's position bias in full
+    (llama.cpp #33063 is CUDA and HIP only), so it keeps the old sizing."""
+
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"KILN_BACKEND": "vulkan"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(hardware.set_backend, True)
+        hardware.set_backend(hardware.backend_is_cuda())
+
+    def test_inkling_keeps_ubatch_256(self):
+        fam = M["inkling-mini"]
+        self.assertEqual(hardware.ctx_bytes(fam), 17408 + 256 * 200)
+        v = keys(["--variant", "inkling-mini"])
+        self.assertEqual(v["V_UBATCH"], "256")
+        self.assertEqual(v["V_MIN_BUILD"], "12942")
+        # The 144K NOTES.md says loaded on the 5090 at b12600.
+        want = {CARD_32: ("IQ4_NL", "bf16", 147456),
+                49140: ("Q8_0", "bf16", 233472)}
+        for vram, expect in want.items():
+            plan = hardware.plan_for(vram, "inkling-mini")
+            self.assertEqual((plan["quant"], plan["mmproj"], plan["ctx"]),
+                             expect, vram)
+        # 24 GB (a 7900 XTX) loads it, but short of the bar, and says so.
+        self.assertIsNone(hardware.plan_for(CARD_24, "inkling-mini"))
+        plan = hardware.recommend(CARD_24, family="inkling-mini")
+        self.assertEqual((plan["quant"], plan["ctx"]), ("IQ4_NL", 49152))
+        self.assertTrue(plan.get("below_min"))
+        self.assertIsNone(hardware.recommend(CARD_16, family="inkling-mini"))
+
+    def test_speed_settings_fall_back_to_llama_cpps(self):
+        # Measured on CUDA only: elsewhere, greedy drafts at n-max 3.
+        for fid in ("base", "qwen4-35b", "qwen4-35b-ablit"):
+            v = keys(["--variant", fid])
+            self.assertEqual((v["V_SPEC_N"], v["V_SPEC_SAMPLING"],
+                              v["V_SPEC_SAMPLING_N"]), ("3", "", ""), fid)
+
+    def test_kiln_backend_wins_over_a_named_card(self):
+        argv = ["--quants", "inkling-mini", "--vram", str(CARD_32)]
+        self.assertIn("IQ4_NL|17.6|147456|off|bf16|1|1",
+                      output(argv).splitlines())
+        with mock.patch.dict(os.environ, {"KILN_BACKEND": "cuda"}):
+            self.assertIn("IQ4_NL|17.6|262144|off|bf16|1|1",
+                          output(argv).splitlines())
+
+
 class Mac(unittest.TestCase):
     RAM_16 = str(16 * 2 ** 30)
 
@@ -404,6 +737,86 @@ class Build(unittest.TestCase):
 
     def test_missing_binary(self):
         self.assertEqual(hardware.llama_build("/no/such/llama-server"), 0)
+
+
+class Qwen4Abliterated(unittest.TestCase):
+    """OpenUncensored's own GGUFs: the stock build's launch, head and
+    projector, with its own single-file quants."""
+
+    NAMED = {"V_ID", "V_LABEL", "V_REPO", "V_PREFIX", "V_ALIAS",
+             "V_UNCENSORED", "V_QUANTS", "V_SPLIT"}
+    # Measured at n-max 3; stock drafts 2 ahead on CUDA.
+    OWN = {"V_SPEC_N"}
+    fam = M["qwen4-35b-ablit"]
+
+    def test_launches_as_stock_but_for_its_files(self):
+        stock = keys(["--variant", "qwen4-35b"])
+        ablit = keys(["--variant", "qwen4-35b-ablit"])
+        self.assertEqual(set(stock), set(ablit))
+        for k in set(stock) - self.NAMED - self.OWN:
+            self.assertEqual(ablit[k], stock[k], k)
+        self.assertEqual((stock["V_SPEC_N"], ablit["V_SPEC_N"]), ("2", "3"))
+        self.assertEqual(ablit["V_UNCENSORED"], "1")
+        self.assertEqual(stock["V_UNCENSORED"], "0")
+        self.assertEqual(ablit["V_ALIAS"], "qwen4-35b-a3b-abliterated")
+        self.assertEqual(ablit["V_QUANTS"], "Q8_0 Q6_K Q4_K_M")
+        # One file a quant, not three parts.
+        self.assertEqual(ablit["V_SPLIT"], "")
+        self.assertEqual(hardware.weights_files(self.fam, "Q4_K_M"),
+                         ["Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"])
+
+    def test_shares_the_stock_head_and_projector(self):
+        # The ablation leaves the MTP layer and the vision tower alone,
+        # so the second Qwen4 build downloads weights only.
+        self.assertEqual(self.fam["mtp_heads"], M["qwen4-35b"]["mtp_heads"])
+        self.assertEqual(self.fam["mmproj"], M["qwen4-35b"]["mmproj"])
+        rec = keys(["--recommend", "--vram", str(CARD_32),
+                    "--family", "qwen4-35b-ablit"])
+        self.assertEqual(rec["REC_REPO"], hardware.QWEN4_ABLIT_REPO)
+        self.assertEqual(rec["REC_MTP_REPO"], hardware.QWEN4_REPO)
+        self.assertEqual(rec["REC_MTP_LOCAL"], "mtp-Qwen4-35B-A3B-Q8_0.gguf")
+        self.assertEqual(rec["REC_MMPROJ_REPO"], hardware.QWEN4_REPO)
+        self.assertEqual(rec["REC_MMPROJ_LOCAL"], "mmproj-Qwen4-35B-A3B-Q8_0.gguf")
+
+    def test_files_are_told_apart(self):
+        # "Qwen4-35B-A3B-" is a prefix of the abliterated names.
+        for q, _ in self.fam["quants"]:
+            name = "Qwen4-35B-A3B-Uncensored-%s.gguf" % q
+            self.assertEqual(hardware.family_of(name), "qwen4-35b-ablit")
+            self.assertEqual(hardware.quant_of(self.fam, name), q)
+        for q, _ in M["qwen4-35b"]["quants"]:
+            self.assertEqual(hardware.family_of(
+                hardware.weights_file(M["qwen4-35b"], q)), "qwen4-35b")
+
+    def test_the_ngram_table_stays_on_disk(self):
+        # per_layer_token_embd, 160,003,584 x 128: Q8_0 (34 bytes a block
+        # of 32) in Q8_0 and Q6_K, Q5_0 (22) in Q4_K_M.
+        n = 160003584 * 128 // 32
+        self.assertEqual(self.fam["host_bytes"],
+                         {"Q8_0": n * 34, "Q6_K": n * 34, "Q4_K_M": n * 22})
+        q4 = dict(self.fam["quants"])["Q4_K_M"]
+        self.assertEqual(hardware.gpu_mib(self.fam, "Q4_K_M", q4), 20912)
+
+    def test_per_card(self):
+        # 525 MiB more weights than stock Q4_K: 208K at 32 GB, not 228K.
+        want = {CARD_32: ("Q4_K_M", "q8_0", "q8_0", 212992),
+                49140: ("Q8_0", "q8_0", "q8_0", 274432)}
+        for vram, expect in want.items():
+            plan = hardware.plan_for(vram, "qwen4-35b-ablit")
+            self.assertEqual((plan["quant"], plan["mtp"], plan["mmproj"],
+                              plan["ctx"]), expect, vram)
+        self.assertIsNone(hardware.plan_for(CARD_24, "qwen4-35b-ablit"))
+        self.assertIsNone(hardware.recommend(CARD_16, family="qwen4-35b-ablit"))
+
+    def test_sized_as_itself_on_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+            sized(path, dict(self.fam["quants"])["Q4_K_M"])
+            rec = keys(["--size-model", path, "--vram", str(CARD_32)])
+            self.assertEqual(rec["FAMILY"], "qwen4-35b-ablit")
+            self.assertEqual(rec["WEIGHTS_MIB"], "20912")
+            self.assertEqual(rec["REC_FAMILY"], "qwen4-35b-ablit")
+            self.assertEqual(rec["REC_SAME"], "1")
 
 
 if __name__ == "__main__":

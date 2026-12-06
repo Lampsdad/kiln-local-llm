@@ -310,16 +310,16 @@ class MtpProbe(Sandbox):
             with self.subTest(f):
                 self.assertNotIn("--help 2>&1 | grep", text)
 
-    def probe(self, help_text, ngram=""):
+    def probe(self, help_text, ngram="", **variant):
         with open(os.path.join(self.tmp, "help.txt"), "w") as fh:
             fh.write(help_text)
         binary = self.script("bin", 'cat "%s"' % os.path.join(self.tmp, "help.txt"))
         os.makedirs(os.path.join(self.tmp, "models"))
         open(os.path.join(self.tmp, "models", "mtp.gguf"), "w").close()
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
-               "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
-               "V_QUANTS": "", "V_MTP_FILES": "" if ngram else "mtp.gguf",
-               "V_MMPROJ_FILES": "", "V_NGRAM": ngram}
+        env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
+                    "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
+                    "V_QUANTS": "", "V_MTP_FILES": "" if ngram else "mtp.gguf",
+                    "V_MMPROJ_FILES": "", "V_NGRAM": ngram}, **variant)
         cmd = 'set -euo pipefail; . "$1"; kiln_model_args "$2"; printf "%s\\n" "${EXTRA[*]}"'
         return subprocess.run(["bash", "-c", cmd, "-", SELECT, binary], cwd=self.tmp,
                               env=env, capture_output=True, text=True, timeout=60)
@@ -334,6 +334,35 @@ class MtpProbe(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("MTP speculative decoding: enabled", r.stdout)
         self.assertIn("--spec-type draft-mtp", r.stdout)
+
+    SAMPLED = {"V_SPEC_N": "3", "V_SPEC_SAMPLING": "probabilistic",
+               "V_SPEC_SAMPLING_N": "4"}
+    MTP_HELP = "usage: llama-server [options]\n  --spec-type draft-mtp\n"
+
+    def test_sampled_drafts_where_the_build_has_the_flag(self):
+        r = self.probe(self.MTP_HELP + "  --spec-draft-sampling {greedy,probabilistic}\n"
+                       + "  --flag  padding\n" * 4000, **self.SAMPLED)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = r.stdout.splitlines()[-1]
+        self.assertIn("--spec-draft-n-max 4 --spec-draft-sampling probabilistic", args)
+        self.assertIn("probabilistic drafts, n-max 4", r.stdout)
+
+    def test_an_older_build_keeps_the_plain_n_max(self):
+        # n-max 4 with greedy drafts was slower than 3, so never one
+        # without the other.
+        r = self.probe(self.MTP_HELP, **self.SAMPLED)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = r.stdout.splitlines()[-1]
+        self.assertIn("--spec-draft-n-max 3", args)
+        self.assertNotIn("--spec-draft-sampling", args)
+
+    def test_no_sampling_key_keeps_the_plain_n_max(self):
+        r = self.probe(self.MTP_HELP + "  --spec-draft-sampling {greedy,probabilistic}\n",
+                       V_SPEC_N="2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = r.stdout.splitlines()[-1]
+        self.assertIn("--spec-draft-n-max 2", args)
+        self.assertNotIn("--spec-draft-sampling", args)
 
     def test_a_build_without_mtp_says_so(self):
         r = self.probe("usage: llama-server [options]\n" + "  --flag  padding\n" * 4000)
@@ -368,15 +397,85 @@ class MtpProbe(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines()[-1], "./models/Inkling-2-Mini-IQ4_NL.gguf")
 
+    def select(self, **variant):
+        env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
+                    "V_MTP_FILES": "", "V_MMPROJ_FILES": "", "V_QUANTS": "Q8_0 Q4_K",
+                    "V_LABEL": "test"}, **variant)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; printf "%s\\n" "$MODEL"',
+                            "-", SELECT], cwd=self.tmp, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_stock_qwen4_never_loads_the_abliterated_file(self):
+        # Qwen4-35B-A3B- is a prefix of the abliterated names.
+        os.makedirs(os.path.join(self.tmp, "models"))
+        open(os.path.join(self.tmp, "models",
+                          "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"), "w").close()
+        out = self.select(V_PREFIX="Qwen4-35B-A3B", V_ID="qwen4-35b",
+                          V_SPLIT="-00001-of-00003")
+        self.assertEqual(out.splitlines()[-1],
+                         "./models/Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf")
+        out = self.select(V_PREFIX="Qwen4-35B-A3B-Uncensored", V_ID="qwen4-35b-ablit",
+                          V_QUANTS="Q8_0 Q6_K Q4_K_M")
+        self.assertEqual(out.splitlines()[-1],
+                         "./models/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
+
+    def test_an_abliterated_build_says_so_at_start(self):
+        # start.bat has always printed this; the Unix start scripts now do.
+        warn = "This build has had its refusal behaviour ablated."
+        self.assertIn(warn, self.select(V_PREFIX="Qwen4-35B-A3B-Uncensored",
+                                        V_ID="qwen4-35b-ablit", V_UNCENSORED="1"))
+        self.assertNotIn(warn, self.select(V_PREFIX="Qwen4-35B-A3B",
+                                           V_ID="qwen4-35b", V_UNCENSORED="0"))
+
     def test_slurm_passes_one_ubatch(self):
         # llama.cpp warns when --ubatch-size comes twice, and lib_select.sh
-        # adds the family's own (Inkling: 256).
+        # adds the family's own (Inkling off NVIDIA: 256).
         with open(os.path.join(ROOT, "scripts", "unix", "slurm-llama.sh"), encoding="utf-8") as fh:
             text = fh.read()
         code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
         self.assertEqual(sum(l.count("--ubatch-size") for l in code), 1)
         self.assertIn("UBATCH_ARGS=(--ubatch-size 1024)", text)
         self.assertIn('if [ -n "${V_UBATCH:-}" ]; then', text)
+
+
+@unittest.skipIf(sys.platform == "win32", "kiln.sh is the Unix front door")
+class StatusBoard(unittest.TestCase):
+    """kiln.sh status lists the weights in models/, one row per quant."""
+
+    def board(self, *files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        shutil.copy(os.path.join(ROOT, "kiln.sh"), root)
+        for d in ("scripts", "assets"):
+            if os.path.isdir(os.path.join(ROOT, d)):
+                shutil.copytree(os.path.join(ROOT, d), os.path.join(root, d))
+        os.makedirs(os.path.join(root, "models"))
+        for f in files:
+            open(os.path.join(root, "models", f), "w").close()
+        # No network: the board's update check is the only thing that asks.
+        env = dict(os.environ, HOME=root, KILN_NO_UPDATE_CHECK="1")
+        r = subprocess.run(["bash", os.path.join(root, "kiln.sh"), "status"],
+                           cwd=root, env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # (label, weights) for each weights row.
+        rows = [line.split("  ") for line in r.stdout.splitlines()
+                if ".gguf" in line]
+        return [(parts[0].strip(), "  ".join(parts[1:]).strip())
+                for parts in ([p for p in row if p.strip()] for row in rows)]
+
+    def test_abliterated_qwen4_is_not_listed_as_stock(self):
+        # Qwen4-35B-A3B-* also matches the abliterated files.
+        self.assertEqual(self.board("Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf",
+                                    "mmproj-Qwen4-35B-A3B-Q8_0.gguf"),
+                         [("abliterated", "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")])
+        parts = ["Qwen4-35B-A3B-Q4_K-0000%d-of-00003.gguf" % i for i in (1, 2, 3)]
+        self.assertEqual(self.board(*parts, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
+                         [("Qwen4-35B-A3B", "Qwen4-35B-A3B-Q4_K.gguf (3 parts)"),
+                          ("abliterated", "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")])
 
 
 if __name__ == "__main__":

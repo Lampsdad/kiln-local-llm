@@ -87,7 +87,9 @@ echo     [5] Gemma 4 31B              Google, dense, 32 GB and up
 echo     [6] Gemma 4 26B-A4B          Google, MoE with 4B active, fast
 echo     [7] Gemma 4 12B              Google, dense, 12-16 GB
 echo     [8] Gemma 4 E4B              Google, small, weak at tool calls
-echo     [9] Inkling 2 Mini           Thinking Machines, MoE, 32 GB and up
+echo     [9] Inkling 2 Mini           Thinking Machines, MoE, 24 GB and up
+echo    [10] Qwen4-35B-A3B            Qwen's newest, MoE, 32 GB and up
+echo    [11] Qwen4-35B-A3B abliterated  refusal behaviour removed
 echo.
 echo      * = fits this machine best
 echo.
@@ -100,10 +102,14 @@ echo   5 to 8 are Gemma 4, which kiln never picks on its own. Each has
 echo   an MTP head and vision, and needs llama.cpp b11059 or newer.
 echo.
 echo   9 is Inkling 2 Mini, also opt-in: vision, no MTP head, and it
-echo   needs llama.cpp b12600 or newer.
+echo   needs llama.cpp b12942 or newer.
+echo.
+echo   10 and 11 are Qwen4-35B-A3B, stock and abliterated, also opt-in:
+echo   MTP head and vision, and they need llama.cpp b13005 or newer.
+echo   The two share the MTP head and the vision projector.
 echo.
 set "VCHOICE="
-set /p VCHOICE="Enter choice [1-9] (default=recommended): "
+set /p VCHOICE="Enter choice [1-11] (default=recommended): "
 if not defined VCHOICE (
     set "WANT=%REC_FAMILY%"
     if not defined WANT set "WANT=base"
@@ -117,6 +123,8 @@ if "!VCHOICE!"=="6" set "WANT=gemma-26b"
 if "!VCHOICE!"=="7" set "WANT=gemma-12b"
 if "!VCHOICE!"=="8" set "WANT=gemma-e4b"
 if "!VCHOICE!"=="9" set "WANT=inkling-mini"
+if "!VCHOICE!"=="10" set "WANT=qwen4-35b"
+if "!VCHOICE!"=="11" set "WANT=qwen4-35b-ablit"
 
 :have_variant
 call "%~dp0lib_variants.bat" "%WANT%"
@@ -200,11 +208,12 @@ set "REC_BELOW_MIN=0"
 set "REC_BELOW_QUALITY=0"
 for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%HW%" --recommend --family "%V_ID%" --quant "%QUANT%" 2^>nul`) do set "%%A=%%B"
 
-set "FILE=%V_PREFIX%-%QUANT%.gguf"
+set "FILE=%V_PREFIX%-%QUANT%%V_SPLIT%.gguf"
 
 echo.
 echo  Will download:
 echo    weights : %FILE%  (~%SIZE% GB)
+if defined V_SPLIT echo              and the parts after it, which llama.cpp loads with it
 if defined REC_MTP_FILE    echo    MTP head: %REC_MTP_LOCAL%
 if defined REC_MMPROJ_FILE echo    vision  : %REC_MMPROJ_LOCAL%
 if "%PROBED%"=="1" (
@@ -247,8 +256,17 @@ set HF_HUB_ENABLE_HF_TRANSFER=1
 
 if not exist "models" mkdir "models"
 
-call :fetch "%V_REPO%" "%FILE%"
-if errorlevel 1 goto failed
+:: Every file of the quant, part 1 last: it is the one the start
+:: scripts look for, so it must not exist before the rest do. A plain
+:: quant is one file. The for/f stays on one line; see lib_variants.bat.
+set "NFILES=0"
+set "FETCH_FAILED="
+for /f "usebackq delims=" %%F in (`%PY_EXE% "%HW%" --files "%V_ID%" --quant "%QUANT%" 2^>nul`) do call :fetch_part "%%F"
+if defined FETCH_FAILED goto failed
+if "%NFILES%"=="0" (
+    call :fetch "%V_REPO%" "%FILE%"
+    if errorlevel 1 goto failed
+)
 
 if defined REC_MMPROJ_FILE (
     call :fetch "%REC_MMPROJ_REPO%" "%REC_MMPROJ_FILE%" "%REC_MMPROJ_LOCAL%"
@@ -280,6 +298,17 @@ echo  ERROR: a download failed. Re-running this script resumes
 echo  from where it stopped.
 pause
 exit /b 1
+
+:: ------------------------------------------------------------
+:: :fetch_part <name>
+:: One file of the quant, from the family's repo. Stops fetching after
+:: the first failure, and counts what --files listed.
+:fetch_part
+set /a NFILES+=1
+if defined FETCH_FAILED exit /b 0
+call :fetch "%V_REPO%" "%~1"
+if errorlevel 1 set "FETCH_FAILED=1"
+exit /b 0
 
 :: ------------------------------------------------------------
 :: :fetch <repo> <name> [local name]

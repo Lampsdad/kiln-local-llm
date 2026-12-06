@@ -220,8 +220,7 @@ def _exists(name):
 
 def quant_of(fam_id, weights):
     """UD-Q5_K_XL out of models/Qwen3.8-27B-UD-Q5_K_XL.gguf."""
-    prefix = hardware.MODELS[fam_id]["prefix"]
-    return os.path.basename(weights)[len(prefix) + 1:-len(".gguf")]
+    return hardware.quant_of(hardware.MODELS[fam_id], weights)
 
 
 def model_rows(vram, rec_family):

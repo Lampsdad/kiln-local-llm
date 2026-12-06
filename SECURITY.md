@@ -72,8 +72,9 @@ Be clear-eyed about the limits:
 - **There is no rate limiting** in front of the server.
 - **The key is passed to Cursor in plaintext** and stored in Cursor's
   settings.
-- **The abliterated build has had its refusal behaviour removed.** If you
-  expose that one through a tunnel, the API key is the only thing
+- **The abliterated builds have had their refusal behaviour removed**:
+  Qwen3.8-27B's (`ablit`) and Qwen4-35B-A3B's (`qwen4-35b-ablit`).
+  If you expose one through a tunnel, the API key is the only thing
   preventing an anonymous party from using an unrestricted model that is
   attributable to your IP. Think about this before you tunnel it.
 

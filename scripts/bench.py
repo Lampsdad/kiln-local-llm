@@ -22,7 +22,8 @@ requests are timed against it:
   load        seconds from `kiln start` to the server answering
   context     the window the server actually opened, from /props
   VRAM        memory in use once loaded (NVIDIA only)
-  prefill     prompt tokens/s over an 8K-token prompt
+  prefill     prompt tokens/s over an 8K-token prompt, the median of
+              a few runs after a full-size warm-up
   generate    output tokens/s continuing code, the median of a few runs
   MTP accept  the share of drafted tokens the model kept
   deep        (thorough) prefill and generation with 32K tokens of
@@ -86,8 +87,13 @@ DEPTHS = {
     # MTP speed swings with how predictable the text is -- 94 and 136
     # tok/s on two slices of the same files, measured on a 5090 -- so
     # generation takes an odd number of runs and reports the median.
-    "quick": (1, 3, 384, False),
-    "thorough": (2, 5, 512, True),
+    #
+    # Prefill likewise. One or two runs after a 256-token warm-up read
+    # Qwen4's 8K prefill at 4,648 tok/s and its 32K at 7,016 on the
+    # same server: the first full-size prompt runs slow, and with two
+    # runs the median is just their mean.
+    "quick": (3, 3, 384, False),
+    "thorough": (5, 5, 512, True),
 }
 
 # Rough minutes per setup, for the estimate shown before a run: load
@@ -179,7 +185,8 @@ def runs_uncensored(status, preferred=""):
 
 
 def line_of(variant):
-    """The model line a family belongs to: "qwen", "gemma" or "inkling"."""
+    """The model line a family belongs to: "qwen", "gemma", "inkling"
+    or "qwen4"."""
     return hardware.MODELS.get(variant, {}).get("group", "qwen")
 
 
@@ -472,8 +479,11 @@ class Runner:
             toks = toks + toks
 
         out = {}
+        # A full-size prompt and a few tokens, from a slice no timed run
+        # uses: the first big batch after a load runs slow, and a short
+        # warm-up left that cost on the first timed prefill.
         self._step("Warming up")
-        self._complete(toks[:256], 8)
+        self._complete(toks[-PREFILL_TOKENS:], 16)
 
         prefill = []
         for i in range(prefill_runs):
@@ -484,6 +494,7 @@ class Runner:
             t = self._complete(toks[start:start + PREFILL_TOKENS], 1)
             prefill.append(t.get("prompt_per_second"))
         out["prefill_tps"] = median(prefill)
+        out["prefill_runs"] = [round(p) for p in prefill if p is not None]
 
         gen, accepts = [], []
         for i in range(gen_runs):

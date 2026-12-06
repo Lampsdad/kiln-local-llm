@@ -51,6 +51,16 @@ sleep 1
 
 # No tunnel yet. The trap below reads CF_PID when Ctrl+C arrives.
 CF_PID=""
+# -b 4096 -ub 1024, as start.bat and slurm-llama.sh pass, and as
+# hardware.py sizes the compute buffer (COMPUTE_BUF_MIB). Without them
+# llama.cpp's 2048/512 applied here: on the 5090 (b12973), Qwen3.8-27B
+# at its 112K plan prefilled 3.5-4% slower, with the same generation
+# speed. A family that pins its own ubatch (V_UBATCH, already in EXTRA)
+# keeps it; llama.cpp warns when --ubatch-size is given twice.
+BATCH_ARGS=(--batch-size 4096 --ubatch-size 1024)
+if [ -n "${V_UBATCH:-}" ]; then
+    BATCH_ARGS=(--batch-size 4096)
+fi
 echo "Starting llama-server..."
 "$BINARY" \
     --model        "$MODEL" \
@@ -60,6 +70,7 @@ echo "Starting llama-server..."
     --cache-type-k q8_0 \
     --cache-type-v q8_0 \
     --parallel     1 \
+    "${BATCH_ARGS[@]}" \
     --jinja \
     --reasoning-format deepseek \
     --port         $PORT \

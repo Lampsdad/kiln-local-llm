@@ -7,7 +7,8 @@ cd "$SCRIPT_DIR/../.."
 #  Download model weights, sized to the machine present.
 #
 #  Up to three files make a full install:
-#    weights  -- per variant, see lib_variants.sh
+#    weights  -- per variant, see lib_variants.sh; one file, or
+#                several parts for a quant published split
 #    MTP head -- speculative decoding, where the family has one
 #    mmproj   -- vision encoder, likewise
 #
@@ -103,11 +104,22 @@ if [ -z "$QUANT" ]; then
     echo "      Set QUANT=... if that is not what you want."
 fi
 
-FILE="${V_PREFIX}-${QUANT}.gguf"
+FILE="${V_PREFIX}-${QUANT}${V_SPLIT:-}.gguf"
+# Every file of the quant, part 1 last: it is the one the start
+# scripts look for, so it must not exist before the rest do.
+FILES=()
+while IFS= read -r _f; do
+    [ -n "$_f" ] && FILES+=("$_f")
+done < <("$KILN_PY" "$HW" --files "$V_ID" --quant "$QUANT" 2>/dev/null \
+             | kiln_strip_cr || true)
+[ "${#FILES[@]}" -gt 0 ] || FILES=("$FILE")
 
 echo "============================================================"
 echo " Download: ${V_LABEL} (${QUANT})"
 echo " Source: ${V_REPO}"
+if [ "${#FILES[@]}" -gt 1 ]; then
+    echo " Files  : ${#FILES[@]} parts, loaded as ${FILE}"
+fi
 if [ "$PROBED" = "1" ]; then
     echo " Detected: ${GPU_NAME} (${VRAM_MIB} MiB) -- ${TIER_LABEL}"
     if [ "${REC_CTX:-0}" -gt 0 ]; then
@@ -185,7 +197,9 @@ print(f"    saved: {path} ({os.path.getsize(path)/1e9:.1f} GB)")
 EOF
 }
 
-fetch "$V_REPO" "$FILE"
+for _f in "${FILES[@]}"; do
+    fetch "$V_REPO" "$_f"
+done
 # Only for families that have them, and only when the card left
 # room for them -- hardware.py returns empty names otherwise.
 # Plain ifs, not `[ -n x ] && fetch`: under set -e a test that

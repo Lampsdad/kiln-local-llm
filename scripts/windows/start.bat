@@ -146,10 +146,25 @@ if defined MTP (
     )
 )
 
+:: ---- sampled drafts, where the build has the flag (b11368+) ----
+:: Qwen3.8 27B on CUDA: probabilistic drafts at n-max 4. Without the
+:: flag, the family's plain n-max: the deeper one only pays with
+:: sampled drafts.
+set "SPEC_N=%V_SPEC_N%"
+set "SPEC_MODE="
+if "%USE_MTP%"=="1" if defined V_SPEC_SAMPLING if defined V_SPEC_SAMPLING_N (
+    "%BINARY%" --help 2>&1 | findstr /C:"--spec-draft-sampling" >nul
+    if not errorlevel 1 (
+        set "SPEC_N=%V_SPEC_SAMPLING_N%"
+        set "SPEC_MODE=%V_SPEC_SAMPLING%"
+    )
+)
+
 :: ---- n-gram speculation, for a family with no MTP head ----
-:: Inkling 2 Mini: ngram-mod drafts from text already in the context
-:: and needs no model. Probed like MTP, so a build without it just
-:: goes without.
+:: ngram-mod drafts from text already in the context and needs no
+:: model. Probed like MTP, so a build without it just goes without.
+:: No family sets one today: Inkling 2 Mini ran it until 2026-12 and
+:: is faster without (hardware.py).
 set USE_NGRAM=0
 if "%USE_MTP%"=="0" if defined V_NGRAM (
     "%BINARY%" --help 2>&1 | findstr /C:"%V_NGRAM%" >nul
@@ -252,6 +267,7 @@ echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^)
 if defined TIER_LABEL echo   hardware: %TIER_LABEL%
 echo   threads : %CORES%  ^(physical cores^)
 if "%USE_MTP%"=="1"    (echo   MTP     : enabled  ^(%MTP%^)) else (echo   MTP     : disabled)
+if defined SPEC_MODE   echo   drafts  : %SPEC_MODE%, n-max %SPEC_N%
 if "%USE_NGRAM%"=="1"  echo   n-gram  : enabled  ^(%V_NGRAM%^)
 if defined V_EFFORT    echo   effort  : %V_EFFORT%  ^(a request can ask for another^)
 if "%USE_VISION%"=="1" (echo   vision  : enabled) else (echo   vision  : disabled)
@@ -309,7 +325,7 @@ del "%CF_LOG%" >nul 2>&1
 ::  -b 4096 -ub 1024   larger prefill batches; the 5090 has bandwidth
 ::                     and VRAM headroom to spare at these sizes.
 ::                     A family can pin its own ubatch (Inkling 2 Mini:
-::                     256), since hardware.py sized its context for it.
+::                     256 off NVIDIA), since hardware.py sized its context for it.
 ::  -t %CORES%         physical cores only, detected at launch. With
 ::                     everything on GPU the CPU just feeds batches, so
 ::                     counting SMT siblings only adds contention.
@@ -319,10 +335,16 @@ del "%CF_LOG%" >nul 2>&1
 ::                     so thinking tokens do not land in code output.
 ::  --spec-type %V_NGRAM%
 ::                     model-free speculation for a family with no
-::                     MTP head (Inkling 2 Mini: ngram-mod).
-::  --spec-draft-n-max per family: 3 for Qwen, the llama.cpp default
-::                     and what the released head was trained for; 4
-::                     for Gemma 4, the setting unsloth measured.
+::                     MTP head (none today).
+::  --spec-draft-n-max per family: 3 for Qwen3.8, the llama.cpp
+::                     default and what the released head was trained
+::                     for; 4 for Gemma 4, the setting unsloth
+::                     measured; 2 for Qwen4 on NVIDIA, unsloth's
+::                     setting for a 5090 and the faster one here.
+::  --spec-draft-sampling probabilistic, with n-max 4
+::                     Qwen3.8 27B on NVIDIA, where the build has the
+::                     flag: sampled drafts made depth 4 pay. Off
+::                     NVIDIA and on older builds, plain n-max 3.
 ::  sampling           each family's published values.
 ::  --reasoning        set where the template does not think by
 ::                     default (Gemma 4); Qwen's already does.
@@ -356,8 +378,9 @@ if "%USE_MTP%"=="1" (
     set ARGS=!ARGS! --spec-type draft-mtp
     set ARGS=!ARGS! --spec-draft-model "%MTP%"
     set ARGS=!ARGS! --spec-draft-ngl 99
-    set ARGS=!ARGS! --spec-draft-n-max %V_SPEC_N%
+    set ARGS=!ARGS! --spec-draft-n-max %SPEC_N%
 )
+if "%USE_MTP%"=="1" if defined SPEC_MODE set ARGS=%ARGS% --spec-draft-sampling %SPEC_MODE%
 if "%USE_NGRAM%"=="1" set ARGS=%ARGS% --spec-type %V_NGRAM%
 if "%USE_VISION%"=="1" (
     set ARGS=!ARGS! --mmproj "%MMPROJ%"
@@ -507,7 +530,7 @@ exit /b 0
 :: First match wins, so registry order is preference order.
 :pick
 if defined MODEL exit /b 0
-set "CAND=models\%V_PREFIX%-%~1.gguf"
+set "CAND=models\%V_PREFIX%-%~1%V_SPLIT%.gguf"
 if exist "%CAND%" set "MODEL=%CAND%"
 exit /b 0
 

@@ -172,6 +172,17 @@ class Lines(unittest.TestCase):
         rec = bench.recommend(both[1:], min_ctx=98304, line="gemma")
         self.assertEqual(rec["pick"]["id"], "gemma-e4b")
 
+    def test_abliterated_qwen4_is_compared_not_picked(self):
+        # In the Qwen4 line, and marked uncensored: picked only by
+        # someone who runs it.
+        both = [result("qwen4-35b", 186.0, 233472, variant="qwen4-35b"),
+                result("qwen4-35b-ablit", 190.0, 212992, variant="qwen4-35b-ablit")]
+        self.assertEqual(bench.line_of("qwen4-35b-ablit"), "qwen4")
+        rec = bench.recommend(both, min_ctx=98304, line="qwen4")
+        self.assertEqual(rec["pick"]["id"], "qwen4-35b")
+        rec = bench.recommend(both, min_ctx=98304, uncensored=True, line="qwen4")
+        self.assertEqual(rec["pick"]["id"], "qwen4-35b-ablit")
+
 
 def result(rid, gen, ctx, error=None, **kw):
     r = {"id": rid, "variant": rid.split("-")[0], "label": "L", "quant": "Q",

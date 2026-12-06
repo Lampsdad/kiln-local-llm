@@ -48,13 +48,14 @@ FIT_ARGS=()
 # ── weights ─────────────────────────────────────────────────
 # An explicit QUANT wins. Otherwise take the best one present, in
 # registry order -- V_QUANTS is ordered best quality first, so the
-# first hit is the one you would have chosen by hand.
+# first hit is the one you would have chosen by hand. V_SPLIT names
+# part 1 of a quant published in parts; llama-server finds the rest.
 if [ -n "${QUANT:-}" ]; then
-    MODEL="./models/${V_PREFIX}-${QUANT}.gguf"
+    MODEL="./models/${V_PREFIX}-${QUANT}${V_SPLIT:-}.gguf"
 else
     for _q in ${V_QUANTS}; do
-        if [ -f "./models/${V_PREFIX}-${_q}.gguf" ]; then
-            MODEL="./models/${V_PREFIX}-${_q}.gguf"
+        if [ -f "./models/${V_PREFIX}-${_q}${V_SPLIT:-}.gguf" ]; then
+            MODEL="./models/${V_PREFIX}-${_q}${V_SPLIT:-}.gguf"
             QUANT="$_q"
             break
         fi
@@ -73,7 +74,7 @@ else
                 *) QUANT="${V_QUANTS##* }" ;;
             esac
         fi
-        MODEL="./models/${V_PREFIX}-${QUANT}.gguf"
+        MODEL="./models/${V_PREFIX}-${QUANT}${V_SPLIT:-}.gguf"
     fi
 fi
 
@@ -159,6 +160,13 @@ if [ "$REC_SAME" = "0" ] && [ -n "$REC_QUANT" ]; then
     echo "  [note] on this GPU kiln would pick ${REC_FAMILY} ${REC_QUANT}"
     echo "         at $((REC_CTX / 1024))K context:  ./kiln.sh get ${REC_FAMILY}"
 fi
+# The warning start.bat prints, for any abliterated build.
+if [ "${V_UNCENSORED:-0}" = "1" ]; then
+    echo
+    echo "  This build has had its refusal behaviour ablated. It answers"
+    echo "  requests the stock model declines and has had no safety"
+    echo "  evaluation. Keep the tunnel's API key to yourself."
+fi
 echo
 
 # ── kiln_model_args BINARY ──────────────────────────────────
@@ -223,19 +231,37 @@ kiln_model_args() {
         case "$bin_help" in *draft-mtp*) mtp_ok=1 ;; esac
     fi
     if [ "$mtp_ok" = 1 ]; then
+        # Sampled drafts at their own n-max (Qwen3.8 27B on CUDA:
+        # probabilistic, 4) where the build has the flag, b11368+.
+        # Without it the family's plain n-max: the deeper one only
+        # pays with sampled drafts.
+        local spec_n="${V_SPEC_N:-3}" spec_mode=""
+        if [ -n "${V_SPEC_SAMPLING:-}" ] && [ -n "${V_SPEC_SAMPLING_N:-}" ]; then
+            case "$bin_help" in
+                *--spec-draft-sampling*)
+                    spec_n="$V_SPEC_SAMPLING_N"
+                    spec_mode="$V_SPEC_SAMPLING" ;;
+            esac
+        fi
         EXTRA+=(--spec-type draft-mtp
                 --spec-draft-model "$MTP"
                 --spec-draft-ngl 99
-                --spec-draft-n-max "${V_SPEC_N:-3}")
-        echo "MTP speculative decoding: enabled"
+                --spec-draft-n-max "$spec_n")
+        if [ -n "$spec_mode" ]; then
+            EXTRA+=(--spec-draft-sampling "$spec_mode")
+            echo "MTP speculative decoding: enabled ($spec_mode drafts, n-max $spec_n)"
+        else
+            echo "MTP speculative decoding: enabled"
+        fi
     elif [ -n "$MTP" ]; then
         echo "MTP speculative decoding: unavailable (need llama.cpp b9180+)"
     else
         echo "MTP speculative decoding: off (no MTP head for this build)"
     fi
-    # Model-free speculation (Inkling: ngram-mod) for a family with no
-    # head. It drafts from text already in the context, so it pays on
-    # edits and costs next to nothing where it finds no match.
+    # Model-free speculation (ngram-mod) for a family with no head. It
+    # drafts from text already in the context, so it pays on edits and
+    # costs a little everywhere else. No family sets one today: Inkling
+    # ran it until 2026-12 and is faster without (hardware.py).
     if [ "$mtp_ok" = 0 ] && [ -n "${V_NGRAM:-}" ]; then
         case "$bin_help" in
             *"$V_NGRAM"*)
