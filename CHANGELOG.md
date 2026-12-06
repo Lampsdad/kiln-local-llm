@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-06
+
 ### Added
 
 - **Qwen4-35B-A3B, opt-in.** `kiln get qwen4-35b` and `kiln start
@@ -539,6 +541,7 @@ place across every platform.
 - **2026-04-24** — Initial local model setup, Windows start scripts, and
   Cursor instructions.
 
+[1.4.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.1.0
