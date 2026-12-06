@@ -28,7 +28,7 @@ sys.dont_write_bytecode = True
 os.environ["KILN_BACKEND"] = "cuda"
 import control  # noqa: E402
 
-KEY ="0123456789abcdef0123456789abcdef"
+KEY = "0123456789abcdef0123456789abcdef"
 
 
 class BuildArgs(unittest.TestCase):

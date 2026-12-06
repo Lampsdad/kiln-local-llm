@@ -135,7 +135,7 @@ echo     MTP head, and needs llama.cpp b12942 or newer.
 echo.
 echo    [9] Inkling 2 Mini
 echo        %S9%
-echo        mixture of experts, 3.4B active; 32 GB and up
+echo        mixture of experts, 3.4B active; 24 GB and up
 echo        Cursor model name: inkling-2-mini
 echo.
 echo     Qwen4 -- Qwen's next architecture, new on 2026-12-03. Also

@@ -87,7 +87,7 @@ echo     [5] Gemma 4 31B              Google, dense, 32 GB and up
 echo     [6] Gemma 4 26B-A4B          Google, MoE with 4B active, fast
 echo     [7] Gemma 4 12B              Google, dense, 12-16 GB
 echo     [8] Gemma 4 E4B              Google, small, weak at tool calls
-echo     [9] Inkling 2 Mini           Thinking Machines, MoE, 32 GB and up
+echo     [9] Inkling 2 Mini           Thinking Machines, MoE, 24 GB and up
 echo    [10] Qwen4-35B-A3B            Qwen's newest, MoE, 32 GB and up
 echo    [11] Qwen4-35B-A3B abliterated  refusal behaviour removed
 echo.

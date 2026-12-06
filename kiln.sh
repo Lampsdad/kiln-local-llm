@@ -386,8 +386,9 @@ usage() {
                           distills. kiln picks from these for you.
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
-   inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
-                          and up. Opt-in. Needs llama.cpp b12942+.
+   inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
+                          and up on NVIDIA, 32 GB elsewhere. Opt-in.
+                          Needs llama.cpp b12942+.
    qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
    qwen4-35b-ablit        32 GB and up, stock or abliterated. Opt-in.
                           Needs llama.cpp b13005+.

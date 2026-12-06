@@ -34,8 +34,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   own `Q4_K_M`, `Q6_K` and `Q8_0`, under the name
   `qwen4-35b-a3b-abliterated`. Its MTP layer and vision tower are
   untouched, so it loads ggml-org's head and projector, and whichever
-  Qwen4 build you fetch second is weights only. `Q4_K_M` puts 20,912 MiB
-  on the GPU (stock `Q4_K`: 20,387), so a 32 GB card runs it with the
+  Qwen4 build you fetch second is weights only. Less its n-gram table,
+  `Q4_K_M` is 20,912 MiB (stock `Q4_K`: 20,387), so a 32 GB card runs it with the
   head and vision at 208K. Refusal removal is the publisher's
   measurement (1 and 0 of 100 at `Q4_K_M`, thinking off and on). On a
   5090 at 208K it passed kiln's tool-call, vision and long-context
@@ -47,7 +47,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`...-00001-of-00003.gguf`) downloads whole: `kiln get` fetches every
   part under its published name, part 1 last, so an interrupted
   download is never taken for a model. Sizing counts all the parts, and
-  the status board lists the quant once, as `... (3 parts)`. Qwen4 is
+  the status boards list the quant once (on Unix as `... (3 parts)`). Qwen4 is
   the first family that needs it; a registry entry opts in with
   `"split"`.
 
@@ -60,9 +60,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   generation unchanged, and a 226K-token prompt used 27.7 of 32.6 GB.
   24 GB NVIDIA cards now clear the 96K bar at 104K (arithmetic, not
   measured). Metal, Vulkan and the CPU still build the bias, so off
-  NVIDIA it keeps ubatch 256 and the old windows. kiln assumes CUDA
-  when `nvidia-smi` is on PATH, except on macOS; `KILN_BACKEND=cuda`,
-  or any other value, overrides that. It now needs llama.cpp b12942 or newer on
+  NVIDIA it keeps ubatch 256 and the old windows. kiln reads the
+  backend from the llama.cpp build it installed (CUDA if it ships
+  ggml's CUDA library), or from `nvidia-smi` on PATH before one is
+  installed, except on macOS; `KILN_BACKEND=cuda`, or any other value,
+  overrides that. It now needs llama.cpp b12942 or newer on
   every backend, which also fixes a decode slowdown.
 - **Inkling 2 Mini runs without a drafter.** `ngram-mod` speculation
   only paid on rewrites of given code (10–13%). Without it, on the
@@ -92,9 +94,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   run set the figure: on one server it read Qwen4's 8K prefill at 4,648
   t/s and its 32K at 7,016. It now warms up with a full-size prompt and
   takes the median of three runs (five with `--thorough`).
-- **The Windows launch menu sized stock Qwen4 at ~38–62 GB**, the first
-  conversion's files. ggml-org's current parts, head and projector come
-  to ~36–52 GB. `kiln help` on Windows now lists the Qwen4 builds.
 
 ## [1.3.0] — 2026-11-21
 

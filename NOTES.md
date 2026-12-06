@@ -273,8 +273,12 @@ Metal, Vulkan and the CPU still materialise the bias, and HIP has
 256 and 200 B for every backend but CUDA. hardware.py picks the backend
 at import, with no subprocess: `KILN_BACKEND` (`cuda` or anything else)
 first, then a hypothetical card (`--vram`, `--table`) counts as CUDA,
-then macOS does not, then `nvidia-smi` on PATH decides. That last is
-the installers' own test for the CUDA build.
+then macOS does not, then the build in `llama-bin/` (CUDA if it ships
+`libggml-cuda.so` or `ggml-cuda.dll`), and with nothing installed,
+`nvidia-smi` on PATH, the installers' own test for the CUDA build.
+`nvidia-smi` alone is not enough once something is installed: the Unix
+installer fetches Vulkan or the CPU build when it cannot read the
+driver's CUDA version, or the driver is older than every CUDA build.
 
 **Minimum build.** #32694 merged as b12600, released 2026-11-20. The
 Inkling chat parser (#32381) is older. `--reasoning-effort`, which kiln

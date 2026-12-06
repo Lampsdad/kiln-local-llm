@@ -900,14 +900,34 @@ for _fam in MODELS.values():
 #    2. A hypothetical card (--vram, --table) is CUDA. The README
 #       tables and the tests describe NVIDIA cards.
 #    3. macOS is not: Metal, or the CPU on an Intel Mac.
-#    4. Otherwise nvidia-smi on PATH. The installers fetch the CUDA
-#       build of llama.cpp when it is there, and Vulkan or the CPU
-#       build when it is not.
+#    4. Then the build in llama-bin/, when this OS's llama-server is
+#       there: CUDA if it ships ggml's CUDA backend. nvidia-smi alone
+#       is not enough: the Unix installer fetches Vulkan or the CPU
+#       build when it cannot read the driver's CUDA version, or the
+#       driver is older than every CUDA build. A CUDA build linked
+#       statically counts as not CUDA, the safe direction.
+#    5. With nothing installed yet, nvidia-smi on PATH, which is when
+#       the installers fetch the CUDA build.
 #
 #  Applied at import, so control.py and opencode.py, which size windows
 #  without main(), agree with what kiln start opens. main() applies it
 #  again for a hypothetical card.
 # ---------------------------------------------------------------
+
+LLAMA_BIN = os.path.join(os.path.dirname(HERE), "llama-bin")
+
+
+def installed_build_is_cuda():
+    """True or False for the llama.cpp build in llama-bin/, or None when
+    this OS's llama-server is not there."""
+    if sys.platform == "win32":
+        server, cuda_lib = "llama-server.exe", "ggml-cuda.dll"
+    else:
+        server, cuda_lib = "llama-server", "libggml-cuda.so"
+    if not os.path.isfile(os.path.join(LLAMA_BIN, server)):
+        return None
+    return os.path.isfile(os.path.join(LLAMA_BIN, cuda_lib))
+
 
 def backend_is_cuda(hypothetical=False):
     env = os.environ.get("KILN_BACKEND", "").strip().lower()
@@ -917,6 +937,9 @@ def backend_is_cuda(hypothetical=False):
         return True
     if sys.platform == "darwin":
         return False
+    installed = installed_build_is_cuda()
+    if installed is not None:
+        return installed
     return shutil.which("nvidia-smi") is not None
 
 

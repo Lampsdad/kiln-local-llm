@@ -642,9 +642,11 @@ attention bias in full (below), so kiln sizes Inkling as it used to:
 144K where an NVIDIA card gets 256K. On 24 GB that leaves 48K, about
 half the 96K window kiln wants for Cursor's agent. `kiln get` warns
 that the window is short, `kiln start` points at the Qwen build that
-fits, and either one still serves Inkling if you ask. kiln takes an
-NVIDIA driver (`nvidia-smi`) to mean the CUDA build. `KILN_BACKEND=cuda`,
-or any other value, overrides that.
+fits, and either one still serves Inkling if you ask. kiln reads the
+backend from the build in `llama-bin/` (CUDA if it ships ggml's CUDA
+library) and, before one is installed, takes an NVIDIA driver
+(`nvidia-smi`) to mean the CUDA build. `KILN_BACKEND=cuda`, or any
+other value, overrides that.
 
 Measured on the 5090 at b12973 (WSL), `IQ4_NL` with the BF16 projector
 at 256K and ubatch 1024:
@@ -833,7 +835,9 @@ result round-trip worked, and it described an image correctly.
   bigram and trigram embeddings in a table of 160 million rows (20B
   parameters). llama.cpp maps it and reads the rows it needs, so it
   costs no VRAM and little RAM, only disk space: `Q4_K` is a 33 GB
-  download of which 19,861 MiB goes to the GPU.
+  download of which 19,861 MiB goes to the GPU. kiln budgets the file
+  less its n-gram table, 20,387 MiB: llama.cpp also keeps the token
+  embedding in system RAM.
 - **Its compute buffer grows with context**: about 4 KB a token at
   `--ubatch-size 512`, and more at 1024. So, like Inkling, **Qwen4 runs
   at `--ubatch-size 512`** on both platforms. 1024 prefilled no faster.
@@ -875,8 +879,8 @@ Its MTP layer and projector are unchanged, so kiln loads ggml-org's
 head and projector for it: whichever build you fetch second is weights
 only. Its quants are not ggml-org's, though. `Q4_K_M` keeps the
 attention at 4–6 bits where ggml-org's `Q4_K` keeps it at 8, and its
-n-gram table is 14 GB on disk rather than 11.5. It puts 20,912 MiB on
-the GPU to `Q4_K`'s 20,387, so the 32 GB plan is 208K rather than 228K.
+n-gram table is 14 GB on disk rather than 11.5. Less that table it is
+20,912 MiB to `Q4_K`'s 20,387, so the 32 GB plan is 208K rather than 228K.
 `Q6_K` and `Q8_0` are for 48 GB cards. It answers what stock declines;
 the notes on [what abliteration costs](#choosing-a-build) and the
 [security warning](#security) apply to it too.

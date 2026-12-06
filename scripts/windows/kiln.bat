@@ -788,8 +788,8 @@ echo   %C_AC%base ablit 9b 4b%C_0%        Qwen3.8: 27B, 27B abliterated, 9B and 
 echo                           distills. kiln picks from these for you.
 echo   %C_AC%gemma-31b gemma-26b%C_0%     Gemma 4: 31B dense, 26B-A4B MoE, 12B and
 echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
-echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 32 GB
-echo                           and up. Opt-in. Needs llama.cpp b12942+.
+echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
+echo                           and up on NVIDIA. Opt-in. Needs llama.cpp b12942+.
 echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
 echo   %C_AC%qwen4-35b-ablit%C_0%         32 GB and up, stock or abliterated. Opt-in.
 echo                           Needs llama.cpp b13005+.

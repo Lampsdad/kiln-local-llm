@@ -550,15 +550,41 @@ class Backend(unittest.TestCase):
     """Which backend hardware.py sizes for. It runs on every start, so it
     decides from the environment, with no subprocess."""
 
-    def cuda(self, env=None, hypothetical=False, platform="linux", smi=True):
-        with mock.patch.dict(os.environ), \
+    def cuda(self, env=None, hypothetical=False, platform="linux", smi=True,
+             installed=()):
+        # llama-bin/ is a temporary directory holding `installed`, so a
+        # build in this checkout's own llama-bin/ never decides a test.
+        with tempfile.TemporaryDirectory() as bindir, \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(hardware, "LLAMA_BIN", bindir), \
                 mock.patch.object(hardware.sys, "platform", platform), \
                 mock.patch.object(hardware.shutil, "which",
                                   return_value="nvidia-smi" if smi else None):
+            for name in installed:
+                open(os.path.join(bindir, name), "w").close()
             os.environ.pop("KILN_BACKEND", None)
             if env is not None:
                 os.environ["KILN_BACKEND"] = env
             return hardware.backend_is_cuda(hypothetical)
+
+    def test_the_installed_build_beats_nvidia_smi(self):
+        # The Unix installer falls back to Vulkan or the CPU build when it
+        # cannot read the driver's CUDA version, with nvidia-smi on PATH.
+        # Sizing Inkling for CUDA there would ask for ~50 GB at 256K.
+        self.assertFalse(self.cuda(installed=["llama-server"]))
+        self.assertTrue(self.cuda(installed=["llama-server", "libggml-cuda.so"],
+                                  smi=False))
+        self.assertFalse(self.cuda(platform="win32",
+                                   installed=["llama-server.exe"]))
+        self.assertTrue(self.cuda(platform="win32",
+                                  installed=["llama-server.exe", "ggml-cuda.dll"]))
+        # Another OS's build in llama-bin/ is not this one's: nvidia-smi
+        # decides, as it does before anything is installed.
+        self.assertTrue(self.cuda(installed=["llama-server.exe"]))
+        self.assertFalse(self.cuda(platform="win32", smi=False,
+                                   installed=["llama-server", "libggml-cuda.so"]))
+        # KILN_BACKEND still wins.
+        self.assertTrue(self.cuda("cuda", installed=["llama-server"]))
 
     def test_the_order_it_decides_in(self):
         # 1. KILN_BACKEND wins over everything: "cuda" or not.
@@ -571,7 +597,8 @@ class Backend(unittest.TestCase):
                                   smi=False))
         # 3. Then macOS is Metal or the CPU, whatever is on PATH.
         self.assertFalse(self.cuda(platform="darwin"))
-        # 4. Then nvidia-smi on PATH decides. An empty KILN_BACKEND is unset.
+        # 5. With nothing in llama-bin/, nvidia-smi on PATH decides. An
+        #    empty KILN_BACKEND is unset.
         for platform in ("linux", "win32"):
             self.assertTrue(self.cuda(platform=platform))
             self.assertTrue(self.cuda("", platform=platform))
