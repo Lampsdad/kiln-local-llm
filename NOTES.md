@@ -567,8 +567,12 @@ no drafter on the digit test, two blocks pooled (TVD 0.045 for 2 and
 rules out gross changes (above); tool calls,
 vision and a 191,688-token needle passed at 2. Greedy, 2 leaves the
 no-drafter text where 3 does, plus once earlier on one of four prompts,
-at a token 3 also moves (0.572 falls to 0.463 at 2 and to 0.506 at 3):
-the rounding of a smaller verify batch, with the same acceptance rule.
+at a token 3 also moves (0.572 falls to 0.463 at 2 and to 0.506 at 3).
+Batch size alone moves it the same way. With no drafter, sending the
+last three tokens of the same prefix as one batch gives 0.512, and
+four gives 0.528, against 0.581 one token at a time. So the
+difference comes from rounding that depends on the verify batch's
+size, not from the drafter; the acceptance rule is the same at 2 and 3.
 The gain is small, so
 other backends keep 3, as does the abliterated build, which was
 measured at 3. The figures above are at 3.
