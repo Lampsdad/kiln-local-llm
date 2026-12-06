@@ -41,6 +41,28 @@ QWEN4 = ["qwen4-35b", "qwen4-35b-ablit"]
 OPT_IN = [f for f in M if M[f]["group"] != "qwen"]
 
 
+def sized(path, size):
+    """A file of `size` bytes that takes no disk space. truncate() makes
+    a sparse file on Linux and macOS, but on Windows CPython extends a
+    file by writing out every zero: minutes for a 33 GB model on a CI
+    runner. So on Windows, mark the file sparse and write its last byte."""
+    with open(path, "wb") as fh:
+        if size and sys.platform == "win32":
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            fsctl_set_sparse = 0x000900C4
+            returned = wintypes.DWORD()
+            if ctypes.windll.kernel32.DeviceIoControl(
+                    wintypes.HANDLE(msvcrt.get_osfhandle(fh.fileno())),
+                    fsctl_set_sparse, None, 0, None, 0,
+                    ctypes.byref(returned), None):
+                fh.seek(size - 1)
+                fh.write(b"\0")
+                return
+        fh.truncate(size)
+
+
 def output(argv):
     """hardware.py's stdout for argv, from its main()."""
     out = io.StringIO()
@@ -100,8 +122,7 @@ class Split(unittest.TestCase):
         for i, name in enumerate(names):
             if parts is not None and i + 1 not in parts:
                 continue
-            with open(os.path.join(tmp, name), "wb") as fh:
-                fh.truncate(sizes[i] if sizes else 0)
+            sized(os.path.join(tmp, name), sizes[i] if sizes else 0)
         return os.path.join(tmp, names[0])
 
     def test_part_one_is_loaded_and_downloaded_last(self):
@@ -260,8 +281,7 @@ class OptIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # A 31B on cards too small for it points at a sibling.
             path = os.path.join(tmp, "gemma-4-31B-it-UD-Q5_K_XL.gguf")
-            with open(path, "wb") as fh:
-                fh.truncate(21890429888)
+            sized(path, 21890429888)
             for vram in (CARD_24, CARD_16, CARD_12, 8192, 6144):
                 rec = keys(["--size-model", path, "--vram", str(vram)])
                 self.assertNotEqual(rec.get("REC_FAMILY"), "gemma-e4b", vram)
@@ -425,16 +445,14 @@ class Sizing(unittest.TestCase):
             for name in names:
                 open(os.path.join(tmp, name), "w").close()
             path = os.path.join(tmp, names[1])
-            with open(path, "wb") as fh:
-                fh.truncate(dict(fam["quants"])["Q4_K"])
+            sized(path, dict(fam["quants"])["Q4_K"])
             ctx = int(keys(["--size-model", os.path.join(tmp, names[0]),
                             "--vram", "49140"])["CTX"])
             self.assertGreater(ctx, 262144)
             self.assertLessEqual(ctx, 1048576)
             # Families whose window is 256K stay there.
             path = os.path.join(tmp, "Qwen3.8-4B-Q4_K_M.gguf")
-            with open(path, "wb") as fh:
-                fh.truncate(2783446304)
+            sized(path, 2783446304)
             self.assertEqual(int(keys(["--size-model", path, "--vram",
                                        "49140"])["CTX"]), 262144)
 
@@ -793,8 +811,7 @@ class Qwen4Abliterated(unittest.TestCase):
     def test_sized_as_itself_on_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
-            with open(path, "wb") as fh:
-                fh.truncate(dict(self.fam["quants"])["Q4_K_M"])
+            sized(path, dict(self.fam["quants"])["Q4_K_M"])
             rec = keys(["--size-model", path, "--vram", str(CARD_32)])
             self.assertEqual(rec["FAMILY"], "qwen4-35b-ablit")
             self.assertEqual(rec["WEIGHTS_MIB"], "20912")
