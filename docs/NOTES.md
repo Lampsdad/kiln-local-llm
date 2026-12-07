@@ -392,11 +392,10 @@ original types, and everything else is byte-identical. So the sizes are
 the stock ones to the byte. Read on 2026-11-23 (repo commit 686fa05),
 both files' headers also matched ggml-org's: every metadata key, the
 chat template, and the whole tensor table (name, shape, type and
-offset). The sizing above, the pinned ubatch, n-gram speculation and
-the reasoning effort all carry over with nothing re-derived. Its two
-projectors have the same sha256 as ggml-org's, so the registry points
-both builds at ggml-org's copies, and the second build fetched is
-weights only.
+offset). The sizing above, the pinned ubatch and the reasoning effort
+all carry over with nothing re-derived. Its two projectors have the
+same sha256 as ggml-org's, so the registry points both builds at
+ggml-org's copies, and the second build fetched is weights only.
 
 The edit is a rank-1 directional ablation, applied to `attn_output` on
 layers 8–23 and to the expert down-projections on 6–23. The looped core
@@ -828,4 +827,4 @@ will double-book the GPU.
 Qwen3.6-35B-A3B was the previous default. It was replaced by Qwen3.8-27B
 in August 2026: better coding scores, native MTP, and a hybrid-attention
 stack that makes long context far cheaper. The Qwen3.6 scripts have been
-removed; `cleanup_disk` will offer to delete the old weights.
+removed; `kiln clean` will offer to delete the old weights.

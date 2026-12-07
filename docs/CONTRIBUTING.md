@@ -1,10 +1,12 @@
 # Contributing
 
-Thanks for looking. This repo has a deliberately narrow goal: run
-**Qwen3.8-27B well** on a single consumer GPU and serve it to Cursor. It
-is not trying to become a general model launcher — Ollama and LM Studio
-already do that. Contributions that make *this* model faster, or that make
-the setup work on hardware it currently fails on, are the ones that fit.
+Thanks for looking. This repo has a deliberately narrow goal: run a
+short list of open-weight models **well** on a single consumer GPU,
+Qwen3.8-27B first, and serve them to Cursor, OpenCode and pi. It is
+not trying to become a general model launcher — Ollama and LM Studio
+already do that. Contributions that make *these* models faster, or that
+make the setup work on hardware it currently fails on, are the ones
+that fit.
 
 ## The most useful thing you can send
 
@@ -149,15 +151,7 @@ re-downloading weights or relearning commands.
 ```bash
 bash -n $(git ls-files '*.sh')
 shellcheck --severity=error $(git ls-files '*.sh')
-python3 .github/scripts/test_opencode.py
-python3 .github/scripts/test_pi.py
-python3 .github/scripts/test_nvidia_smi.py
-python3 .github/scripts/test_selfupdate.py
-python3 .github/scripts/test_control.py
-python3 .github/scripts/test_tunnel.py
-python3 .github/scripts/test_bench.py
-python3 .github/scripts/test_path.py
-python3 .github/scripts/test_tui.py    # app tests need Textual installed
+python3 .github/scripts/run_tests.py   # app tests skip without Textual
 ```
 
 `kiln tui` runs kiln commands rather than reimplementing them. A new

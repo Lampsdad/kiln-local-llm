@@ -52,11 +52,11 @@ thing standing between an anonymous request and your GPU.
   `kiln tui` warns when it sees this, and finds llama-server by the
   machine's name instead.
 
-```bat
-kiln key show           :: print it (generates it on first use)
-kiln key rotate         :: discard and regenerate
-kiln key set MY-SECRET  :: use a passphrase of your own
-```
+| Command | What it does |
+|---|---|
+| `kiln key show` | print it (generates it on first use) |
+| `kiln key rotate` | discard and regenerate |
+| `kiln key set "MY-SECRET"` | use a passphrase of your own |
 
 Rotating takes effect on the next server start, and you must paste the new
 value into Cursor. OpenCode picks it up on its next start, and pi on
@@ -98,5 +98,5 @@ to those projects directly; this repo only orchestrates them.
 
 ## Supported versions
 
-This is a small script collection with no release branches — fixes land on
-`main`. Pull before reporting.
+Fixes land on `main` and ship in the next release, with no fixes to
+older releases. Run `kiln self-update` before reporting.
