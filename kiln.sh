@@ -94,6 +94,13 @@ PY="$KILN_PY"
 # shellcheck source=scripts/unix/lib_server.sh
 . "$UNIX/lib_server.sh"
 
+# need_py WHY: a verb that only Python can do stops here without it.
+need_py() {
+    [ -n "$PY" ] && return 0
+    echo "kiln: needs python3 $1" >&2
+    exit 1
+}
+
 # Every family the registry knows. Qwen3.8 is what kiln picks for
 # you; Gemma 4, Inkling 2 Mini and Qwen4 run when named, or when one
 # of them is all that is on disk.
@@ -540,10 +547,7 @@ case "$CMD" in
         # Its own command rather than more rows on the board: this is
         # the answer to "will it run on my GPU", and it is meant to be
         # pasteable into a hardware report.
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to size a launch." >&2
-            exit 1
-        fi
+        need_py "to size a launch."
         echo
         echo " This machine"
         echo " ------------------------------------------------------------"
@@ -589,10 +593,7 @@ case "$CMD" in
         echo
         ;;
     cursor)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to edit Cursor's settings." >&2
-            exit 1
-        fi
+        need_py "to edit Cursor's settings."
         # The key to paste into Cursor has to exist first.
         # shellcheck source=scripts/unix/lib_api_key.sh
         . "$UNIX/lib_api_key.sh"
@@ -600,10 +601,7 @@ case "$CMD" in
         exec "$PY" "$ROOT/scripts/cursor.py" "$@"
         ;;
     opencode)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to write the OpenCode config." >&2
-            exit 1
-        fi
+        need_py "to write the OpenCode config."
         # The config references api_key.txt rather than copying it,
         # and OpenCode will not start if that file is missing.
         # shellcheck source=scripts/unix/lib_api_key.sh
@@ -612,10 +610,7 @@ case "$CMD" in
         exec "$PY" "$ROOT/scripts/opencode.py" "$@"
         ;;
     pi)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to write pi's models.json." >&2
-            exit 1
-        fi
+        need_py "to write pi's models.json."
         # pi reads api_key.txt on its first request to the server, so
         # make sure there is one to read.
         # shellcheck source=scripts/unix/lib_api_key.sh
@@ -624,20 +619,14 @@ case "$CMD" in
         exec "$PY" "$ROOT/scripts/pi_agent.py" "$@"
         ;;
     self-update)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to update itself. Or by hand: git pull" >&2
-            exit 1
-        fi
+        need_py "to update itself. Or by hand: git pull"
         # exec, so bash is not left reading a kiln.sh the update has
         # just replaced.
         shift
         exec "$PY" "$ROOT/scripts/selfupdate.py" "$@"
         ;;
     tui)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 for the TUI." >&2
-            exit 1
-        fi
+        need_py "for the TUI."
         shift
         exec "$PY" "$ROOT/scripts/tui.py" "$@"
         ;;

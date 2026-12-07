@@ -564,12 +564,8 @@ exit /b 0
 :: -- this is the answer to "will it run on my GPU", and it should
 :: be quotable into a hardware report.
 call :banner
-call "%~dp0lib_python.bat"
-if not defined PY_EXE (
-    echo  %C_ERR%Python not found.%C_0% kiln needs it to size a launch.
-    echo  Install Python 3.8+ from https://python.org
-    exit /b 1
-)
+call :need_python "to size a launch."
+if errorlevel 1 exit /b 1
 echo  %C_HL%This machine%C_0%
 call :rule
 for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --detect 2^>nul`) do call :hwrow "%%A" "%%B"
@@ -617,12 +613,8 @@ if "%K%"=="REC_REASON"     echo   %C_ERR%no fit     %C_0% %V%
 exit /b 0
 
 :cmd_cursor
-call "%~dp0lib_python.bat"
-if not defined PY_EXE (
-    echo  %C_ERR%Python not found.%C_0% kiln needs it to edit Cursor's settings.
-    echo  Install Python 3.8+ from https://python.org
-    exit /b 1
-)
+call :need_python "to edit Cursor's settings."
+if errorlevel 1 exit /b 1
 :: The key to paste into Cursor has to exist first.
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
@@ -631,12 +623,8 @@ if errorlevel 1 exit /b 1
 exit /b %errorlevel%
 
 :cmd_opencode
-call "%~dp0lib_python.bat"
-if not defined PY_EXE (
-    echo  %C_ERR%Python not found.%C_0% kiln needs it to write the OpenCode config.
-    echo  Install Python 3.8+ from https://python.org
-    exit /b 1
-)
+call :need_python "to write the OpenCode config."
+if errorlevel 1 exit /b 1
 :: The config references api_key.txt rather than copying it, and
 :: OpenCode will not start if that file is missing.
 call "%~dp0lib_api_key.bat"
@@ -647,12 +635,8 @@ if errorlevel 1 exit /b 1
 exit /b %errorlevel%
 
 :cmd_pi
-call "%~dp0lib_python.bat"
-if not defined PY_EXE (
-    echo  %C_ERR%Python not found.%C_0% kiln needs it to write pi's models.json.
-    echo  Install Python 3.8+ from https://python.org
-    exit /b 1
-)
+call :need_python "to write pi's models.json."
+if errorlevel 1 exit /b 1
 :: pi reads api_key.txt on its first request to the server, so make
 :: sure there is one to read.
 call "%~dp0lib_api_key.bat"
@@ -662,12 +646,8 @@ if errorlevel 1 exit /b 1
 exit /b %errorlevel%
 
 :cmd_self_update
-call "%~dp0lib_python.bat"
-if not defined PY_EXE (
-    echo  %C_ERR%Python not found.%C_0% kiln needs it to update itself.
-    echo  Install Python 3.8+ from https://python.org, or update by hand: git pull
-    exit /b 1
-)
+call :need_python "to update itself." "Install Python 3.8+ from https://python.org, or update by hand: git pull"
+if errorlevel 1 exit /b 1
 :: The update rewrites this file while it is running. cmd does not
 :: hold a batch file in memory: it re-opens it for every line and
 :: resumes at a saved byte offset, so once the file has changed
@@ -679,12 +659,8 @@ if not defined PY_EXE (
 %PY_EXE% "%~dp0..\selfupdate.py" %2 %3 & exit /b !errorlevel!
 
 :cmd_tui
-call "%~dp0lib_python.bat"
-if not defined PY_EXE (
-    echo  %C_ERR%Python not found.%C_0% kiln needs it for the TUI.
-    echo  Install Python 3.9+ from https://python.org
-    exit /b 1
-)
+call :need_python "for the TUI." "Install Python 3.9+ from https://python.org"
+if errorlevel 1 exit /b 1
 :: Takes over this window until you quit it. A model started from it
 :: keeps serving afterwards -- every verb runs detached. U in it runs
 :: kiln self-update, which can rewrite this file, so the exit shares
@@ -714,6 +690,15 @@ if defined ARG if not defined PATH_FLAG (
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_path.ps1" %PATH_FLAG%
 exit /b %errorlevel%
+
+:: :need_python "<what for>" ["<how to get it>"] -- finds Python, or says
+:: why the verb needs it and returns errorlevel 1.
+:need_python
+call "%~dp0lib_python.bat"
+if defined PY_EXE exit /b 0
+echo  %C_ERR%Python not found.%C_0% kiln needs it %~1
+if "%~2"=="" (echo  Install Python 3.8+ from https://python.org) else echo  %~2
+exit /b 1
 
 :step
 echo.
