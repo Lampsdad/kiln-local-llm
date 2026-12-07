@@ -307,8 +307,7 @@ def take_out(path, notes):
     default on it from settings.json. False when there was none."""
     doc, raw = load_config(path)
     providers = doc.get("providers")
-    if raw is None or not isinstance(providers, dict) \
-            or PROVIDER_ID not in providers:
+    if not isinstance(providers, dict) or PROVIDER_ID not in providers:
         return False
     # "providers" stays, even empty: pi requires it.
     del providers[PROVIDER_ID]
