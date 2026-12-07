@@ -1318,8 +1318,7 @@ def _roomiest(vram_mib, family_ids):
     return roomiest
 
 
-def recommend(vram_mib, allow_third_party=True, family=None, quant=None,
-              order=None):
+def recommend(vram_mib, family=None, quant=None, order=None):
     """What this machine should download and run. `order` is the
     families to choose from, best first; FAMILY_ORDER unless given."""
     if family:
@@ -1335,8 +1334,7 @@ def recommend(vram_mib, allow_third_party=True, family=None, quant=None,
             plan["forced"] = True
         return plan
 
-    families = [f for f in (order or FAMILY_ORDER)
-                if allow_third_party or not MODELS[f].get("third_party")]
+    families = order or FAMILY_ORDER
 
     # Best family first. Dropping a family is the largest sacrifice
     # available, so it only happens when nothing in the current one
@@ -1367,34 +1365,26 @@ def emit(pairs):
 
 
 def cmd_detect(args):
-    vram, name, vendor = detect_gpu()
-    tid, tlabel = tier_for(vram)
+    vram, name, _ = detect_gpu()
     emit([
         ("PROBED", 1 if vram else 0),
         ("VRAM_MIB", vram),
         ("GPU_NAME", name),
-        ("GPU_VENDOR", vendor),
         ("CORES", detect_cores()),
         ("RAM_MIB", detect_ram_mib()),
-        ("FREE_DISK_MIB", detect_free_disk_mib(args.disk_path)),
-        ("TIER", tid),
-        ("TIER_LABEL", tlabel),
+        ("TIER_LABEL", tier_for(vram)[1]),
     ])
     return 0
 
 
 def cmd_recommend(args):
     vram, name = (args.vram, "") if args.vram else detect_gpu()[:2]
-    tid, tlabel = tier_for(vram)
-
-    plan = recommend(vram, allow_third_party=not args.no_third_party,
-                     family=args.family, quant=args.quant)
+    plan = recommend(vram, family=args.family, quant=args.quant)
 
     rows = [
         ("PROBED", 1 if vram else 0),
         ("VRAM_MIB", vram),
-        ("TIER", tid),
-        ("TIER_LABEL", tlabel),
+        ("TIER_LABEL", tier_for(vram)[1]),
         ("CORES", detect_cores()),
     ]
     if name:
@@ -1420,11 +1410,7 @@ def cmd_recommend(args):
         ("REC_FAMILY", plan["family"]),
         ("REC_LABEL", fam["label"]),
         ("REC_REPO", fam["repo"]),
-        ("REC_PREFIX", fam["prefix"]),
-        ("REC_ALIAS", fam["alias"]),
-        ("REC_PARAMS", fam["params"]),
         ("REC_QUANT", plan["quant"]),
-        ("REC_QUANT_GB", "%.1f" % (plan["quant_bytes"] / 1e9)),
         ("REC_CTX", plan["ctx"]),
         # _FILE is the name in the repo, _LOCAL the name in models/.
         ("REC_MTP", plan["mtp"] or ""),
@@ -1439,7 +1425,6 @@ def cmd_recommend(args):
         ("REC_TOTAL_GB", "%.1f" % (total / 1e9)),
         ("REC_BELOW_MIN", 1 if plan.get("below_min") else 0),
         ("REC_BELOW_QUALITY", 1 if plan.get("below_quality") else 0),
-        ("REC_MIN_CTX", MIN_CTX),
     ]
     emit(rows)
     return 0
@@ -1477,8 +1462,7 @@ def cmd_size_model(args):
     mtp_mib = mib(os.path.getsize(args.mtp)) if args.mtp and os.path.isfile(args.mtp) else 0
     mm_mib = mib(os.path.getsize(args.mmproj)) if args.mmproj and os.path.isfile(args.mmproj) else 0
 
-    ctx = fam_context(fam, vram, weights, mtp_mib, mm_mib, args.max_ctx)
-    tid, tlabel = tier_for(vram)
+    ctx = fam_context(fam, vram, weights, mtp_mib, mm_mib)
 
     rows = [
         ("PROBED", 1 if vram else 0),
@@ -1487,9 +1471,7 @@ def cmd_size_model(args):
         ("CTX", ctx),
         ("WEIGHTS_MIB", weights),
         ("FAMILY", fam_id),
-        ("KV_BYTES", ctx_bytes(fam)),
-        ("TIER", tid),
-        ("TIER_LABEL", tlabel),
+        ("TIER_LABEL", tier_for(vram)[1]),
     ]
 
     # Would this machine have chosen a different QUANT of the same
@@ -1569,9 +1551,6 @@ def cmd_variant(args):
         ("V_MIN_BUILD", fam["min_build"]),
         # --ubatch-size, or empty for the start script's own.
         ("V_UBATCH", fam.get("ubatch") or ""),
-        # --spec-type for model-free speculation when there is no MTP
-        # head, or empty.
-        ("V_NGRAM", fam.get("ngram", "")),
         # --reasoning-effort, the chat template's default level, or
         # empty to leave the template's own.
         ("V_EFFORT", fam.get("effort", "")),
@@ -1806,14 +1785,8 @@ def main():
     p.add_argument("--family", choices=list(MODELS),
                    help="pin the model family instead of choosing one")
     p.add_argument("--quant", help="pin the quant instead of choosing one")
-    p.add_argument("--no-third-party", action="store_true",
-                   help="only recommend official Qwen weights")
     p.add_argument("--mtp", default="", help="MTP head path, for --size-model")
     p.add_argument("--mmproj", default="", help="mmproj path, for --size-model")
-    # 0: the family's own max_ctx. A fixed 262144 here capped Qwen4,
-    # whose native window is 1M, at 256K on any card.
-    p.add_argument("--max-ctx", type=int, default=0)
-    p.add_argument("--disk-path", default=".")
     p.add_argument("--models-dir", default=MODELS_DIR,
                    help="where to look, for --pick-on-disk")
     args = p.parse_args()

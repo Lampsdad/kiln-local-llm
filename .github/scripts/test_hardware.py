@@ -202,7 +202,7 @@ class Registry(unittest.TestCase):
             for k in ("V_SAMPLING", "V_REASONING", "V_MTP_FILES",
                       "V_MMPROJ_FILES", "V_SPEC_N", "V_SPEC_SAMPLING",
                       "V_SPEC_SAMPLING_N", "V_MIN_BUILD",
-                      "V_UBATCH", "V_NGRAM", "V_EFFORT", "V_SPLIT"):
+                      "V_UBATCH", "V_EFFORT", "V_SPLIT"):
                 self.assertRegex(v[k], self.SAFE, "%s %s" % (fid, k))
 
     def test_aliases_are_distinct(self):
@@ -223,7 +223,6 @@ class Registry(unittest.TestCase):
             self.assertEqual(v["V_REASONING"], "")
             self.assertEqual(v["V_MIN_BUILD"], "0")
             self.assertEqual(v["V_UBATCH"], "")
-            self.assertEqual(v["V_NGRAM"], "")
             self.assertEqual(v["V_EFFORT"], "")
 
     def test_sampled_drafts_only_for_the_stock_27b(self):
@@ -241,16 +240,6 @@ class Registry(unittest.TestCase):
     def test_qwen4_drafts_two_ahead_but_not_its_ablation(self):
         self.assertEqual(keys(["--variant", "qwen4-35b"])["V_SPEC_N"], "2")
         self.assertEqual(keys(["--variant", "qwen4-35b-ablit"])["V_SPEC_N"], "3")
-
-    def test_ngram_only_where_there_is_no_head(self):
-        # A family with an MTP head drafts with that. N-gram speculation
-        # is for one that has none, and none uses it now: Inkling is
-        # faster without.
-        for fid, fam in M.items():
-            if fam.get("ngram"):
-                self.assertEqual(fam["mtp_heads"], {}, fid)
-        self.assertEqual([f for f in M if M[f].get("ngram")], [])
-        self.assertEqual(keys(["--variant", "inkling-mini"])["V_NGRAM"], "")
 
     def test_only_a_growing_compute_buffer_pins_a_ubatch(self):
         # Everything else launches at the start script's own ubatch, which
@@ -484,7 +473,6 @@ class Sizing(unittest.TestCase):
         self.assertEqual(v["V_REASONING"], "")
         self.assertEqual(v["V_MIN_BUILD"], "12942")
         self.assertEqual(v["V_UBATCH"], "1024")
-        self.assertEqual(v["V_NGRAM"], "")          # faster without a drafter
         self.assertEqual(v["V_EFFORT"], "medium")
         self.assertEqual(v["V_MTP"], "0")
         self.assertEqual(v["V_MTP_FILES"], "")
@@ -550,7 +538,6 @@ class Sizing(unittest.TestCase):
         self.assertEqual(v["V_EFFORT"], "")     # the template knows no medium
         self.assertEqual(v["V_MIN_BUILD"], "13005")
         self.assertEqual(v["V_UBATCH"], "512")
-        self.assertEqual(v["V_NGRAM"], "")
         self.assertEqual(v["V_MTP"], "1")
         self.assertEqual(v["V_MTP_FILES"],
                          "mtp-Qwen4-35B-A3B-Q8_0.gguf "
