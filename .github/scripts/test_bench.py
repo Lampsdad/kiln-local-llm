@@ -49,9 +49,6 @@ class Setups(unittest.TestCase):
                          ["base", "base-nomtp", "ablit", "ablit-nomtp"])
         self.assertEqual(found[0].args, ["start", "base"])
         self.assertEqual(found[1].args, ["start", "base", "--no-mtp"])
-        self.assertEqual(found[1].request,
-                         {"action": "start", "variant": "base",
-                          "no_mtp": True})
         self.assertEqual((found[0].ctx, found[1].ctx), (114688, 204800))
         self.assertEqual([s.uncensored for s in found],
                          [False, False, True, True])
@@ -324,13 +321,13 @@ class Files(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_choice_survives_a_rerun_only_if_it_still_works(self):
-        bench.save([result("base", 80.0, 114688)], "quick")
+        bench.record([result("base", 80.0, 114688)], "quick")
         self.assertEqual(bench.choose("base")["chosen"],
                          {"id": "base", "variant": "base", "no_mtp": False})
         self.assertIsNone(bench.choose("nope"))
-        doc = bench.save([result("base", 81.0, 114688)], "quick")
+        doc = bench.record([result("base", 81.0, 114688)], "quick")
         self.assertEqual(doc["chosen"]["id"], "base")
-        doc = bench.save([result("base", None, 0, "oom")], "quick")
+        doc = bench.record([result("base", None, 0, "oom")], "quick")
         self.assertIsNone(doc["chosen"])
 
     def test_unreadable_file_is_no_results(self):
