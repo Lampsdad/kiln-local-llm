@@ -41,6 +41,8 @@ sys.dont_write_bytecode = True
 import bench  # noqa: E402
 import control  # noqa: E402
 import opencode  # noqa: E402
+# Windows and figures read as they do in the benchmark's report.
+from bench import _num, kctx  # noqa: E402
 
 KILN_THEME = Theme(
     name="kiln",
@@ -56,10 +58,6 @@ POLL_JOB = 0.4
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
 NARROW = 100
-
-
-def kctx(n):
-    return "%dK" % (n // 1024) if n else "-"
 
 
 def gib(mib):
@@ -268,10 +266,6 @@ def result_columns(deep, narrow):
             for k, h in RESULT_COLUMNS
             if (deep or k != "deep")
             and not (narrow and k in ("load", "vram"))]
-
-
-def _num(x, fmt="%.0f"):
-    return fmt % x if isinstance(x, (int, float)) else "-"
 
 
 def result_cells(r, pick_id=None, state=None):

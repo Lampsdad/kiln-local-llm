@@ -133,8 +133,8 @@ class Setup:
 
     @property
     def title(self):
-        return "%s %s, %s" % (self.label, self.quant,
-                              "MTP" if self.mtp else "no MTP")
+        # Worded as the report words a result: label, quant and mtp.
+        return setup_title(vars(self))
 
     @property
     def args(self):
