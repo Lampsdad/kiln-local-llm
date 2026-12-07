@@ -363,16 +363,21 @@ MODELS = {
 # later. Tool calls are most of what Cursor sends.
 GEMMA_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0"
 
-
-def _gemma_extras(repo, stem, mtp_bytes, mmproj_bytes):
-    """The MTP head at the repo root (the Q8_0 one) and the F16
-    projector, renamed so it cannot collide with Qwen's."""
-    return {
-        "mtp_heads": {"q8_0": _extra(repo, "mtp-%s.gguf" % stem, mtp_bytes)},
-        "mmproj": {"f16": _extra(repo, "mmproj-F16.gguf", mmproj_bytes,
-                                 local="mmproj-%s-F16.gguf" % stem)},
-    }
-
+# One ladder for every Gemma 4 size. The 26B-A4B's IQ4_XS is unsloth's
+# UD-IQ4_XS; _gemma renames it.
+GEMMA_QUANTS = [
+    # (name, 31B, 26B-A4B, 12B, E4B bytes)
+    ("UD-Q8_K_XL", 35020041152, 27636232928, 13637327680, 8711507072),
+    ("Q8_0",       32635677632, 26859861728, 12669647680, 8192953472),
+    ("UD-Q6_K_XL", 27521338304, 23295391456, 10685012800, 7457762432),
+    ("UD-Q5_K_XL", 21890429888, 21217769184,  8606021440, 6656154752),
+    ("UD-Q4_K_XL", 18822970304, 17010980576,  7366423360, 5126306944),
+    ("IQ4_XS",     16372460480, 13597177568,  6375734080, 4715416704),
+    ("UD-Q3_K_XL", 15380222912, 12907280096,  6022684480, 4588440704),
+    ("UD-IQ3_XXS", 11837782976, 11416548832,  4639716160, 3717115008),
+    ("UD-Q2_K_XL", 11774991296, 10546934240,  4661419840, 3757419648),
+    ("UD-IQ2_M",   10752820160, 10014755296,  4213353280, 3545083008),
+]
 
 _GEMMA = {
     "group": "gemma",
@@ -384,119 +389,54 @@ _GEMMA = {
     "reasoning": "on",
     "min_build": 11059,
     "min_quality": 5,       # IQ4_XS-class, as for the Qwen 27B
+    "max_ctx": 262144,
 }
 
+
+def _gemma(stem, params, mtp_bytes, mmproj_bytes, column, rename={},
+           **fields):
+    """One Gemma 4 size from unsloth/<stem>-GGUF: its quants from
+    `column` of GEMMA_QUANTS, the MTP head at the repo root (the Q8_0
+    one) and the F16 projector, renamed so it cannot collide with
+    Qwen's."""
+    repo = "unsloth/%s-GGUF" % stem
+    return dict(
+        _GEMMA, label="Gemma 4 " + params, repo=repo, prefix=stem,
+        alias="gemma-4-" + params.lower(), params=params,
+        quants=[(rename.get(row[0], row[0]), row[column])
+                for row in GEMMA_QUANTS],
+        mtp_heads={"q8_0": _extra(repo, "mtp-%s.gguf" % stem, mtp_bytes)},
+        mmproj={"f16": _extra(repo, "mmproj-F16.gguf", mmproj_bytes,
+                              local="mmproj-%s-F16.gguf" % stem)},
+        **fields)
+
+
 MODELS.update({
-    "gemma-31b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 31B",
-        "repo": "unsloth/gemma-4-31B-it-GGUF",
-        "prefix": "gemma-4-31B-it",
-        "alias": "gemma-4-31b",
-        "params": "31B",
-        "kv_bytes": 53760,
-        "draft_ctx_bytes": 10240,
-        "state_mib": 850,
-        "max_ctx": 262144,
-        "quants": [
-            ("UD-Q8_K_XL", 35020041152),
-            ("Q8_0",       32635677632),
-            ("UD-Q6_K_XL", 27521338304),
-            ("UD-Q5_K_XL", 21890429888),
-            ("UD-Q4_K_XL", 18822970304),
-            ("IQ4_XS",     16372460480),
-            ("UD-Q3_K_XL", 15380222912),
-            ("UD-IQ3_XXS", 11837782976),
-            ("UD-Q2_K_XL", 11774991296),
-            ("UD-IQ2_M",   10752820160),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it",
-                       514687104, 1198957024))),
-    "gemma-26b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 26B-A4B",
-        "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
-        "prefix": "gemma-4-26B-A4B-it",
-        "alias": "gemma-4-26b-a4b",
-        "params": "26B-A4B",
-        "kv_bytes": 17024,
-        "draft_ctx_bytes": 6144,
-        "state_mib": 213,
-        "max_ctx": 262144,
-        "quants": [
-            ("UD-Q8_K_XL", 27636232928),
-            ("Q8_0",       26859861728),
-            ("UD-Q6_K_XL", 23295391456),
-            ("UD-Q5_K_XL", 21217769184),
-            ("UD-Q4_K_XL", 17010980576),
-            ("UD-IQ4_XS",  13597177568),
-            ("UD-Q3_K_XL", 12907280096),
-            ("UD-IQ3_XXS", 11416548832),
-            ("UD-Q2_K_XL", 10546934240),
-            ("UD-IQ2_M",   10014755296),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-26B-A4B-it-GGUF",
-                       "gemma-4-26B-A4B-it", 461766816, 1193058784))),
+    "gemma-31b": _gemma("gemma-4-31B-it", "31B", 514687104, 1198957024, 1,
+                        kv_bytes=53760, draft_ctx_bytes=10240,
+                        state_mib=850),
+    "gemma-26b": _gemma("gemma-4-26B-A4B-it", "26B-A4B", 461766816,
+                        1193058784, 2, rename={"IQ4_XS": "UD-IQ4_XS"},
+                        kv_bytes=17024, draft_ctx_bytes=6144, state_mib=213),
     # unsloth spells this one in lower case, repo and files alike.
-    "gemma-12b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 12B",
-        "repo": "unsloth/gemma-4-12b-it-GGUF",
-        "prefix": "gemma-4-12b-it",
-        "alias": "gemma-4-12b",
-        "params": "12B",
-        "kv_bytes": 12800,
-        "draft_ctx_bytes": 4096,
-        "state_mib": 340,
-        "max_ctx": 262144,
-        "quants": [
-            ("UD-Q8_K_XL", 13637327680),
-            ("Q8_0",       12669647680),
-            ("UD-Q6_K_XL", 10685012800),
-            ("UD-Q5_K_XL",  8606021440),
-            ("UD-Q4_K_XL",  7366423360),
-            ("IQ4_XS",      6375734080),
-            ("UD-Q3_K_XL",  6022684480),
-            ("UD-IQ3_XXS",  4639716160),
-            ("UD-Q2_K_XL",  4661419840),
-            ("UD-IQ2_M",    4213353280),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it",
-                       465109248, 175115840))),
+    "gemma-12b": _gemma("gemma-4-12b-it", "12B", 465109248, 175115840, 3,
+                        kv_bytes=12800, draft_ctx_bytes=4096,
+                        state_mib=340),
     # Offered, never suggested -- not even to someone running Gemma on
     # a card too small for the 12B, nor by the benchmark. It scores 42%
     # on Tau2 to the 31B's 77%, and tool calls are the job.
-    "gemma-e4b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 E4B",
-        "suggest": False,
-        "repo": "unsloth/gemma-4-E4B-it-GGUF",
-        "prefix": "gemma-4-E4B-it",
-        "alias": "gemma-4-e4b",
-        "params": "E4B",
-        "kv_bytes": 14848,
-        "draft_ctx_bytes": 6144,
-        "state_mib": 32,
-        "max_ctx": 131072,
+    "gemma-e4b": _gemma(
+        "gemma-4-E4B-it", "E4B", 98653248, 990372672, 4, suggest=False,
+        kv_bytes=14848, draft_ctx_bytes=6144, state_mib=32, max_ctx=131072,
         # The per-layer embedding table, at the precision each quant
         # stores it: Q8_0, Q5_K or Q4_K.
-        "host_bytes": {
+        host_bytes={
             "UD-Q8_K_XL": 2994733056, "Q8_0": 2994733056,
             "UD-Q6_K_XL": 2994733056, "UD-Q5_K_XL": 2994733056,
             "UD-Q4_K_XL": 1937768448, "IQ4_XS": 1937768448,
             "UD-Q3_K_XL": 1937768448, "UD-IQ3_XXS": 1585446912,
             "UD-Q2_K_XL": 1585446912, "UD-IQ2_M": 1585446912,
-        },
-        "quants": [
-            ("UD-Q8_K_XL", 8711507072),
-            ("Q8_0",       8192953472),
-            ("UD-Q6_K_XL", 7457762432),
-            ("UD-Q5_K_XL", 6656154752),
-            ("UD-Q4_K_XL", 5126306944),
-            ("IQ4_XS",     4715416704),
-            ("UD-Q3_K_XL", 4588440704),
-            ("UD-IQ3_XXS", 3717115008),
-            ("UD-Q2_K_XL", 3757419648),
-            ("UD-IQ2_M",   3545083008),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it",
-                       98653248, 990372672))),
+        }),
 })
 
 # --- Inkling 2 Mini: opt-in --------------------------------------
