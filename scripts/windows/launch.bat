@@ -139,7 +139,7 @@ echo        Cursor model name: gemma-4-31b
 echo.
 echo    [8] Gemma 4 26B-A4B
 echo        %S8%
-echo        mixture of experts, 4B active; fast, fits 24 GB
+echo        mixture of experts, 3.8B active; fast, fits 24 GB
 echo        Cursor model name: gemma-4-26b-a4b
 echo.
 echo    [9] Gemma 4 12B

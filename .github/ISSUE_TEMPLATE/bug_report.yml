@@ -60,12 +60,14 @@ body:
     attributes:
       label: Which build
       options:
-        - Stock (qwen3.8-27b)
-        - Abliterated (qwen3.8-27b-abliterated)
-        - Inkling 2 Mini (inkling-2-mini)
-        - Inkling 2 Mini abliterated (inkling-2-mini-abliterated)
         - Qwen4-35B-A3B (qwen4-35b-a3b)
         - Qwen4-35B-A3B abliterated (qwen4-35b-a3b-abliterated)
+        - Qwen3.8-27B (qwen3.8-27b)
+        - Qwen3.8-27B abliterated (qwen3.8-27b-abliterated)
+        - Qwen3.8-9B or 4B distill (qwen3.8-9b, qwen3.8-4b)
+        - Gemma 4 (name the size in the description)
+        - Inkling 2 Mini (inkling-2-mini)
+        - Inkling 2 Mini abliterated (inkling-2-mini-abliterated)
         - Another build (name it in the description)
     validations:
       required: true

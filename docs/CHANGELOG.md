@@ -56,6 +56,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mv llama-bin llama-bin-backup && ./kiln.sh setup` elsewhere. Before,
   the download finished and `kiln start` refused it. Qwen4 needs
   b13005, Inkling b12942 and Gemma b11059.
+- **`QUANT=` is checked before anything downloads.** A quant the model
+  does not have now stops `./kiln.sh get` with the model's own list.
+  Since a bare get is Qwen4 on a 32 GB NVIDIA card, it also says how
+  to name the 27B (`VARIANT=base QUANT=... ./kiln.sh get`). `kiln
+  quality` gives that command for its Q8_0 reference too.
+- **The Windows status board shows Qwen4's MTP head and vision
+  projector on its own row.** The "shared files" row is the 27B's pair,
+  and it is left out when Qwen4 is on disk without the 27B. Before, it
+  said "no MTP head" beside a Qwen4 that had one.
+- **The wordmark's tagline is now "Pre-configured models for your own
+  GPU"**, as on the new logo.
 - **Qwen4-35B-A3B heads every model list.** The TUI, both status
   boards, `kiln help`, OpenCode and pi list it first. In the Windows
   picker and the `kiln get` menu it is now choices 1 and 2, so every

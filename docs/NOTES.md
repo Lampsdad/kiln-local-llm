@@ -470,10 +470,17 @@ builds. `test_server.py` and `test_windows_cli.py` check each board.
 
 ## Qwen4-35B-A3B
 
-**Why opt-in.** Same reason as Gemma and Inkling: nobody has measured
-its coding quality in Cursor against Qwen3.8-27B. Also, llama.cpp
-merged the architecture (#33626, `qwen4exp`) the day the model came
-out.
+**Why it is the default on 32 GB+ NVIDIA (since 2026-12-07).** It was
+opt-in at first, like Gemma and Inkling, because nobody had measured its
+coding against Qwen3.8-27B, and llama.cpp merged the architecture
+(#33626, `qwen4exp`) the day the model came out. The owner made it
+kiln's base model: on a 32 GB card it opens 228K with its MTP head and
+vision where the 27B opens 112K, and it generates faster. `recommend()`
+tries it first, on CUDA only, wherever it clears the context bar, so 24
+GB and smaller cards keep the 27B. Off CUDA it stays opt-in, because
+nothing has measured it there. Its coding against the 27B is still
+unmeasured, and so is whether Cursor works with it (see the
+`reasoning_effort` 400 below).
 
 **Source, and split downloads.** The model was first added from
 `ggml-org/Qwen4-35B-A3B-GGUF` as first published: `Q8_0`, `Q6_K` and an

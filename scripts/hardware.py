@@ -51,7 +51,7 @@ Usage:
     hardware.py --detect                 what is in this machine
     hardware.py --recommend              what to download and run on it
     hardware.py --size-model PATH [...]  context for a file already on disk
-    hardware.py --table [gemma|inkling|qwen4]  the README matrix
+    hardware.py --table [gemma|inkling|qwen4]  the docs/models.md matrix
 """
 
 import argparse
@@ -147,7 +147,7 @@ QWEN_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
 
 # Lowest quant index still worth serving, per family. Below this the
 # model stops being good at the job rather than merely getting worse
-# at it: the README's own quality sweep puts UD-IQ3_XXS as
+# at it: the quality sweep in docs/models.md puts UD-IQ3_XXS as
 # "noticeably weaker on agentic tool-calling", and tool-calling is
 # most of what Cursor asks for. When a card cannot reach this floor,
 # the right answer is a smaller model at a decent quant, not a 27B
@@ -1756,7 +1756,7 @@ def _fmt_ctx(ctx):
 
 
 def cmd_table(args):
-    """The README matrix, generated from the same arithmetic the
+    """The docs/models.md matrix, generated from the same arithmetic the
     launcher uses -- so the docs cannot drift from the code.
     --table gemma, inkling and qwen4 print those sections instead."""
     if args.table in LINE_TABLES:
@@ -1843,7 +1843,7 @@ def _matrices(fam_ids):
 
 
 def main():
-    # The table is pasted straight into README.md, which is UTF-8.
+    # The tables are pasted straight into the docs, which are UTF-8.
     # A Windows console defaults to cp1252 and turns the em-dash into
     # a replacement byte, so say what we mean.
     try:
@@ -1861,8 +1861,8 @@ def main():
     g.add_argument("--size-model", metavar="PATH")
     g.add_argument("--table", nargs="?", const="qwen",
                    choices=["qwen", "gemma", "inkling", "qwen4"],
-                   help="the README matrix; gemma, inkling or qwen4 for "
-                        "the opt-in lines")
+                   help="the docs/models.md matrix for Qwen3.8; gemma, "
+                        "inkling or qwen4 for those lines")
     g.add_argument("--variant", metavar="ID",
                    help="emit V_* registry fields for one family")
     g.add_argument("--quants", metavar="ID",

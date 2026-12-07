@@ -61,7 +61,7 @@ looks like this:
   profile        32 GB (RTX 5090)  runs qwen4-35b Q4_K at 228K ctx
   disk free      392 GB  on C:
  ------------------------------------------------------------
-  Qwen4-35B-A3B  Q4_K
+  Qwen4-35B-A3B  Q4_K   MTP head   vision
   Qwen3.8-27B    UD-Q5_K_XL
    abliterated   UD-Q5_K_XL
    9B distill    not downloaded

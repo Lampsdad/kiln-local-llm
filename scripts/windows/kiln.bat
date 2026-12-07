@@ -143,7 +143,7 @@ call :row " 4B distill"  "%ST_4B_S%"
 if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
 if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
 if defined ST_INKA_S call :row " abliterated" "%ST_INKA_S%"
-call :row "shared files" "%ST_SHARED_S%"
+if not defined ST_SHARED_HIDE call :row "shared files" "%ST_SHARED_S%"
 call :rule
 call :row "server"       "%ST_RUN_S%"
 call :row "API key"      "%ST_KEY_S%"
@@ -339,6 +339,19 @@ set "QWEN_VISION="
 if exist "models\mmproj-F16.gguf" set "QWEN_VISION=1"
 if exist "models\mmproj-Qwen3.8-27B-*.gguf" set "QWEN_VISION=1"
 if defined QWEN_VISION (set "ST_SHARED_S=!ST_SHARED_S!   %C_OK%vision%C_0%") else (set "ST_SHARED_S=!ST_SHARED_S!   %C_MU%no vision%C_0%")
+:: That row is the 27B's pair. With Qwen4 on disk and no 27B, it would
+:: say "no MTP head" about files Qwen4 never uses, so it goes.
+set "ST_SHARED_HIDE="
+if defined ST_Q4_ON if not defined Q_BASE if not defined Q_ABL set "ST_SHARED_HIDE=1"
+
+:: Qwen4's two builds share their own head and projector, named
+:: mtp-Qwen4-* and mmproj-Qwen4-*; they go on its row.
+set "Q4_MTP=%C_MU%no MTP head%C_0%"
+if exist "models\mtp-Qwen4-35B-A3B-*.gguf" set "Q4_MTP=%C_OK%MTP head%C_0%"
+set "Q4_VIS=%C_MU%no vision%C_0%"
+if exist "models\mmproj-Qwen4-35B-A3B-*.gguf" set "Q4_VIS=%C_OK%vision%C_0%"
+if defined Q_Q4 set "ST_Q4_S=!ST_Q4_S!   !Q4_MTP!   !Q4_VIS!"
+if defined Q_Q4A if not defined Q_Q4 set "ST_Q4A_S=!ST_Q4A_S!   !Q4_MTP!   !Q4_VIS!"
 
 :: ---- server ----
 set "ST_RUN=0"

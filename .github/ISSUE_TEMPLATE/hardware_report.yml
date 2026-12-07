@@ -45,7 +45,7 @@ body:
     id: speed
     attributes:
       label: Generation speed
-      description: tok/s from the server log or `benchmark_qwen3.8`.
+      description: tok/s from the server log or `kiln bench`.
       placeholder: 38 tok/s
 
   - type: textarea

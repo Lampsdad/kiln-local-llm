@@ -222,7 +222,7 @@ if "%CTX%"=="0" (
     ) else (
         if "%USE_MTP%"=="1" echo    - the MTP head costs ~3 GB; delete %MTP% to trade
         if "%USE_MTP%"=="1" echo      speed for context, or
-        echo    - use a smaller quant. See the quant table in README.md.
+        echo    - use a smaller quant. See the quant tables in docs\models.md.
     )
     echo.
     pause & exit /b 1
@@ -232,7 +232,7 @@ if %CTX% LSS 16384 (
     echo.
     echo  [WARN] only %CTX% tokens of context fit alongside these weights
     echo         in %VRAM_MIB% MiB. A smaller quant would give you a much
-    echo         larger window -- see the quant table in README.md.
+    echo         larger window -- see the quant tables in docs\models.md.
     echo.
 )
 :sized

@@ -344,13 +344,26 @@ class FrontDoor(unittest.TestCase):
         parts = ["Qwen4-35B-A3B-Q4_K-0000%d-of-00003.gguf" % i for i in (1, 2, 3)]
         out = board("Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
         self.assertIn("Qwen4-35B-A3B not downloaded", out)
-        self.assertIn("abliterated Q4_K_M", out)
+        self.assertIn("abliterated Q4_K_M no MTP head no vision", out)
         out = board(*parts, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
-        self.assertIn("Qwen4-35B-A3B Q4_K", out)
+        self.assertIn("Qwen4-35B-A3B Q4_K no MTP head no vision", out)
         self.assertIn("abliterated Q4_K_M", out)
         out = board(*parts)
-        self.assertIn("Qwen4-35B-A3B Q4_K", out)
-        self.assertNotIn("abliterated Q4_K_M", out)
+        self.assertIn("Qwen4-35B-A3B Q4_K no MTP head no vision", out)
+        self.assertFalse([l for l in out if l.startswith("abliterated Q4_K_M")])
+
+    def test_status_board_gives_qwen4_its_own_head_and_projector(self):
+        # Qwen4's are mtp-Qwen4-* and mmproj-Qwen4-*. The "shared files"
+        # row is the 27B's pair, so with no 27B on disk it is left out
+        # rather than saying "no MTP head" beside a Qwen4 that has one.
+        parts = ["Qwen4-35B-A3B-Q4_K-0000%d-of-00003.gguf" % i for i in (1, 2, 3)]
+        extras = ["mtp-Qwen4-35B-A3B-Q8_0.gguf", "mmproj-Qwen4-35B-A3B-Q8_0.gguf"]
+        out = self._board(*parts + extras)
+        self.assertIn("Qwen4-35B-A3B Q4_K MTP head vision", out)
+        self.assertFalse([l for l in out if l.startswith("shared files")])
+        out = self._board(*parts + extras + ["Qwen3.8-27B-UD-Q5_K_XL.gguf"])
+        self.assertIn("Qwen4-35B-A3B Q4_K MTP head vision", out)
+        self.assertIn("shared files no MTP head no vision", out)
 
     def test_status_board_tells_the_two_inkling_builds_apart(self):
         # models\Inkling-2-Mini-*.gguf also matches the abliterated files,
