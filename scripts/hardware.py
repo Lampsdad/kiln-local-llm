@@ -1827,22 +1827,13 @@ def main():
     if args.vram or args.table:
         set_backend(backend_is_cuda(hypothetical=True))
 
-    if args.detect:
-        return cmd_detect(args)
-    if args.pick_on_disk:
-        return cmd_pick_on_disk(args)
-    if args.build:
-        return cmd_build(args)
-    if args.recommend:
-        return cmd_recommend(args)
-    if args.table:
-        return cmd_table(args)
-    if args.variant:
-        return cmd_variant(args)
-    if args.quants:
-        return cmd_quants(args)
-    if args.files:
-        return cmd_files(args)
+    for flag, cmd in (("detect", cmd_detect),
+                      ("pick_on_disk", cmd_pick_on_disk),
+                      ("build", cmd_build), ("recommend", cmd_recommend),
+                      ("table", cmd_table), ("variant", cmd_variant),
+                      ("quants", cmd_quants), ("files", cmd_files)):
+        if getattr(args, flag):
+            return cmd(args)
     return cmd_size_model(args)
 
 
