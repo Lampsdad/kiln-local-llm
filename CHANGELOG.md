@@ -46,7 +46,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kiln start base` or `ablit` on a machine with no Python now passes
   `--fit on` and leaves the thread count to llama.cpp, instead of
   running a PowerShell copy of the 27B arithmetic. With Python nothing
-  changes.
+  changes, unless `hardware.py` itself fails, which now also falls back
+  to `--fit on`.
 - **`kiln bench`, `kiln quality` and `kiln clean` need Python.** Their
   steps moved into `scripts/tools.py`, one copy for both platforms.
   Without Python they now stop and say so, as `kiln hardware` does. With
@@ -54,6 +55,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kiln opencode` and `kiln pi` make the model being served the default.
   `kiln pi --remove` takes a kiln default out of pi's `settings.json`
   rather than asking you to change it.
+- **Fewer copies of the same steps.** macOS, Linux and Fedora start
+  from one `scripts/unix/start.sh` and set up from one
+  `scripts/unix/install.sh`; the per-platform scripts are now one-line
+  wrappers. Downloads run from one `scripts/download.py` on every
+  platform. Apart from the changes listed here, what kiln prints and
+  runs is the same.
+
+### Removed
+
+- `hardware.py` no longer takes `--max-ctx`, `--no-third-party` or
+  `--disk-path`, which no kiln script passed. A script of your own that
+  does now gets a usage error.
+- `hardware.py --detect` and `--recommend` no longer print
+  `GPU_VENDOR`, `FREE_DISK_MIB`, `TIER`, `KV_BYTES`, `REC_PREFIX`,
+  `REC_ALIAS`, `REC_PARAMS`, `REC_QUANT_GB`, `REC_MIN_CTX` or
+  `V_NGRAM`. No kiln script read them.
+- The leftover plumbing for llama.cpp's `ngram-mod` drafter, which kiln
+  stopped using in 1.4.0.
+
+### Fixed
+
+- **`kiln get` on Windows no longer says "No GPU detected" on a GPU it
+  detected.** The tier line was cut at its `)` (`32 GB (RTX 5090`) and
+  the no-GPU warning printed after it, because a `)` in the label closed
+  cmd's `if` block early. The download menu now prints the whole tier
+  and no warning.
 
 ## [1.4.0] — 2026-12-06
 
