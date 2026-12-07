@@ -90,7 +90,7 @@ start a tunnel at all.
 
 If you find a problem in **these scripts** — a leaked key, a permissions
 mistake, a command injection in a launcher — please report it privately
-via [GitHub's private vulnerability reporting](../../security/advisories/new)
+via [GitHub's private vulnerability reporting](https://github.com/Lampsdad/kiln-local-llm/security/advisories/new)
 rather than a public issue. I will usually respond within a week.
 
 Vulnerabilities in **llama.cpp**, **cloudflared** or **Cursor** should go

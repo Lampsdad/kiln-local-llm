@@ -453,7 +453,7 @@ so the output keeps the model's own distribution. On the 5090 they
 made the deeper draft pay: chat 14–17% faster, a prompt 32K deep 22%
 faster, and a replayed agentic session 12% faster. Depth 4 with greedy
 drafts was slower than 3 at depth, so kiln never uses one without the
-other. See NOTES.md.
+other. See docs/NOTES.md.
 
 **3. The vocab is enormous — 248,320 tokens, untied embeddings.** That is
 `248320 × 5120` for the input embedding *and* again for the output head:
@@ -697,7 +697,7 @@ Inkling's tokenizer needs 8–15% more tokens for the same text, so its
 256K holds about what 220–240K of Qwen's would. Inkling often answers
 sooner anyway, because it thinks less: 10–11 s against 15–17 s for a
 short explanation. Why it is not faster than 3.4B active suggests is in
-`NOTES.md`.
+`docs/NOTES.md`.
 
 **How it differs:**
 
@@ -736,7 +736,7 @@ short explanation. Why it is not faster than 3.4B active suggests is in
   session ran 13% faster (`ngram-mod` accepted 7% of its drafts), a
   prompt 32K deep 6% faster and chat 8–9% faster. unsloth's DSpark
   drafter loads on upstream llama.cpp too, and is faster still, but is
-  not used yet: see NOTES.md.
+  not used yet: see docs/NOTES.md.
 - **Plain sampling**: temperature 1.0 with top-p and top-k off. That is
   the checkpoint's own `generation_config.json`, and what unsloth
   recommends.
@@ -898,7 +898,7 @@ thinking off and 0 with it on, where stock refuses 97 and 99, and
 scored 70.0% on a 300-question MMLU sample (71.3% unquantized). On a
 5090 it passed the same tool-call, vision and 196K-token needle checks
 as stock. It decoded faster than stock in chat and at long context, and
-the same on tool-call turns. The numbers are in [NOTES.md](NOTES.md).
+the same on tool-call turns. The numbers are in [docs/NOTES.md](docs/NOTES.md).
 Nobody has measured its coding quality against stock.
 
 Its MTP layer and projector are unchanged, so kiln loads ggml-org's
@@ -1185,8 +1185,8 @@ who want to read or change it.
 kiln.bat / kiln.sh     the front door you type
 scripts/windows/       everything cmd.exe runs
 scripts/unix/          everything macOS and Linux run
-assets/banner.txt      the wordmark
-NOTES.md               why the tuned constants are what they are
+docs/                  changelog, contributing guide, security policy, and
+                       NOTES.md: why the tuned constants are what they are
 ```
 
 **The CLI**
@@ -1357,7 +1357,7 @@ different](#what-makes-qwen38-27b-different).
 **Are the abliterated builds safe to expose?** Qwen3.8's, Inkling's
 and Qwen4's have all had their refusal behaviour removed, and none has
 a published safety evaluation. If you tunnel one, your API key is the
-only control in front of it. Read [SECURITY.md](SECURITY.md) first.
+only control in front of it. Read [docs/SECURITY.md](docs/SECURITY.md) first.
 
 ---
 
@@ -1368,8 +1368,8 @@ computed, and only the RTX 5090 row is hand-validated. If you ran this on
 a different card, [tell us what
 loaded](../../issues/new?template=hardware_report.yml).
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for conventions, and
-[NOTES.md](NOTES.md) for the reasoning behind the tuned constants and a
+See [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) for conventions, and
+[docs/NOTES.md](docs/NOTES.md) for the reasoning behind the tuned constants and a
 list of cmd.exe traps already found the hard way.
 
 ---

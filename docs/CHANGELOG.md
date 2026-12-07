@@ -42,6 +42,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **The top level holds only what you need to start.** The changelog,
+  contributing guide, security policy and NOTES.md moved into `docs/`,
+  and the wordmark into `scripts/banner.txt`. What is left at the top is
+  the README, the license and the two front doors, `kiln.bat` and
+  `kiln.sh`. GitHub looks for the contributing guide and the security
+  policy in `docs/` too.
 - **Windows without Python sizes the window as macOS and Linux do.**
   `kiln start base` or `ablit` on a machine with no Python now passes
   `--fit on` and leaves the thread count to llama.cpp, instead of

@@ -159,7 +159,6 @@ class FrontDoor(unittest.TestCase):
         os.makedirs(dst)
         shutil.copy(os.path.join(ROOT, "kiln.bat"), dst)
         shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(dst, "scripts"))
-        shutil.copytree(os.path.join(ROOT, "assets"), os.path.join(dst, "assets"))
         for rel, body in (stubs or {}).items():
             with open(os.path.join(dst, *rel.split("/")), "w", newline="\r\n") as fh:
                 fh.write(body)

@@ -7,7 +7,7 @@ families never fight over one file in models/, that a weights file is
 recognised as the family it belongs to, that the opt-in families stay
 opt-in, and that the flags it hands to the start scripts are safe to
 splice into a command line unquoted. The Qwen numbers the README and
-NOTES.md quote are pinned too, so a registry change that moves them
+docs/NOTES.md quote are pinned too, so a registry change that moves them
 has to say so.
 
 Hermetic: no GPU, no network; VRAM is passed in, and the backend is
@@ -425,7 +425,7 @@ class Sizing(unittest.TestCase):
         return hardware.recommend(vram, family=fam)
 
     def test_qwen_numbers_the_docs_quote(self):
-        # README "What each card is recommended", NOTES.md "114,688".
+        # README "What each card is recommended", docs/NOTES.md "114,688".
         p = self.plan(CARD_32)
         self.assertEqual((p["family"], p["quant"], p["mtp"], p["mmproj"],
                           p["ctx"]),
@@ -451,7 +451,7 @@ class Sizing(unittest.TestCase):
 
     def test_inkling_per_card(self):
         # The README's "if you ask for Inkling 2 Mini" table, and the 256K
-        # NOTES.md says loaded on the 5090. On CUDA its compute buffer grows
+        # docs/NOTES.md says loaded on the 5090. On CUDA its compute buffer grows
         # only ~10 B a token per ubatch row at 1024 (#33063).
         fam = M["inkling-mini"]
         self.assertEqual(hardware.ctx_bytes(fam), 17408 + 1024 * 10)
@@ -482,7 +482,7 @@ class Sizing(unittest.TestCase):
 
     def test_qwen4_per_card(self):
         # The README's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
-        # 228K NOTES.md says loaded on the 5090 at 28,273 MiB.
+        # 228K docs/NOTES.md says loaded on the 5090 at 28,273 MiB.
         fam = M["qwen4-35b"]
         self.assertEqual(hardware.ctx_bytes(fam), 13600 + 512 * 8)
         want = {CARD_32: ("Q4_K", "q8_0", "q8_0", 233472),
@@ -729,7 +729,7 @@ class OffCuda(unittest.TestCase):
         v = keys(["--variant", "inkling-mini"])
         self.assertEqual(v["V_UBATCH"], "256")
         self.assertEqual(v["V_MIN_BUILD"], "12942")
-        # The 144K NOTES.md says loaded on the 5090 at b12600.
+        # The 144K docs/NOTES.md says loaded on the 5090 at b12600.
         want = {CARD_32: ("IQ4_NL", "bf16", 147456),
                 49140: ("Q8_0", "bf16", 233472)}
         for vram, expect in want.items():

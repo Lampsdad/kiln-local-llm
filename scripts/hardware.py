@@ -521,7 +521,7 @@ MODELS.update({
 # them, and 144K on 32 GB; see set_backend below.
 #
 # No drafter. ggml-org ships no draft head; unsloth ships a DSpark
-# drafter (see NOTES.md). Until 2026-12 kiln ran llama.cpp's ngram-mod
+# drafter (see docs/NOTES.md). Until 2026-12 kiln ran llama.cpp's ngram-mod
 # speculation, which drafts from text already in the context: it paid
 # only where the answer repeats that text. Measured twice on the 5090
 # against no drafter (b12973, 144K plan, 2026-12-05/06): a
@@ -665,7 +665,7 @@ MODELS.update({
 # on demand (--lazy-mode auto, for tensors over 4 GiB). So it is
 # host_bytes, and costs neither VRAM nor much resident RAM: the first
 # 8K prompt brought about 200 MiB of the files back into the page
-# cache. Evicting them left no lasting slowdown (NOTES.md).
+# cache. Evicting them left no lasting slowdown (docs/NOTES.md).
 #
 # The compute buffer grows with context, from the indexer's scores
 # over every cached token: 4,003 B per token at ubatch 512, 5,837 at
@@ -717,14 +717,14 @@ MODELS.update({
 # x1.11 (a noisy block), x1.076, x1.023 and x1.03, a replayed
 # tool-call session up to 2.5% faster, and no VRAM to tell apart. At
 # temperature 1 both match no drafter on a coarse digit test (two
-# blocks pooled; NOTES.md); tool calls, vision and a 191K-token needle passed at 2. Measured on CUDA
+# blocks pooled; docs/NOTES.md); tool calls, vision and a 191K-token needle passed at 2. Measured on CUDA
 # only: other backends keep 3, as does the abliterated build, which
 # was measured at 3.
 #
 # Sampling: Qwen's thinking-mode values, as for Qwen3.8. The template
 # thinks by default (reasoning_effort "high") and knows xhigh, high,
 # low and off; llama-server answers 400 to "medium", "minimal" or
-# "max". kiln leaves the default; see NOTES.md for the timings.
+# "max". kiln leaves the default; see docs/NOTES.md for the timings.
 #
 # min_build: b13005. #33626 (b12969) is the first build that loads it;
 # #33702 (b13004) and #33778 (b13005) fix the MTP head, which drafts
@@ -1636,7 +1636,7 @@ def llama_build(exe):
     """The build number of a llama-server binary, or 0 if it cannot be
     read. Newer builds print "version: 0.4.0-dev (build 10901, commit
     ...)", older ones "version: 9431 (94ca829b6)". Never match a bare
-    "build": the "built with Clang" line would answer -- see NOTES.md."""
+    "build": the "built with Clang" line would answer -- see docs/NOTES.md."""
     # Not _run: --version prints to stderr, which that does not keep.
     try:
         proc = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL,

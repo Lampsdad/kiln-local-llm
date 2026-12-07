@@ -142,7 +142,7 @@ weights_label() {
 status() {
     local bin="./llama-bin/llama-server" bin_help=""
     printf '\n'
-    sed 's/^/  /' "$ROOT/assets/banner.txt" 2>/dev/null || true
+    sed 's/^/  /' "$ROOT/scripts/banner.txt" 2>/dev/null || true
     printf '\n'
     printf ' %s\n' '------------------------------------------------------------'
 

@@ -450,7 +450,7 @@ def fast_forward(root, channel):
 
     git(root, "merge", "--ff-only", "--quiet", target)
 
-    say("Updated to %s. CHANGELOG.md says what changed." % describe(root),
+    say("Updated to %s. docs/CHANGELOG.md says what changed." % describe(root),
         "If a server is running, restart it to pick the changes up:",
         "",
         "    %s stop" % KILN,

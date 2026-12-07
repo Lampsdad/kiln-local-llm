@@ -119,7 +119,7 @@ exit /b 0
 :banner
 echo.
 if defined ESC <nul set /p "=%C_AC%%C_B%"
-type "%~dp0..\..\assets\banner.txt"
+type "%~dp0..\banner.txt"
 if defined ESC <nul set /p "=%C_0%"
 echo.
 exit /b 0

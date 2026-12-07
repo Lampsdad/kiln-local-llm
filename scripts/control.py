@@ -172,7 +172,7 @@ def llama_facts():
     # Newer builds print "version: 0.4.0-dev (build 10901, commit ...)",
     # older ones "version: 9431 (94ca829b6)". Either way, never match a
     # bare "build": the "built with Clang" line would answer -- see
-    # NOTES.md.
+    # docs/NOTES.md.
     out = _output(_run([exe, "--version"]))
     m = re.search(r"\(build (\d+)", out) or re.search(r"version:\s*(\d+)", out)
     # MTP speculative decoding merged in b9180. Probe for the flag, as

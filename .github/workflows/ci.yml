@@ -222,7 +222,7 @@ jobs:
           # CHANGELOG.md is excluded: it names the files it removed.
           # Each grep is wrapped so that finding nothing is not an error;
           # the empty-list check below reports that case instead.
-          cat README.md CONTRIBUTING.md SECURITY.md NOTES.md \
+          cat README.md docs/CONTRIBUTING.md docs/SECURITY.md docs/NOTES.md \
             | sed 's|https[^ )]*||g' \
             | { grep -oE '[A-Za-z0-9_.-]+[.](bat|sh|ps1)' || true; } \
             | { grep -vxE 'foo[.]bat|dp0foo[.]bat' || true; } \

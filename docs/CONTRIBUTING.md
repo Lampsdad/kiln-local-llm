@@ -12,7 +12,7 @@ the setup work on hardware it currently fails on, are the ones that fit.
 *computed* from the sizing formula in [`NOTES.md`](NOTES.md), and only the
 RTX 5090 row has been validated by hand. If you ran this on a 3090, a
 4090, a 7900 XTX or an Apple Silicon machine, open a
-[hardware report](../../issues/new?template=hardware_report.yml) with the
+[hardware report](https://github.com/Lampsdad/kiln-local-llm/issues/new?template=hardware_report.yml) with the
 window that actually loaded. That is how the table stops being an
 estimate.
 
@@ -39,7 +39,8 @@ kiln.bat / kiln.sh     the front door
 scripts/windows/       everything cmd.exe runs
 scripts/unix/          everything macOS and Linux run
 scripts/*.py           shared Python: hardware.py, opencode.py, pi_agent.py, ...
-assets/                the wordmark
+scripts/banner.txt     the wordmark
+docs/                  this guide, the changelog, the security policy, NOTES.md
 ```
 
 **Every script sets its working directory to the repo root, not to its
@@ -118,7 +119,7 @@ and CI fails if any get tracked anyway.
 tip of `main`. A merge to `main` reaches only the people who opted in
 with `--main`. Everyone else gets it at the next tag:
 
-1. In `CHANGELOG.md`, rename `[Unreleased]` to the new version and
+1. In `docs/CHANGELOG.md`, rename `[Unreleased]` to the new version and
    today's date, and start an empty `[Unreleased]` above it.
 2. Commit that to `main` and wait for CI to pass.
 3. Tag that commit and push the tag:

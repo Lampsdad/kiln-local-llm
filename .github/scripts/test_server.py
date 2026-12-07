@@ -506,9 +506,7 @@ class StatusBoard(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = tmp.name
         shutil.copy(os.path.join(ROOT, "kiln.sh"), root)
-        for d in ("scripts", "assets"):
-            if os.path.isdir(os.path.join(ROOT, d)):
-                shutil.copytree(os.path.join(ROOT, d), os.path.join(root, d))
+        shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(root, "scripts"))
         os.makedirs(os.path.join(root, "models"))
         for f in files:
             open(os.path.join(root, "models", f), "w").close()
