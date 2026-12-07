@@ -305,47 +305,38 @@ TUNNEL_ARGS = r"tunnel .*--url http://(localhost|127\.0\.0\.1):%d( |$)"
 SERVER_ARGS = r"llama-server.* --port %d( |$)"
 
 
+def _running(pattern, program):
+    """True when a process whose command line matches pattern is program.
+    pgrep -f matches the command line, a script's interpreter's too; ps
+    names the program (the full path on macOS)."""
+    proc = _run(["pgrep", "-f", pattern])
+    if proc is None or proc.returncode != 0:
+        return False
+    for pid in proc.stdout.split():
+        comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
+        if os.path.basename(comm) == program:
+            return True
+    return False
+
+
 def processes(plat, port):
     """(llama-server running, kiln's tunnel running)."""
-    if plat == "windows":
-        out = _output(_run(["tasklist", "/NH", "/FO", "CSV"])).lower()
-        # The command line needs PowerShell, so only ask when some
-        # llama-server.exe or cloudflared.exe is running at all.
-        llama = False
-        if '"llama-server.exe"' in out:
-            proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
-                         "Bypass", "-File",
-                         os.path.join(HERE, "windows", "kiln_server.ps1"),
-                         "-Port", str(port)])
-            llama = proc is not None and proc.returncode == 0
-        tunnel = False
-        if '"cloudflared.exe"' in out:
-            proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
-                         "Bypass", "-File",
-                         os.path.join(HERE, "windows", "kiln_tunnel.ps1"),
-                         "-Port", str(port)])
-            tunnel = proc is not None and proc.returncode == 0
-        return llama, tunnel
+    if plat != "windows":
+        return (_running(SERVER_ARGS % port, "llama-server"),
+                _running(TUNNEL_ARGS % port, "cloudflared"))
+    out = _output(_run(["tasklist", "/NH", "/FO", "CSV"])).lower()
 
-    llama = False
-    proc = _run(["pgrep", "-f", SERVER_ARGS % port])
-    if proc is not None and proc.returncode == 0:
-        # As for the tunnel below: pgrep -f matches the command line, and
-        # ps names the program.
-        for pid in proc.stdout.split():
-            comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
-            if os.path.basename(comm) == "llama-server":
-                llama = True
-    tunnel = False
-    proc = _run(["pgrep", "-f", TUNNEL_ARGS % port])
-    if proc is not None and proc.returncode == 0:
-        # pgrep -f also matches a script's interpreter; ps names the
-        # program (the full path on macOS).
-        for pid in proc.stdout.split():
-            comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
-            if os.path.basename(comm) == "cloudflared":
-                tunnel = True
-    return llama, tunnel
+    def ours(exe, script):
+        # The command line needs PowerShell, so only ask when some
+        # program of that name is running at all.
+        if exe not in out:
+            return False
+        proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
+                     "Bypass", "-File", os.path.join(HERE, "windows", script),
+                     "-Port", str(port)])
+        return proc is not None and proc.returncode == 0
+    return (ours('"llama-server.exe"', "kiln_server.ps1"),
+            ours('"cloudflared.exe"', "kiln_tunnel.ps1"))
 
 
 def tunnel_url():

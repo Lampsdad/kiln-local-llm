@@ -239,6 +239,51 @@ def _free_port():
     return port
 
 
+class Processes(unittest.TestCase):
+    """What processes() asks the system, with the system faked: the
+    Windows half is also run for real by test_windows_server.py."""
+
+    def world(self, answers):
+        calls = []
+
+        def run(argv, timeout=20):
+            calls.append(argv)
+            out = answers(argv)
+            return None if out is None else mock.Mock(
+                returncode=0 if out else 1, stdout=out, stderr="")
+        mock.patch.object(control, "_run", run).start()
+        self.addCleanup(mock.patch.stopall)
+        return calls
+
+    def test_unix_counts_only_the_program_itself(self):
+        comm = {"1": "/usr/bin/llama-server\n", "2": "bash\n",
+                "3": "/opt/homebrew/bin/cloudflared\n"}
+
+        def answers(argv):
+            if argv[0] == "ps":
+                return comm[argv[-1]]
+            if "8080" not in argv[-1]:
+                return ""
+            return "1 2\n" if "llama-server" in argv[-1] else "2 3\n"
+        self.world(answers)
+        self.assertEqual(control.processes("linux", 8080), (True, True))
+        comm["1"] = comm["3"] = "python3\n"
+        self.assertEqual(control.processes("mac", 8080), (False, False))
+        self.assertEqual(control.processes("linux", 8081), (False, False))
+
+    def test_windows_asks_powershell_only_about_a_listed_exe(self):
+        listed = '"System","4"\n"cloudflared.exe","9"\n'
+        calls = self.world(lambda argv: listed if argv[0] == "tasklist"
+                           else "yes")
+        self.assertEqual(control.processes("windows", 8080), (False, True))
+        self.assertEqual([c[0] for c in calls], ["tasklist", "powershell"])
+        self.assertEqual(os.path.basename(calls[1][5]), "kiln_tunnel.ps1")
+        self.assertEqual(calls[1][-2:], ["-Port", "8080"])
+        listed = '"llama-server.exe","8"\n'
+        self.assertEqual(control.processes("windows", 8080), (True, False))
+        self.assertEqual(os.path.basename(calls[-1][5]), "kiln_server.ps1")
+
+
 class JobLogs(unittest.TestCase):
     """A job's log is deleted when the job ends. On Windows a server the
     job started can still hold the file open, so a log that will not go is
