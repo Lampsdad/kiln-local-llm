@@ -49,8 +49,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   where it clears the same context bar as before (`KILN_MIN_CTX`), so
   24 GB and smaller cards get exactly the Qwen3.8 plan they got
   before. Off CUDA (Macs, Vulkan) the pick stays Qwen3.8, because Qwen4
-  has only been tuned and measured on CUDA. A Qwen3.8 model already on
-  disk keeps running; `kiln start base` still runs the 27B.
+  has only been tuned and measured on CUDA. On macOS and Linux a bare
+  `kiln start` still runs a Qwen3.8 model already on disk. On Windows
+  the picker's Enter default follows the pick, so with only the 27B on
+  disk, Enter offers to download Qwen4; choose 3, or answer N and run
+  `kiln start base`, to keep the 27B.
 - **`kiln get` stops before downloading a model the installed llama.cpp
   cannot run**, and says how to update it: `kiln update` on Windows,
   `mv llama-bin llama-bin-backup && ./kiln.sh setup` elsewhere. Before,
