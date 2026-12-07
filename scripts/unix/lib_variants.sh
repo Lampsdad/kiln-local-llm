@@ -8,7 +8,7 @@
 #       V_THIRD_PARTY V_QUANTS V_SPLIT
 #       V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
 #       V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
-#       V_UBATCH V_NGRAM V_EFFORT
+#       V_UBATCH V_EFFORT
 #
 # The registry itself lives in scripts/hardware.py, which is also
 # what sizes the launch -- one file knows what a variant IS, so
@@ -78,7 +78,7 @@ V_ID=""; V_LABEL=""; V_REPO=""; V_PREFIX=""; V_ALIAS=""
 V_UNCENSORED=0; V_THIRD_PARTY=0; V_QUANTS=""; V_SPLIT=""
 V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SPEC_SAMPLING=""
 V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
-V_UBATCH=""; V_NGRAM=""; V_EFFORT=""
+V_UBATCH=""; V_EFFORT=""
 
 if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
     # Read only the keys we expect. The output is ours, but parsing
@@ -104,7 +104,6 @@ if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
             V_REASONING)   V_REASONING="$_v" ;;
             V_MIN_BUILD)   V_MIN_BUILD="$_v" ;;
             V_UBATCH)      V_UBATCH="$_v" ;;
-            V_NGRAM)       V_NGRAM="$_v" ;;
             V_EFFORT)      V_EFFORT="$_v" ;;
         esac
     done < <("$_kiln_py" "$_kiln_root/scripts/hardware.py" \

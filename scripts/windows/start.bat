@@ -160,17 +160,6 @@ if "%USE_MTP%"=="1" if defined V_SPEC_SAMPLING if defined V_SPEC_SAMPLING_N (
     )
 )
 
-:: ---- n-gram speculation, for a family with no MTP head ----
-:: ngram-mod drafts from text already in the context and needs no
-:: model. Probed like MTP, so a build without it just goes without.
-:: No family sets one today: Inkling 2 Mini ran it until 2026-12 and
-:: is faster without (hardware.py).
-set USE_NGRAM=0
-if "%USE_MTP%"=="0" if defined V_NGRAM (
-    "%BINARY%" --help 2>&1 | findstr /C:"%V_NGRAM%" >nul
-    if not errorlevel 1 set USE_NGRAM=1
-)
-
 :: ---- vision ----
 set USE_VISION=0
 if defined MMPROJ set USE_VISION=1
@@ -268,7 +257,6 @@ if defined TIER_LABEL echo   hardware: %TIER_LABEL%
 echo   threads : %CORES%  ^(physical cores^)
 if "%USE_MTP%"=="1"    (echo   MTP     : enabled  ^(%MTP%^)) else (echo   MTP     : disabled)
 if defined SPEC_MODE   echo   drafts  : %SPEC_MODE%, n-max %SPEC_N%
-if "%USE_NGRAM%"=="1"  echo   n-gram  : enabled  ^(%V_NGRAM%^)
 if defined V_EFFORT    echo   effort  : %V_EFFORT%  ^(a request can ask for another^)
 if "%USE_VISION%"=="1" (echo   vision  : enabled) else (echo   vision  : disabled)
 echo   alias   : %ALIAS%
@@ -333,9 +321,6 @@ del "%CF_LOG%" >nul 2>&1
 ::  --reasoning-format deepseek
 ::                     puts chain-of-thought in message.reasoning_content
 ::                     so thinking tokens do not land in code output.
-::  --spec-type %V_NGRAM%
-::                     model-free speculation for a family with no
-::                     MTP head (none today).
 ::  --spec-draft-n-max per family: 3 for Qwen3.8, the llama.cpp
 ::                     default and what the released head was trained
 ::                     for; 4 for Gemma 4, the setting unsloth
@@ -381,7 +366,6 @@ if "%USE_MTP%"=="1" (
     set ARGS=!ARGS! --spec-draft-n-max %SPEC_N%
 )
 if "%USE_MTP%"=="1" if defined SPEC_MODE set ARGS=%ARGS% --spec-draft-sampling %SPEC_MODE%
-if "%USE_NGRAM%"=="1" set ARGS=%ARGS% --spec-type %V_NGRAM%
 if "%USE_VISION%"=="1" (
     set ARGS=!ARGS! --mmproj "%MMPROJ%"
 )

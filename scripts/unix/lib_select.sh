@@ -171,9 +171,8 @@ echo
 
 # ── kiln_model_args BINARY ──────────────────────────────────
 # Fills EXTRA with the flags that depend on the family: sampling,
-# reasoning and its effort, ubatch, the MTP head or n-gram speculation,
-# and the projector. Exits when the build is too old for the family at
-# all.
+# reasoning and its effort, ubatch, the MTP head and the projector.
+# Exits when the build is too old for the family at all.
 #
 # MTP speculative decoding merged into llama.cpp in b9180
 # (2026-05-16). Older builds reject --spec-type draft-mtp, so
@@ -224,10 +223,8 @@ kiln_model_args() {
     # then fails the pipeline under pipefail, which turns MTP off with
     # no word about why. A smaller pipe buffer makes that likely.
     local bin_help="" mtp_ok=0
-    if [ -n "$MTP" ] || [ -n "${V_NGRAM:-}" ]; then
-        bin_help="$("$bin" --help 2>&1 || true)"
-    fi
     if [ -n "$MTP" ]; then
+        bin_help="$("$bin" --help 2>&1 || true)"
         case "$bin_help" in *draft-mtp*) mtp_ok=1 ;; esac
     fi
     if [ "$mtp_ok" = 1 ]; then
@@ -257,19 +254,6 @@ kiln_model_args() {
         echo "MTP speculative decoding: unavailable (need llama.cpp b9180+)"
     else
         echo "MTP speculative decoding: off (no MTP head for this build)"
-    fi
-    # Model-free speculation (ngram-mod) for a family with no head. It
-    # drafts from text already in the context, so it pays on edits and
-    # costs a little everywhere else. No family sets one today: Inkling
-    # ran it until 2026-12 and is faster without (hardware.py).
-    if [ "$mtp_ok" = 0 ] && [ -n "${V_NGRAM:-}" ]; then
-        case "$bin_help" in
-            *"$V_NGRAM"*)
-                EXTRA+=(--spec-type "$V_NGRAM")
-                echo "N-gram speculative decoding: enabled ($V_NGRAM)" ;;
-            *)
-                echo "N-gram speculative decoding: unavailable (no $V_NGRAM in this build)" ;;
-        esac
     fi
     if [ -n "$MMPROJ" ]; then
         EXTRA+=(--mmproj "$MMPROJ")

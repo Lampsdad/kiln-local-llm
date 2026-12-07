@@ -9,7 +9,7 @@
 ::           V_THIRD_PARTY V_QUANTS V_SPLIT
 ::           V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
 ::           V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
-::           V_UBATCH V_NGRAM V_EFFORT
+::           V_UBATCH V_EFFORT
 ::  Returns: errorlevel 1 on an unknown id
 ::
 ::  Deliberately has NO setlocal -- the caller wants these
@@ -53,7 +53,6 @@ set "V_SAMPLING="
 set "V_REASONING="
 set "V_MIN_BUILD=0"
 set "V_UBATCH="
-set "V_NGRAM="
 set "V_EFFORT="
 
 :: ---- registry lookup ---------------------------------------
