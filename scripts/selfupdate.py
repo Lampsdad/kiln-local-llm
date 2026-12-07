@@ -138,14 +138,10 @@ def describe(root, ref="HEAD"):
 
 
 def newest_release(tags):
-    best = None
-    for tag in tags:
-        m = RELEASE_TAG.match(tag)
-        if m:
-            key = tuple(int(x) for x in m.groups())
-            if best is None or key > best[0]:
-                best = (key, tag)
-    return best[1] if best else None
+    """The highest vX.Y.Z among tags, compared as numbers, or None."""
+    return max((t for t in tags if RELEASE_TAG.match(t)), default=None,
+               key=lambda t: tuple(int(x) for x in
+                                   RELEASE_TAG.match(t).groups()))
 
 
 def get_channel(root):
@@ -155,9 +151,7 @@ def get_channel(root):
 
 
 def channel_text(channel):
-    if channel == "main":
-        return "every change on main"
-    return "releases"
+    return {"main": "every change on main"}.get(channel, "releases")
 
 
 # ---- preconditions ------------------------------------------
@@ -225,11 +219,8 @@ def remote_refs(root, timeout):
     """{ref name: sha} for GitHub's main and its v* tags. Reads refs only."""
     out = git(root, "ls-remote", REMOTE, "refs/heads/" + BRANCH,
               "refs/tags/v*", timeout=timeout)
-    refs = {}
-    for line in out.splitlines():
-        sha, _, name = line.partition("\t")
-        refs[name] = sha
-    return refs
+    return {name: sha for sha, _, name in
+            (line.partition("\t") for line in out.splitlines())}
 
 
 def remote_target(root, channel, timeout, refs=None):
@@ -302,22 +293,19 @@ def notice(root):
         require_main(root)
         channel = get_channel(root)
         cache = load_cache(root)
-        fresh = (cache.get("channel") == channel
-                 and time.time() - cache.get("checked", 0) < CHECK_EVERY)
-        if fresh:
-            label, commit = cache.get("label"), cache.get("commit")
-        else:
+        known = cache.get("channel") == channel
+        fresh = known and time.time() - cache.get("checked", 0) < CHECK_EVERY
+        label, commit = ((cache.get("label"), cache.get("commit")) if known
+                         else (None, None))
+        if not fresh:
             try:
                 label, commit = remote_target(root, channel, CHECK_TIMEOUT)
             except Refused:
                 # Offline or GitHub is down. Remember that it was tried,
                 # so the board does not pay the timeout on every render,
-                # but keep what the last check found: one offline render
-                # must not hide a known update for a day.
-                if cache.get("channel") == channel:
-                    label, commit = cache.get("label"), cache.get("commit")
-                else:
-                    label, commit = None, None
+                # but keep what the last check found, read above: one
+                # offline render must not hide a known update for a day.
+                pass
             save_cache(root, channel, label, commit)
         if label and commit and behind(root, commit):
             print("KILN_UPDATE=" + board_safe(label))
@@ -501,10 +489,7 @@ def main(argv=None):
             return check(ROOT, args.channel)
         return update(ROOT, args.channel)
     except Refused as e:
-        say("")
-        for line in str(e).splitlines():
-            say(line)
-        say("")
+        say("", *str(e).splitlines(), "")
         return 1
 
 
