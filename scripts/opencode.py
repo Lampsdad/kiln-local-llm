@@ -86,6 +86,22 @@ sys.dont_write_bytecode = True
 import hardware  # noqa: E402  (the registry and the sizing arithmetic)
 
 PROVIDER_ID = "kiln"
+NAME = "OpenCode"
+COMMAND = "opencode"
+KEY = "provider"
+WHAT = "OpenCode's config"
+CONFIG_HELP = "OpenCode config file to edit"
+NO_KEY = ("%s is missing or empty, and OpenCode will not load a"
+          " config that references a missing file. Run `kiln key"
+          " show` to create it.")
+NOT_INSTALLED = ""
+CLOSING = (" Restart OpenCode, the desktop app included, to load this.",
+           " It starts on %s/%s; /models switches.",
+           " Then pick a model with /models, or:",
+           "   opencode -m %s/%s")
+AFTER_REMOVE = " Restart OpenCode to drop it from the model list."
+side_note = None
+
 # Must match PORT in start.bat and the start_*.sh scripts.
 PORT = 8080
 KEY_FILE = os.path.join(ROOT, "api_key.txt")
@@ -587,7 +603,7 @@ def key_reference(side=None):
     return "{file:%s}" % path
 
 
-def provider_block(base_url, models, side=None):
+def provider_block(base_url, local, side=None):
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "kiln (local llama.cpp)",
@@ -595,7 +611,7 @@ def provider_block(base_url, models, side=None):
             "baseURL": base_url,
             "apiKey": key_reference(side),
         },
-        "models": models,
+        "models": models_for(local),
     }
 
 
@@ -802,7 +818,7 @@ def put(path, block, alias, notes):
     return save_config(path, doc, raw)
 
 
-def take_out(path):
+def take_out(path, notes=None):
     """Remove the kiln provider, and a "model" on it, from the config at
     path. False when there was no kiln provider."""
     doc, raw = load_config(path)
@@ -819,14 +835,14 @@ def take_out(path):
     return True
 
 
-def follow(side, url, local, alias, notes):
+def follow_config(cli, side, url, local, alias, notes):
     """What kiln start does on side: rewrite the kiln provider for the
-    server now running, and start OpenCode on alias. A config with no
+    server now running, and start the client on alias. A config with no
     kiln provider is left alone. Returns the path written, or ""."""
-    path = config_path(None, side)
-    if PROVIDER_ID not in (load_config(path)[0].get("provider") or {}):
+    path = cli.config_path(None, side)
+    if cli.PROVIDER_ID not in (cli.load_config(path)[0].get(cli.KEY) or {}):
         return ""
-    put(path, provider_block(url, models_for(local), side), alias, notes)
+    cli.put(path, cli.provider_block(url, local, side), alias, notes)
     return path
 
 
@@ -835,22 +851,21 @@ def shown(side, path):
     return side.to_client(path) or path
 
 
-def also(fn, find=None, what="OpenCode's config"):
+def also(cli, fn):
     """fn(side, path) for the other side, Windows from WSL, where
-    find(side) names a config whose folder is there: the program makes
+    the client's config folder is there: the program makes
     it the first time it runs. A failure there is told, and stops
     nothing. Returns the exit status."""
-    find = find or (lambda side: config_path(None, side))
     status = 0
     for side in sides()[1:]:
         try:
-            path = find(side)
+            path = cli.config_path(None, side)
             if not os.path.isdir(os.path.dirname(path)):
                 continue
             fn(side, path)
         except Refused as e:
             print("kiln: %s" % e, file=sys.stderr)
-            print("kiln: %s on %s was not changed." % (what, side.label),
+            print("kiln: %s on %s was not changed." % (cli.WHAT, side.label),
                   file=sys.stderr)
             status = 1
     return status
@@ -860,37 +875,44 @@ def also(fn, find=None, what="OpenCode's config"):
 #  Commands
 # ---------------------------------------------------------------
 
-def remove_from(side, path):
-    if take_out(path):
+def remove_from(cli, side, path):
+    notes = []
+    if cli.take_out(path, notes):
         print("\n Removed the kiln provider from %s" % shown(side, path))
-        print(" Restart OpenCode to drop it from the model list.\n")
+        for n in notes:
+            print(" note: " + n)
+        if cli.AFTER_REMOVE:
+            print(cli.AFTER_REMOVE)
+        print()
     else:
-        print("\n OpenCode has no kiln provider in %s\n" % shown(side, path))
+        print("\n %s has no kiln provider in %s\n"
+              % (cli.NAME, shown(side, path)))
 
 
-def cmd_remove(override):
+def cmd_remove(cli, override):
     side = here()
-    remove_from(side, config_path(override, side))
-    return 0 if override else also(remove_from)
+    remove_from(cli, side, cli.config_path(override, side))
+    return 0 if override else also(cli, lambda s, p: remove_from(cli, s, p))
 
 
-def write_to(side, path, url, live, local, notes):
-    block = provider_block(url, models_for(local), side)
+def write_to(cli, side, path, url, live, local, notes):
+    block = cli.provider_block(url, local, side)
     alias = served_alias(live)
-    backup = put(path, block, alias, notes)
-    report(side, path, url, live, block, backup, alias, notes)
-    return block
+    backup = cli.put(path, block, alias, notes)
+    if cli.side_note and side.env == "windows":
+        note = cli.side_note(side)
+        if note:
+            notes.append(note)
+    report(cli, side, path, url, live, local, backup, alias, notes)
 
 
-def cmd_write(override, url, dry):
+def cmd_write(cli, override, url, dry):
     side = here()
     notes = []
 
     key = read_key()
     if not key and not dry:
-        raise Refused("%s is missing or empty, and OpenCode will not load a"
-                      " config that references a missing file. Run `kiln key"
-                      " show` to create it." % KEY_FILE)
+        raise Refused(cli.NO_KEY % KEY_FILE)
 
     pinned = bool(url)
     if url:
@@ -900,28 +922,29 @@ def cmd_write(override, url, dry):
             notes.append("%s does not end in /v1; llama-server serves the"
                          " OpenAI API under /v1." % url)
     else:
-        url, live = choose_url(side.env, key, notes)
+        url, live = choose_url(side.env, key, notes, client=cli.NAME)
     if live and not live["auth"]:
         notes.append("llama-server at %s rejected api_key.txt. Restart it"
                      " so it loads the current key." % url)
 
     local = local_models(live, notes)
     if dry:
-        block = provider_block(url, models_for(local), side)
-        print(json.dumps({"provider": {PROVIDER_ID: block}}, indent=2))
+        block = cli.provider_block(url, local, side)
+        print(json.dumps({cli.KEY: {cli.PROVIDER_ID: block}}, indent=2))
         return 0
 
-    block = write_to(side, config_path(override, side), url, live, local,
-                     notes)
+    if cli.NOT_INSTALLED and not shutil.which(cli.COMMAND):
+        notes.append(cli.NOT_INSTALLED)
+    write_to(cli, side, cli.config_path(override, side), url, live, local, notes)
     status = 0
     if not (override or pinned):
-        status = also(lambda s, p: write_to(s, p, windows_url(), live,
-                                            local, []))
-    closing(block, served_alias(live))
+        status = also(cli, lambda s, p: write_to(cli, s, p, windows_url(),
+                                                live, local, []))
+    closing(cli, local, served_alias(live))
     return status
 
 
-def report(side, path, url, live, block, backup, alias, notes):
+def report(cli, side, path, url, live, local, backup, alias, notes):
     if live and live["auth"]:
         state = "running, serving %s" % live["alias"]
     elif live:
@@ -930,16 +953,16 @@ def report(side, path, url, live, block, backup, alias, notes):
         state = "not running"
 
     print()
-    print(" OpenCode (%s)" % side.label)
+    print(" %s (%s)" % (cli.NAME, side.label))
     print(" ------------------------------------------------------------")
     print("  %-10s %s" % ("config", shown(side, path)))
     print("  %-10s %s" % ("server", url))
     print("  %-10s %s" % ("status", state))
-    for name, m in block["models"].items():
-        extra = "  vision" if m["attachment"] else ""
-        extra += "  starts on this" if name == alias else ""
+    for m in local:
+        extra = "  vision" if m["vision"] else ""
+        extra += "  starts on this" if m["alias"] == alias else ""
         print("  %-10s %s/%s  %dK ctx%s" % (
-            "model", PROVIDER_ID, name, m["limit"]["context"] // 1024, extra))
+            "model", cli.PROVIDER_ID, m["alias"], m["ctx"] // 1024, extra))
     if backup:
         print("  %-10s %s" % ("backup", shown(side, backup)))
     print(" ------------------------------------------------------------")
@@ -947,32 +970,32 @@ def report(side, path, url, live, block, backup, alias, notes):
         print(" note: " + n)
 
 
-def closing(block, alias):
+def closing(cli, local, alias):
+    intro, starts, pick, command = cli.CLOSING
     print()
-    print(" Restart OpenCode, the desktop app included, to load this.")
-    if alias in block["models"]:
-        print(" It starts on %s/%s; /models switches." % (PROVIDER_ID, alias))
+    print(intro)
+    if any(m["alias"] == alias for m in local):
+        print(starts % (cli.PROVIDER_ID, alias))
     else:
-        print(" Then pick a model with /models, or:")
-        print("   opencode -m %s/%s"
-              % (PROVIDER_ID, next(iter(block["models"]))))
+        print(pick)
+        print(command % (cli.PROVIDER_ID, local[0]["alias"]))
     print(" Only the model `kiln start` is serving answers; the others")
     print(" are listed so switching builds needs no re-run. Each")
-    print(" `kiln start` from now on moves OpenCode to the model it serves.")
+    print(" `kiln start` from now on moves %s to the model it serves." % cli.NAME)
     print()
 
 
-def main(argv=None):
+def client_main(cli, argv):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, OSError):
         pass
 
     p = argparse.ArgumentParser(
-        prog="kiln opencode", description=__doc__,
+        prog="kiln " + cli.COMMAND, description=cli.__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", help="base URL ending in /v1, used as-is")
-    p.add_argument("--config", help="OpenCode config file to edit")
+    p.add_argument("--config", help=cli.CONFIG_HELP)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--print", dest="dry", action="store_true",
                       help="print the provider block and write nothing")
@@ -982,12 +1005,20 @@ def main(argv=None):
 
     try:
         if args.remove:
-            return cmd_remove(args.config)
-        return cmd_write(args.config, args.url, args.dry)
+            return cmd_remove(cli, args.config)
+        return cmd_write(cli, args.config, args.url, args.dry)
     except Refused as e:
         print("kiln: %s" % e, file=sys.stderr)
-        print("kiln: OpenCode's config was not changed.", file=sys.stderr)
+        print("kiln: %s was not changed." % cli.WHAT, file=sys.stderr)
         return 1
+
+
+def follow(side, url, local, alias, notes):
+    return follow_config(sys.modules[__name__], side, url, local, alias, notes)
+
+
+def main(argv=None):
+    return client_main(sys.modules[__name__], argv)
 
 
 if __name__ == "__main__":

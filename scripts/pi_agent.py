@@ -66,7 +66,6 @@ Exit status is 0 on success and 1 when nothing was written because it
 would not have been safe to.
 """
 
-import argparse
 import json
 import os
 import re
@@ -82,6 +81,21 @@ import opencode  # noqa: E402  (the probe, the URL and the sizing)
 PROVIDER_ID = "kiln"
 SCHEMA = "https://pi.dev/schemas/models.schema.json"
 PACKAGE = "@earendil-works/pi-coding-agent"
+NAME = "pi"
+COMMAND = "pi"
+KEY = "providers"
+WHAT = "pi's models.json"
+CONFIG_HELP = "pi models.json to edit"
+NO_KEY = ("%s is missing or empty, so llama-server would turn"
+          " away every request pi sends. Run `kiln key show` to create it.")
+NOT_INSTALLED = ("pi is not on PATH here. Install it with `npm install"
+                 " -g --ignore-scripts %s` (Node 22.19 or newer), or see"
+                 " https://pi.dev." % PACKAGE)
+CLOSING = (" pi reads this whenever /model opens, so a running pi needs no",
+           " restart. A new pi starts on %s/%s.",
+           " restart. Pick a model there, or start pi on one:",
+           "   pi --model %s/%s")
+AFTER_REMOVE = ""
 
 Refused = opencode.Refused
 
@@ -193,14 +207,17 @@ def model_entry(m):
     return entry
 
 
-def provider_block(base_url, models, side=None):
+side_note = windows_shell_note
+
+
+def provider_block(base_url, local, side=None):
     return {
         "name": "kiln (local llama.cpp)",
         "baseUrl": base_url,
         "api": "openai-completions",
         "apiKey": key_command(side),
         "compat": dict(COMPAT),
-        "models": [model_entry(m) for m in models],
+        "models": [model_entry(m) for m in local],
     }
 
 
@@ -343,168 +360,16 @@ def take_out(path, notes):
     return True
 
 
-def follow(side, url, local, alias, notes):
-    """What kiln start does on side: rewrite the kiln provider for the
-    server now running, and start pi on alias. A models.json with no
-    kiln provider is left alone. Returns the path written, or ""."""
-    path = config_path(None, side)
-    if PROVIDER_ID not in (load_config(path)[0].get("providers") or {}):
-        return ""
-    put(path, provider_block(url, local, side), alias, notes)
-    return path
-
-
-def config_on(side):
-    return config_path(None, side)
-
-
 # ---------------------------------------------------------------
 #  Commands
 # ---------------------------------------------------------------
 
-def remove_from(side, path):
-    shown = opencode.shown(side, path)
-    notes = []
-    if take_out(path, notes):
-        print("\n Removed the kiln provider from %s" % shown)
-        for n in notes:
-            print(" note: " + n)
-        print()
-    else:
-        print("\n pi has no kiln provider in %s\n" % shown)
-
-
-def cmd_remove(override):
-    side = opencode.here()
-    remove_from(side, config_path(override, side))
-    if override:
-        return 0
-    return opencode.also(remove_from, config_on, "pi's models.json")
-
-
-def write_to(side, path, url, live, local, notes):
-    block = provider_block(url, local, side)
-    alias = opencode.served_alias(live)
-    backup = put(path, block, alias, notes)
-    if side.env == "windows":
-        note = windows_shell_note(side)
-        if note:
-            notes.append(note)
-    report(side, path, url, live, block, backup, alias, notes)
-    return block
-
-
-def cmd_write(override, url, dry):
-    side = opencode.here()
-    notes = []
-
-    key = opencode.read_key()
-    if not key and not dry:
-        raise Refused("%s is missing or empty, so llama-server would turn"
-                      " away every request pi sends. Run `kiln key show` to"
-                      " create it." % opencode.KEY_FILE)
-
-    pinned = bool(url)
-    if url:
-        url = opencode.check_url(url)
-        live = opencode.probe(url, key)
-        if not url.endswith("/v1"):
-            notes.append("%s does not end in /v1; llama-server serves the"
-                         " OpenAI API under /v1." % url)
-    else:
-        url, live = opencode.choose_url(side.env, key, notes, client="pi")
-    if live and not live["auth"]:
-        notes.append("llama-server at %s rejected api_key.txt. Restart it"
-                     " so it loads the current key." % url)
-
-    local = opencode.local_models(live, notes)
-    if dry:
-        block = provider_block(url, local, side)
-        print(json.dumps({"providers": {PROVIDER_ID: block}}, indent=2))
-        return 0
-
-    if not shutil.which("pi"):
-        notes.append("pi is not on PATH here. Install it with `npm install"
-                     " -g --ignore-scripts %s` (Node 22.19 or newer), or see"
-                     " https://pi.dev." % PACKAGE)
-    block = write_to(side, config_path(override, side), url, live, local,
-                     notes)
-    status = 0
-    if not (override or pinned):
-        status = opencode.also(
-            lambda s, p: write_to(s, p, opencode.windows_url(), live,
-                                  local, []),
-            config_on, "pi's models.json")
-    closing(block, opencode.served_alias(live))
-    return status
-
-
-def report(side, path, url, live, block, backup, alias, notes):
-    if live and live["auth"]:
-        state = "running, serving %s" % live["alias"]
-    elif live:
-        state = "running, but rejected the key"
-    else:
-        state = "not running"
-
-    print()
-    print(" pi (%s)" % side.label)
-    print(" ------------------------------------------------------------")
-    print("  %-10s %s" % ("config", opencode.shown(side, path)))
-    print("  %-10s %s" % ("server", url))
-    print("  %-10s %s" % ("status", state))
-    for m in block["models"]:
-        extra = "  vision" if "image" in m["input"] else ""
-        extra += "  starts on this" if m["id"] == alias else ""
-        print("  %-10s %s/%s  %dK ctx%s" % (
-            "model", PROVIDER_ID, m["id"], m["contextWindow"] // 1024, extra))
-    if backup:
-        print("  %-10s %s" % ("backup", opencode.shown(side, backup)))
-    print(" ------------------------------------------------------------")
-    for n in notes:
-        print(" note: " + n)
-
-
-def closing(block, alias):
-    print()
-    print(" pi reads this whenever /model opens, so a running pi needs no")
-    if alias in [m["id"] for m in block["models"]]:
-        print(" restart. A new pi starts on %s/%s." % (PROVIDER_ID, alias))
-    else:
-        print(" restart. Pick a model there, or start pi on one:")
-        print("   pi --model %s/%s" % (PROVIDER_ID, block["models"][0]["id"]))
-    print(" Only the model `kiln start` is serving answers; the others")
-    print(" are listed so switching builds needs no re-run. Each")
-    print(" `kiln start` from now on moves pi to the model it serves.")
-    print()
+def follow(side, url, local, alias, notes):
+    return opencode.follow_config(sys.modules[__name__], side, url, local, alias, notes)
 
 
 def main(argv=None):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
-        pass
-
-    p = argparse.ArgumentParser(
-        prog="kiln pi", description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--url", help="base URL ending in /v1, used as-is")
-    p.add_argument("--config", help="pi models.json to edit")
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--print", dest="dry", action="store_true",
-                      help="print the provider block and write nothing")
-    mode.add_argument("--remove", action="store_true",
-                      help="remove the kiln provider")
-    args = p.parse_args(argv)
-
-    try:
-        if args.remove:
-            return cmd_remove(args.config)
-        return cmd_write(args.config, args.url, args.dry)
-    except Refused as e:
-        print("kiln: %s" % e, file=sys.stderr)
-        print("kiln: pi's models.json was not changed.", file=sys.stderr)
-        return 1
+    return opencode.client_main(sys.modules[__name__], argv)
 
 
 if __name__ == "__main__":
