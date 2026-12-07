@@ -180,18 +180,12 @@ if not defined SEL (
     if not defined PICK set "PICK=base"
 )
 if /I "!SEL!"=="Q" exit /b 0
-if "!SEL!"=="1" set "PICK=base"
-if "!SEL!"=="2" set "PICK=ablit"
-if "!SEL!"=="3" set "PICK=9b"
-if "!SEL!"=="4" set "PICK=4b"
-if "!SEL!"=="5" set "PICK=gemma-31b"
-if "!SEL!"=="6" set "PICK=gemma-26b"
-if "!SEL!"=="7" set "PICK=gemma-12b"
-if "!SEL!"=="8" set "PICK=gemma-e4b"
-if "!SEL!"=="9" set "PICK=inkling-mini"
-if "!SEL!"=="10" set "PICK=qwen4-35b"
-if "!SEL!"=="11" set "PICK=qwen4-35b-ablit"
-if "!SEL!"=="12" set "PICK=inkling-mini-ablit"
+:: Menu order: the Nth name is choice N.
+set "N=0"
+for %%P in (base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini qwen4-35b qwen4-35b-ablit inkling-mini-ablit) do (
+    set /a N+=1
+    if "!SEL!"=="!N!" set "PICK=%%P"
+)
 if not defined PICK (
     echo.
     echo  Not a choice. Try again.
