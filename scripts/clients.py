@@ -45,7 +45,7 @@ sys.dont_write_bytecode = True
 import opencode  # noqa: E402
 import pi_agent  # noqa: E402
 
-TOOLS = (("OpenCode", opencode), ("pi", pi_agent))
+TOOLS = (opencode, pi_agent)
 
 
 def follow():
@@ -65,8 +65,8 @@ def follow():
     lines, written = [], []
     for side in opencode.sides():
         side_url = url if side.is_here else opencode.windows_url()
-        for name, tool in TOOLS:
-            what = "%s (%s)" % (name, side.label)
+        for tool in TOOLS:
+            what = "%s (%s)" % (tool.NAME, side.label)
             notes = []
             try:
                 path = tool.follow(side, side_url, local, alias, notes)
@@ -75,25 +75,22 @@ def follow():
                 continue
             if path:
                 lines.append(" %-19s %s" % (what, opencode.shown(side, path)))
-                written.append(name)
+                written.append(tool)
             lines += ["   note: " + n for n in notes]
     if written:
         lines.insert(0, "kiln/%s, %dK context, is now the default in:"
                      % (alias, served["ctx"] // 1024))
-        if "OpenCode" in written:
+        if opencode in written:
             lines.append("Restart OpenCode to load it.")
     # A tool installed here but never connected would otherwise meet the
     # model with "No API key found" (pi) or quietly use its own cloud
     # default (OpenCode), and nothing kiln prints names the fix.
-    for name, tool in TOOLS:
-        if name not in written and shutil.which(COMMANDS[name]):
+    for tool in TOOLS:
+        if tool not in written and shutil.which(tool.COMMAND):
             lines.append("%s is installed but not connected: `kiln %s` "
                          "connects it once, and each start then moves it "
-                         "to the model served." % (name, COMMANDS[name]))
+                         "to the model served." % (tool.NAME, tool.COMMAND))
     return lines
-
-
-COMMANDS = {"OpenCode": "opencode", "pi": "pi"}
 
 
 def main(argv=None):
