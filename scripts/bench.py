@@ -133,20 +133,12 @@ class Setup:
 
     @property
     def title(self):
-        return "%s %s, %s" % (self.label, self.quant,
-                              "MTP" if self.mtp else "no MTP")
+        # Worded as the report words a result: label, quant and mtp.
+        return setup_title(vars(self))
 
     @property
     def args(self):
         return ["start", self.variant] + (["--no-mtp"] if self.no_mtp else [])
-
-    @property
-    def request(self):
-        """What control.Control.run takes to start this for real."""
-        req = {"action": "start", "variant": self.variant}
-        if self.no_mtp:
-            req["no_mtp"] = True
-        return req
 
 
 def setups(status):
@@ -158,7 +150,7 @@ def setups(status):
     mtp_ok = status["llama"]["mtp"]
     by_id = {m["id"]: m for m in status["models"]}
     out = []
-    for fam_id in control.START_ORDER:
+    for fam_id in hardware.DISK_ORDER:
         m = by_id.get(fam_id)
         if not m or not m["quant"] or control.too_old(status["llama"], m):
             continue
@@ -642,16 +634,10 @@ def document(results, depth):
                 and not r.get("error") for r in results) else None}
 
 
-def save(results, depth, ctl=None):
-    doc = document(results, depth)
-    write(doc)
-    return doc
-
-
 def record(results, depth):
-    """save, but a file that cannot be written (locked, read-only, full
-    disk) is reported in the document's save_error, not raised: the
-    minutes already measured are still shown."""
+    """Save a run's results. A file that cannot be written (locked,
+    read-only, full disk) is reported in the document's save_error, not
+    raised: the minutes already measured are still shown."""
     doc = document(results, depth)
     try:
         write(doc)

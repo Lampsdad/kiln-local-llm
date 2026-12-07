@@ -78,10 +78,6 @@ TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
 # finished job drops the cache, since that is when they do change.
 SLOW_TTL = 300
 
-# Families in the order start.bat and lib_variants.sh pick from when no
-# variant is named: stock before abliterated, big before small.
-START_ORDER = tuple(hardware.DISK_ORDER)
-
 KEEP_JOBS = 20
 
 
@@ -234,11 +230,6 @@ def _exists(name):
     return os.path.isfile(os.path.join(opencode.MODELS_DIR, name))
 
 
-def quant_of(fam_id, weights):
-    """UD-Q5_K_XL out of models/Qwen3.8-27B-UD-Q5_K_XL.gguf."""
-    return hardware.quant_of(hardware.MODELS[fam_id], weights)
-
-
 def model_rows(vram, rec_family):
     """One row per family: what is on disk, the window it would open,
     and what `kiln get` would fetch for it on this card."""
@@ -247,7 +238,7 @@ def model_rows(vram, rec_family):
         files = opencode.on_disk(fam_id)
         quant, ctx, ctx_no_mtp = "", 0, 0
         if files:
-            quant = quant_of(fam_id, files[0])
+            quant = hardware.quant_of(fam, files[0])
             ctx = opencode.planned_ctx(fam_id, files, vram)
             if files[1]:
                 ctx_no_mtp = opencode.planned_ctx(
@@ -305,47 +296,38 @@ TUNNEL_ARGS = r"tunnel .*--url http://(localhost|127\.0\.0\.1):%d( |$)"
 SERVER_ARGS = r"llama-server.* --port %d( |$)"
 
 
+def _running(pattern, program):
+    """True when a process whose command line matches pattern is program.
+    pgrep -f matches the command line, a script's interpreter's too; ps
+    names the program (the full path on macOS)."""
+    proc = _run(["pgrep", "-f", pattern])
+    if proc is None or proc.returncode != 0:
+        return False
+    for pid in proc.stdout.split():
+        comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
+        if os.path.basename(comm) == program:
+            return True
+    return False
+
+
 def processes(plat, port):
     """(llama-server running, kiln's tunnel running)."""
-    if plat == "windows":
-        out = _output(_run(["tasklist", "/NH", "/FO", "CSV"])).lower()
-        # The command line needs PowerShell, so only ask when some
-        # llama-server.exe or cloudflared.exe is running at all.
-        llama = False
-        if '"llama-server.exe"' in out:
-            proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
-                         "Bypass", "-File",
-                         os.path.join(HERE, "windows", "kiln_server.ps1"),
-                         "-Port", str(port)])
-            llama = proc is not None and proc.returncode == 0
-        tunnel = False
-        if '"cloudflared.exe"' in out:
-            proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
-                         "Bypass", "-File",
-                         os.path.join(HERE, "windows", "kiln_tunnel.ps1"),
-                         "-Port", str(port)])
-            tunnel = proc is not None and proc.returncode == 0
-        return llama, tunnel
+    if plat != "windows":
+        return (_running(SERVER_ARGS % port, "llama-server"),
+                _running(TUNNEL_ARGS % port, "cloudflared"))
+    out = _output(_run(["tasklist", "/NH", "/FO", "CSV"])).lower()
 
-    llama = False
-    proc = _run(["pgrep", "-f", SERVER_ARGS % port])
-    if proc is not None and proc.returncode == 0:
-        # As for the tunnel below: pgrep -f matches the command line, and
-        # ps names the program.
-        for pid in proc.stdout.split():
-            comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
-            if os.path.basename(comm) == "llama-server":
-                llama = True
-    tunnel = False
-    proc = _run(["pgrep", "-f", TUNNEL_ARGS % port])
-    if proc is not None and proc.returncode == 0:
-        # pgrep -f also matches a script's interpreter; ps names the
-        # program (the full path on macOS).
-        for pid in proc.stdout.split():
-            comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
-            if os.path.basename(comm) == "cloudflared":
-                tunnel = True
-    return llama, tunnel
+    def ours(exe, script):
+        # The command line needs PowerShell, so only ask when some
+        # program of that name is running at all.
+        if exe not in out:
+            return False
+        proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
+                     "Bypass", "-File", os.path.join(HERE, "windows", script),
+                     "-Port", str(port)])
+        return proc is not None and proc.returncode == 0
+    return (ours('"llama-server.exe"', "kiln_server.ps1"),
+            ours('"cloudflared.exe"', "kiln_tunnel.ps1"))
 
 
 def tunnel_url():
@@ -475,8 +457,10 @@ def too_old(llama, m):
 
 
 def first_on_disk(models):
+    # In the order start.bat and lib_variants.sh pick from when no
+    # variant is named: stock before abliterated, big before small.
     have = {m["id"] for m in models if m["quant"]}
-    return next((f for f in START_ORDER if f in have), "")
+    return next((f for f in hardware.DISK_ORDER if f in have), "")
 
 
 def next_step(plat, llama, models, state, rec, clients=None,
@@ -484,7 +468,7 @@ def next_step(plat, llama, models, state, rec, clients=None,
     """The board's "Next:" line: the first unmet dependency, so following
     it repeatedly walks an empty checkout to a served model, and then to
     each coding tool on this machine wired up to it. clients is
-    client_facts(); without it only Cursor is suggested."""
+    client_facts(), read once the server is ready."""
     if not llama["installed"]:
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
@@ -509,11 +493,6 @@ def next_step(plat, llama, models, state, rec, clients=None,
         return {"action": "start", "variant": first,
                 "label": "Start", "text": "Start %s" % label}
     if state != "ready":
-        return None
-    if clients is None:
-        if not os.path.exists(CURSOR_RECORD):
-            return {"action": "cursor", "label": "Cursor",
-                    "text": "Connect Cursor to the server"}
         return None
     # Cursor half set up comes first: the user is in the middle of it,
     # and "nothing to do" would be wrong until Cursor has been quit.
@@ -626,31 +605,18 @@ def build_args(req):
     if (no_mtp or local) and action != "start":
         raise ValueError("no_mtp and local are start options")
 
-    fixed = {
-        "setup": ["setup"],
-        "update": ["update"],
-        "stop": ["stop"],
-        "key-rotate": ["key", "rotate"],
-        "opencode": ["opencode"],
-        "pi": ["pi"],
-        # Never waits: with Cursor open, the change is made once it closes.
-        "cursor": ["cursor", "--no-wait"],
-        "self-update": ["self-update"],
-        "self-update-check": ["self-update", "--check"],
-    }
-    if action in fixed:
-        if variant:
-            raise ValueError("%s takes no variant" % action)
-        return list(fixed[action]), {}
-    if action == "get":
-        return (["get", variant] if variant else ["get"]), {}
+    if action not in ACTIONS:
+        raise ValueError("unknown action")
+    args = list(ACTIONS[action][0])
     if action == "start":
         # Always named: with none, Windows opens an interactive picker.
         if not variant:
             raise ValueError("start needs a variant")
-        args = ["start", variant] + (["--no-mtp"] if no_mtp else [])
+        args += [variant] + (["--no-mtp"] if no_mtp else [])
         return args, ({"KILN_NO_TUNNEL": "1"} if local else {})
-    raise ValueError("unknown action")
+    if variant and action != "get":
+        raise ValueError("%s takes no variant" % action)
+    return args + ([variant] if variant else []), {}
 
 
 def allowed(action, plat):
@@ -659,18 +625,22 @@ def allowed(action, plat):
     return not (action == "update" and plat != "windows")
 
 
-TITLES = {
-    "setup": "Install llama.cpp",
-    "update": "Upgrade llama.cpp",
-    "get": "Download %s",
-    "start": "Start %s",
-    "stop": "Stop the server",
-    "key-rotate": "Rotate the API key",
-    "opencode": "Set up OpenCode",
-    "pi": "Set up pi",
-    "cursor": "Set up Cursor",
-    "self-update": "Update kiln",
-    "self-update-check": "Check for a kiln update",
+# action: (kiln arguments, job title). Only get and start take a
+# variant, which the title names where it says %s.
+ACTIONS = {
+    "setup": (["setup"], "Install llama.cpp"),
+    "update": (["update"], "Upgrade llama.cpp"),
+    "get": (["get"], "Download %s"),
+    "start": (["start"], "Start %s"),
+    "stop": (["stop"], "Stop the server"),
+    "key-rotate": (["key", "rotate"], "Rotate the API key"),
+    "opencode": (["opencode"], "Set up OpenCode"),
+    "pi": (["pi"], "Set up pi"),
+    # Never waits: with Cursor open, the change is made once it closes.
+    "cursor": (["cursor", "--no-wait"], "Set up Cursor"),
+    "self-update": (["self-update"], "Update kiln"),
+    "self-update-check": (["self-update", "--check"],
+                          "Check for a kiln update"),
 }
 
 
@@ -681,7 +651,8 @@ def title_for(req):
              else "the recommended build")
     if req.get("no_mtp"):
         label += " without MTP"
-    return TITLES[action] % label if "%s" in TITLES[action] else TITLES[action]
+    title = ACTIONS[action][1]
+    return title % label if "%s" in title else title
 
 
 # ---------------------------------------------------------------

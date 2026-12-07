@@ -41,6 +41,8 @@ sys.dont_write_bytecode = True
 import bench  # noqa: E402
 import control  # noqa: E402
 import opencode  # noqa: E402
+# Windows and figures read as they do in the benchmark's report.
+from bench import _num, kctx  # noqa: E402
 
 KILN_THEME = Theme(
     name="kiln",
@@ -56,10 +58,6 @@ POLL_JOB = 0.4
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
 NARROW = 100
-
-
-def kctx(n):
-    return "%dK" % (n // 1024) if n else "-"
 
 
 def gib(mib):
@@ -268,10 +266,6 @@ def result_columns(deep, narrow):
             for k, h in RESULT_COLUMNS
             if (deep or k != "deep")
             and not (narrow and k in ("load", "vram"))]
-
-
-def _num(x, fmt="%.0f"):
-    return fmt % x if isinstance(x, (int, float)) else "-"
 
 
 def result_cells(r, pick_id=None, state=None):
@@ -705,6 +699,9 @@ class KilnApp(App):
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (NARROW, "-wide")]
     VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
     CSS = """
+    /* The panels' frame. First, so that a rule below can change it. */
+    #server, #machine, #models, #activity, #bench-pick, #bench-out,
+    #bench-log { border: round $secondary; border-title-color: $primary; }
     Screen { background: $background; }
     #next {
         height: auto; margin: 1 1 0 1; padding: 0 1;
@@ -715,19 +712,16 @@ class KilnApp(App):
     #top { height: auto; }
     #server, #machine {
         height: auto; padding: 0 1; margin: 1 0 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #server { width: 3fr; }
     /* Whole margins only: margin-right alone zeroes the other sides. */
     #machine { width: 2fr; margin: 1 1 0 1; }
     #models {
         height: auto; max-height: 9; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #models:focus { border: round $primary; }
     #activity {
         height: 1fr; min-height: 6; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #log { height: 1fr; background: $surface; overflow-x: hidden; }
     #live { height: 1; color: $text-muted; }
@@ -746,7 +740,6 @@ class KilnApp(App):
     #bench-intro { margin: 1 2 0 2; color: $text-muted; }
     #bench-pick, #bench-out {
         height: auto; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #setups { height: auto; max-height: 10; border: none; }
     #bench-depth { color: $text-muted; padding: 0 1; }
@@ -765,7 +758,6 @@ class KilnApp(App):
     }
     #bench-log {
         height: 1fr; min-height: 4; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
         background: $surface;
     }
     """
@@ -855,8 +847,11 @@ class KilnApp(App):
             self._close_hook = console_close_hook(self.stop_jobs)
         else:
             loop = asyncio.get_running_loop()
+            # The terminal has gone (SIGHUP), or something asked for a
+            # stop (SIGTERM). Leave the way q does, so nothing is left
+            # running.
             for sig in (signal.SIGHUP, signal.SIGTERM):
-                loop.add_signal_handler(sig, self.quit_on_signal)
+                loop.add_signal_handler(sig, self.quit_now)
         self.refresh_status()
         self.set_interval(POLL_STATUS, self.refresh_status)
         self.set_interval(POLL_JOB, self.poll_job)
@@ -1470,12 +1465,6 @@ class KilnApp(App):
                 return []
             self._jobs_stopped = True
         return self.ctl.shutdown()
-
-    def quit_on_signal(self):
-        # The terminal has gone (SIGHUP), or something asked for a stop
-        # (SIGTERM). Leave the way q does, so nothing is left running.
-        self.stop_jobs()
-        self.exit()
 
     def quit_now(self):
         self.stop_jobs()
