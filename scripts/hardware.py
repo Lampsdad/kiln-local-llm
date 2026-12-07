@@ -549,7 +549,8 @@ MODELS.update({
 INKLING_SAMPLING = "--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0"
 INKLING_REPO = "ggml-org/Inkling-2-Mini-GGUF"
 
-# What both Inkling builds share: everything but the weights.
+# What both Inkling builds share: everything but where the weights
+# come from and what they are called.
 _INKLING = {
     "group": "inkling",
     "params": "26B-A3B",
@@ -576,6 +577,11 @@ _INKLING = {
         "q8_0": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-Q8_0.gguf",
                        345910944),
     },
+    "quants": [
+        ("Q8_0",   27820099264),
+        # 4-bit experts in layers 0-19, everything else Q8_0.
+        ("IQ4_NL", 17627940768),
+    ],
     "min_quality": 1,       # IQ4_NL; both are usable
 }
 
@@ -585,11 +591,11 @@ _INKLING = {
 # was for Qwen: its Q8_0 and IQ4_NL are ggml-org's own two files with
 # the edit applied in place. Only the 34 edited tensors were
 # requantized, each to its original type, and nothing else changed.
-# So the byte sizes below equal the stock ones, and read 2026-11-23
-# (repo commit 686fa05) the header of each matched ggml-org's: every
-# metadata key, the chat template, and the whole tensor table (name,
-# shape, type and offset). The arithmetic and launch flags above
-# apply unchanged.
+# So the byte sizes equal the stock ones (both builds take the quants
+# in _INKLING), and read 2026-11-23 (repo commit 686fa05) the header
+# of each matched ggml-org's: every metadata key, the chat template,
+# and the whole tensor table (name, shape, type and offset). The
+# arithmetic and launch flags above apply unchanged.
 #
 # The edit removes one refusal direction from the residual-stream
 # writes: attn_output on layers 8-23 and the expert down-projections
@@ -613,11 +619,6 @@ MODELS.update({
         "repo": INKLING_REPO,
         "prefix": "Inkling-2-Mini",
         "alias": "inkling-2-mini",
-        "quants": [
-            ("Q8_0",   27820099264),
-            # 4-bit experts in layers 0-19, everything else Q8_0.
-            ("IQ4_NL", 17627940768),
-        ],
     }),
     # Its prefix starts with the stock one, so anything that finds a
     # family by file name must match the longer prefix first, as
@@ -628,10 +629,6 @@ MODELS.update({
         "prefix": "Inkling-2-Mini-abliterated",
         "alias": "inkling-2-mini-abliterated",
         "uncensored": True,
-        "quants": [
-            ("Q8_0",   27820099264),
-            ("IQ4_NL", 17627940768),
-        ],
     }),
 })
 
