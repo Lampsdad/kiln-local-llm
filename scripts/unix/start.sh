@@ -154,8 +154,8 @@ if [ -n "${KILN_NO_TUNNEL:-}" ] || ! command -v cloudflared &>/dev/null; then
     if [ -n "${KILN_NO_TUNNEL:-}" ]; then
         # Linux leaves the tunnel up across restarts for a stable URL,
         # so one may still be forwarding to this port. No tunnel means
-        # none.
-        kiln_stop_tunnel "$PORT" || true
+        # none. (macOS and Fedora stopped it before the server started.)
+        [ "$PLATFORM" = linux ] && { kiln_stop_tunnel "$PORT" || true; }
         echo "Tunnel skipped (KILN_NO_TUNNEL) -- no public URL."
     else
         echo "WARNING: cloudflared not found. Skipping tunnel."
