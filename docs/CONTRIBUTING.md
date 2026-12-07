@@ -26,7 +26,7 @@ architecture rather than guessed:
 - the `0.85` allocation-slack factor and `34,816` bytes/token in
   `scripts/hardware.py`
 - `q8_0` KV cache precision (**not** `q4_0` — see the recurrent-layer note
-  in the README)
+  in [models.md](models.md#what-makes-qwen38-27b-different))
 - `--parallel 1`, and the 4096/1024 batch sizes
 
 If you change one, say what you measured. `kiln bench`

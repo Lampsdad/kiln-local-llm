@@ -223,6 +223,7 @@ jobs:
           # Each grep is wrapped so that finding nothing is not an error;
           # the empty-list check below reports that case instead.
           cat README.md docs/CONTRIBUTING.md docs/SECURITY.md docs/NOTES.md \
+              docs/models.md docs/clients.md docs/reference.md \
             | sed 's|https[^ )]*||g' \
             | { grep -oE '[A-Za-z0-9_.-]+[.](bat|sh|ps1)' || true; } \
             | { grep -vxE 'foo[.]bat|dp0foo[.]bat' || true; } \

@@ -6,9 +6,9 @@ What is worth pinning down is what the scripts trust it for: that two
 families never fight over one file in models/, that a weights file is
 recognised as the family it belongs to, that the opt-in families stay
 opt-in, and that the flags it hands to the start scripts are safe to
-splice into a command line unquoted. The Qwen numbers the README and
-docs/NOTES.md quote are pinned too, so a registry change that moves them
-has to say so.
+splice into a command line unquoted. The Qwen numbers README.md,
+docs/models.md and docs/NOTES.md quote are pinned too, so a registry
+change that moves them has to say so.
 
 Hermetic: no GPU, no network; VRAM is passed in, and the backend is
 pinned to CUDA, which the numbers below are for.
@@ -452,8 +452,9 @@ class Sizing(unittest.TestCase):
         return hardware.recommend(vram, family=fam)
 
     def test_qwen_numbers_the_docs_quote(self):
-        # README "What each card is recommended", docs/NOTES.md "114,688":
-        # the 27B on a 32 GB card, which still runs it when asked.
+        # README "What each card is recommended" (24 GB), docs/models.md's
+        # Qwen3.8 tables and VRAM budget, docs/NOTES.md "114,688": the
+        # 27B on a 32 GB card, which still runs it when asked.
         p = self.plan(CARD_32, "base")
         self.assertEqual((p["family"], p["quant"], p["mtp"], p["mmproj"],
                           p["ctx"]),
@@ -463,7 +464,7 @@ class Sizing(unittest.TestCase):
                          ("base", "UD-IQ4_XS", "q4_0"))
 
     def test_gemma_per_card(self):
-        # The README's "if you ask for Gemma 4" table.
+        # docs/models.md's "if you ask for Gemma 4" table.
         # 32 GB: UD-Q5_K_XL with MTP and vision needs ~33 GB at 96K on
         # the 5090 (measured), so the smaller quant is the right answer.
         want = {CARD_32: ("gemma-31b", "UD-Q4_K_XL", "q8_0"),
@@ -478,7 +479,7 @@ class Sizing(unittest.TestCase):
             self.assertGreaterEqual(plan["ctx"], hardware.MIN_CTX)
 
     def test_inkling_per_card(self):
-        # The README's "if you ask for Inkling 2 Mini" table, and the 256K
+        # docs/models.md's "if you ask for Inkling 2 Mini" table, and the 256K
         # docs/NOTES.md says loaded on the 5090. On CUDA its compute buffer grows
         # only ~10 B a token per ubatch row at 1024 (#33063).
         fam = M["inkling-mini"]
@@ -509,7 +510,7 @@ class Sizing(unittest.TestCase):
                          "mmproj-Inkling-2-Mini-Q8_0.gguf")
 
     def test_qwen4_per_card(self):
-        # The README's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
+        # docs/models.md's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
         # 228K docs/NOTES.md says loaded on the 5090 at 28,273 MiB.
         fam = M["qwen4-35b"]
         self.assertEqual(hardware.ctx_bytes(fam), 13600 + 512 * 8)
@@ -724,8 +725,9 @@ class Backend(unittest.TestCase):
             self.assertFalse(self.cuda(platform=platform, smi=False))
 
     def test_a_hypothetical_card_is_sized_for_cuda(self):
-        # The README tables come out the same on any machine. A start,
-        # which names no card, keeps the backend found at import.
+        # The generated tables in README.md and docs/models.md come out the
+        # same on any machine. A start, which names no card, keeps the
+        # backend found at import.
         with mock.patch.dict(os.environ):
             os.environ.pop("KILN_BACKEND", None)
             self.addCleanup(hardware.set_backend, True)

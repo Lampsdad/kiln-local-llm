@@ -69,6 +69,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the README, the license and the two front doors, `kiln.bat` and
   `kiln.sh`. GitHub looks for the contributing guide and the security
   policy in `docs/` too.
+- **The README is a short front door, built around Qwen4-35B-A3B**, with
+  the new kiln logo (`docs/logo/`). The detail moved, mostly unchanged,
+  into three pages: `docs/models.md` (every model, the per-quant
+  tables, choosing a quant), `docs/clients.md` (Cursor, OpenCode, pi,
+  WSL, named tunnels) and `docs/reference.md` (the app, the benchmark,
+  self-update, environment variables, tuned settings, scripts,
+  requirements, troubleshooting and the FAQ).
 - **Windows without Python sizes the window as macOS and Linux do.**
   `kiln start base` or `ablit` on a machine with no Python now passes
   `--fit on` and leaves the thread count to llama.cpp, instead of

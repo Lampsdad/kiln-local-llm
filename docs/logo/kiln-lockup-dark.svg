@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 175.91 64" width="263.86" height="96" role="img" aria-label="kiln">
+<title>kiln</title>
+<path fill="#B8441E" d="M8 53V28A24 24 0 0 1 56 28V53H44V28A12 12 0 0 0 20 28V53ZM4 52H60V60H4Z"/>
+<path fill="#F07A22" d="M24 52V28A8 8 0 0 1 40 28V52Z"/>
+<path fill="#FFC24B" d="M28 52V36A4 4 0 0 1 36 36V52Z"/>
+<g transform="translate(78 60)">
+<path fill="#F2E8DF" d="M0 -44.8H8.62V0H0ZM14.58 -31.02H24.93L7.75 -5.16V-20.73ZM6.45 -18.22H16.07L25.14 0H15.52ZM31.88 -31.02H40.49V0H31.88ZM47.82 -44.8H56.43V0H47.82ZM63.75 0V-16.63A15.08 15.08 0 0 1 93.91 -16.63V0H85.29V-16.63A6.46 6.46 0 0 0 72.37 -16.63V0Z"/>
+<path fill="#F07A22" d="M31.19 -40.23A5 5 0 1 1 41.18 -40.23A5 5 0 1 1 31.19 -40.23Z"/>
+</g>
+</svg>

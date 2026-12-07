@@ -21,4 +21,4 @@
 - [ ] `.sh` files are LF; `.bat` and `.ps1` are CRLF (CI enforces this)
 - [ ] No weights, binaries, logs or `api_key.txt` added
 - [ ] Changes touching cmd.exe follow the traps listed in `docs/NOTES.md`
-- [ ] README updated if a script, flag or default changed
+- [ ] README or `docs/` updated if a script, flag or default changed
