@@ -582,10 +582,6 @@ def models_for(local):
             for m in local}
 
 
-def build_models(live, notes):
-    return models_for(local_models(live, notes))
-
-
 def served_alias(live):
     """The model a server that took the key is serving, or ""."""
     return live.get("alias", "") if live and live.get("auth") else ""

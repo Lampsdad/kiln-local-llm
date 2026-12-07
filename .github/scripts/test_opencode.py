@@ -404,7 +404,7 @@ class ContextTest(Base):
     def ctx_for(self, live_ctx):
         live = {"auth": True, "alias": "qwen3.8-27b", "ctx": live_ctx,
                 "vision": False}
-        models = opencode.build_models(live, [])
+        models = opencode.models_for(opencode.local_models(live, []))
         return models["qwen3.8-27b"]["limit"]
 
     def test_larger_live_window_is_capped_to_the_planned_one(self):
