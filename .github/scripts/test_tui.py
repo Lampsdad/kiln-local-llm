@@ -290,6 +290,7 @@ class Ctl(test_tui.FakeControl):
 
 ctl = Ctl()
 ctl.jobs["1"] = Job()
+tui_app.OFFER_BENCH = False     # whatever this checkout has measured
 tui_app.KilnApp(ctl).run(headless=True)
 say("exited")
 """
