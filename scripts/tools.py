@@ -319,9 +319,19 @@ def quality(win, check):
 # Superseded GGUFs, deleted only when DELETE is typed. Every file can
 # be downloaded again, but that is a multi-hour round trip.
 def clean_unix():
-    def free_gb():
-        # df -k: -k is POSIX; -BG and --output are GNU-only.
-        out = captured(["df", "-k", "."], universal_newlines=True).split("\n")
+    def free_gb(strict=False):
+        # df -k: -k is POSIX; -BG and --output are GNU-only. The first
+        # reading stops the clean when df fails, as set -e did.
+        try:
+            proc = subprocess.run(["df", "-k", "."], stdout=subprocess.PIPE,
+                                  universal_newlines=True)
+        except OSError:
+            if strict:
+                sys.exit(127)
+            return ""
+        if strict and proc.returncode:
+            sys.exit(proc.returncode)
+        out = proc.stdout.split("\n")
         if len(out) < 2 or not out[1]:
             return ""
         try:
@@ -331,12 +341,14 @@ def clean_unix():
 
     def size_gb(path):
         try:
-            return "%.1f" % (os.path.getsize(path) / 1073741824)
+            # The link's own size, as stat without -L gave: deleting a
+            # link frees nothing of its target.
+            return "%.1f" % (os.lstat(path).st_size / 1073741824)
         except OSError:
             return "0.0"
 
     say(RULE, " Reclaim disk space", RULE, "")
-    before = free_gb()
+    before = free_gb(strict=True)
     say(" Free space here: %s GB" % before, "", " Candidates for deletion (superseded by Qwen3.8-27B):", "")
     found = [(p, why) for p, why in CANDIDATES if os.path.isfile(p)]
     for i, (path, why) in enumerate(found, 1):
