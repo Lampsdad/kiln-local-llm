@@ -389,10 +389,23 @@ class NextStep(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         record = os.path.join(tmp.name, "cursor.json")
-        with mock.patch.object(control, "CURSOR_RECORD", record):
-            self.assertEqual(self.step(state="ready"), "cursor")
+        # Only Cursor is here, as client_facts() reads it.
+        env = {"XDG_CONFIG_HOME": tmp.name,
+               "PI_CODING_AGENT_DIR": os.path.join(tmp.name, "pi")}
+
+        def step():
+            n = control.next_step("linux", self.LLAMA, self.HAVE, "ready",
+                                  None, control.client_facts(True))
+            return n and n["action"]
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(control.shutil, "which",
+                                  lambda name: None), \
+                mock.patch.object(control, "CURSOR_PENDING",
+                                  os.path.join(tmp.name, "pending.json")), \
+                mock.patch.object(control, "CURSOR_RECORD", record):
+            self.assertEqual(step(), "cursor")
             open(record, "w").close()
-            self.assertIsNone(self.step(state="ready"))
+            self.assertIsNone(step())
 
     def test_start_names_a_variant_on_disk(self):
         n = control.next_step("windows", self.LLAMA,

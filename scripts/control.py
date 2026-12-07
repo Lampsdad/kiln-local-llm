@@ -468,7 +468,7 @@ def next_step(plat, llama, models, state, rec, clients=None,
     """The board's "Next:" line: the first unmet dependency, so following
     it repeatedly walks an empty checkout to a served model, and then to
     each coding tool on this machine wired up to it. clients is
-    client_facts(); without it only Cursor is suggested."""
+    client_facts(), read once the server is ready."""
     if not llama["installed"]:
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
@@ -493,11 +493,6 @@ def next_step(plat, llama, models, state, rec, clients=None,
         return {"action": "start", "variant": first,
                 "label": "Start", "text": "Start %s" % label}
     if state != "ready":
-        return None
-    if clients is None:
-        if not os.path.exists(CURSOR_RECORD):
-            return {"action": "cursor", "label": "Cursor",
-                    "text": "Connect Cursor to the server"}
         return None
     # Cursor half set up comes first: the user is in the middle of it,
     # and "nothing to do" would be wrong until Cursor has been quit.
