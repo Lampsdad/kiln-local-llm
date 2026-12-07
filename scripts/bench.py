@@ -621,12 +621,47 @@ def write(doc):
     os.replace(tmp, RESULTS_FILE)
 
 
+# What the file keeps of a result for kiln tui's Estimated speed panel.
+KEPT = ("variant", "quant", "mtp", "no_mtp", "ctx", "gen_tps",
+        "prefill_tps", "deep_gen_tps", "accept_pct")
+
+
+def _stamped(results, when, build):
+    return {r["id"]: dict({k: r.get(k) for k in KEPT}, when=when,
+                          llama_build=build)
+            for r in results if r.get("gen_tps") and not r.get("error")}
+
+
+def speeds(doc):
+    """The latest clean measurement of each setup, by setup id, with the
+    date and llama.cpp build it was taken on. A file from before these
+    were kept gives its one run's results."""
+    if not doc:
+        return {}
+    if isinstance(doc.get("speeds"), dict):
+        return doc["speeds"]
+    return _stamped(doc.get("results") or [], doc.get("when"),
+                    (doc.get("machine") or {}).get("llama_build"))
+
+
 def document(results, depth):
     """The file's contents for a run. Built before anything is written,
     so the results survive when writing them fails."""
     old = load() or {}
-    return {"version": 1, "when": time.strftime("%Y-%m-%d %H:%M"),
-            "depth": depth, "machine": machine(), "results": results,
+    when = time.strftime("%Y-%m-%d %H:%M")
+    here = machine()
+    # A run replaces `results`, which the verdict compares within one
+    # run. Speeds measured earlier on this GPU stay for the setups it
+    # did not measure; a setup that now fails loses its old numbers.
+    kept = {}
+    if (old.get("machine") or {}).get("gpu") == here.get("gpu"):
+        kept = dict(speeds(old))
+    for r in results:
+        kept.pop(r["id"], None)
+    kept.update(_stamped(results, when, here.get("llama_build")))
+    return {"version": 1, "when": when,
+            "depth": depth, "machine": here, "results": results,
+            "speeds": kept,
             # A choice survives a re-run as long as that setup still
             # measured cleanly.
             "chosen": old.get("chosen") if any(

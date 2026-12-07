@@ -13,6 +13,7 @@ must not restyle, or hide, what is on screen.
 
 import asyncio
 import atexit
+import json
 import os
 import shutil
 import signal
@@ -55,6 +56,17 @@ KILN_THEME = Theme(
 POLL_STATUS = 3.0
 POLL_JOB = 0.4
 
+# Once per model, kiln tui offers to benchmark the one it would start if
+# nothing has measured it on this machine. STATE_FILE remembers which
+# models it has offered. Tests turn the offer off.
+OFFER_BENCH = True
+STATE_FILE = os.path.join(control.ROOT, ".kiln", "tui.json")
+
+# Rows the Estimated speed panel needs the terminal to have. Below this
+# it would squeeze Activity under its minimum, so its gist goes on the
+# Models panel's bottom border instead.
+SPEED_ROWS = 40
+
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
 NARROW = 100
@@ -90,6 +102,89 @@ def facts(rows):
     for label, value in rows:
         grid.add_row(label, value if isinstance(value, Text) else Text(value))
     return grid
+
+
+def offered():
+    """The models kiln tui has already offered to benchmark."""
+    try:
+        with open(STATE_FILE, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return set()
+    got = doc.get("bench_offered") if isinstance(doc, dict) else None
+    return set(got) if isinstance(got, list) else set()
+
+
+def remember_offer(variant):
+    """Never offer this model again. A file that cannot be written only
+    means the offer comes back next time."""
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"bench_offered": sorted(offered() | {variant})}, fh)
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
+
+
+def measured(m, s):
+    """The speeds kiln measured for this model's file on this machine,
+    MTP on first. A different quant of it is a different file."""
+    if not m or not m["quant"]:
+        return []
+    return sorted((e for e in bench.speeds(s.get("benchmark")).values()
+                   if e.get("variant") == m["id"]
+                   and e.get("quant") == m["quant"]),
+                  key=lambda e: bool(e.get("no_mtp")))
+
+
+def speed_view(m, s):
+    """The Estimated speed panel for one model row: its title, what the
+    model measured on this machine or how to measure it, when it was
+    measured (the bottom border, which costs no row), and the one line
+    a short terminal shows instead."""
+    if not m:
+        return "Estimated speed", "", "", ""
+    title = "Estimated speed  ·  " + m["label"]
+    found = measured(m, s)
+    if found:
+        lines = []
+        for e in found:
+            head = ("MTP on    " if e.get("mtp") else
+                    "MTP off   " if e.get("no_mtp") else "")
+            parts = ["%.0f t/s generating" % e["gen_tps"]]
+            if e.get("prefill_tps"):
+                parts.append("{:,.0f} t/s prefill".format(e["prefill_tps"]))
+            if e.get("deep_gen_tps"):
+                parts.append("%.0f t/s at 32K deep" % e["deep_gen_tps"])
+            lines.append(head + "  ·  ".join(parts))
+        # The oldest figure says how stale the set is.
+        e = min(found, key=lambda e: e.get("when") or "")
+        meta = "measured"
+        if e.get("when"):
+            meta += " " + e["when"].split()[0]
+        then, now = e.get("llama_build"), s["llama"].get("build")
+        if then:
+            meta += " on llama.cpp b%s" % then
+        if then and now and str(then) != str(now):
+            meta += ", now b%s" % now
+        brief = "Estimated speed: %.0f t/s generating%s" % (
+            found[0]["gen_tps"], ", MTP on" if found[0].get("mtp") else "")
+        return title, "\n".join(lines), meta + "  ·  b re-measures", brief
+    if not m["quant"]:
+        return title, ("Not downloaded. Once it is (d), b measures how "
+                       "fast it runs here."), "", ""
+    n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
+    if n:
+        return title, ("Not measured here yet. b times it with real "
+                       "requests, about %d min."
+                       % bench.estimate_minutes(n, "quick")), "", \
+            "Estimated speed: not measured here, b times it"
+    if not s["llama"]["installed"]:
+        return title, ("Not measured. Install llama.cpp (i), then b "
+                       "measures it."), "", ""
+    return title, "Not measured: it needs a newer llama.cpp first.", "", ""
 
 
 def log_view(**kw):
@@ -200,7 +295,9 @@ On the main screen
   m        start with or without the MTP draft head
              (without: a larger window, roughly half the speed)
   l        start with or without the Cloudflare tunnel
-  b        benchmark: measure each setup and pick one
+  b        benchmark: measure each setup and pick one.
+             Estimated speed, under Models, shows what
+             the chosen model measured on this machine
   k / u / t  copy the API key / local URL / tunnel URL
   o        connect OpenCode: once, and every start then
              makes the model served its default (from WSL,
@@ -298,17 +395,21 @@ class BenchScreen(Screen):
         Binding("p", "copy_report", "Copy report"),
     ]
 
-    def __init__(self, ctl, status, preferred=""):
+    def __init__(self, ctl, status, preferred="", only="", run_now=False):
         super().__init__()
         self.ctl = ctl
         self.status = status
         self.setups = bench.setups(status)
         # The kind of build the user runs: the pick comes from those,
         # and only those are ticked to start with (see bench.recommend).
+        # `only` ticks one model's setups instead, and run_now measures
+        # them straight away: the TUI's offer to benchmark a model.
         self.uncensored = bench.runs_uncensored(status, preferred)
         self.line = bench.runs_line(status, preferred)
-        self.ticked = {s.id for s in bench.default_setups(
-            self.setups, self.uncensored, self.line)}
+        self.ticked = {s.id for s in (
+            [s for s in self.setups if s.variant == only] if only else
+            bench.default_setups(self.setups, self.uncensored, self.line))}
+        self.run_now = run_now
         self.depth = "quick"
         self.runner = None
         self.doc = bench.load()
@@ -359,6 +460,8 @@ class BenchScreen(Screen):
                 "Last run: %s (%s). Press r to measure again."
                 % (self.doc.get("when", "?"), self.doc.get("depth", "quick"))))
         self.query_one("#setups").focus()
+        if self.run_now and self.setups:
+            self.call_after_refresh(self.action_run)
 
     # ---- display ----------------------------------------------
 
@@ -700,7 +803,7 @@ class KilnApp(App):
     VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
     CSS = """
     /* The panels' frame. First, so that a rule below can change it. */
-    #server, #machine, #models, #activity, #bench-pick, #bench-out,
+    #server, #machine, #models, #speed, #activity, #bench-pick, #bench-out,
     #bench-log { border: round $secondary; border-title-color: $primary; }
     Screen { background: $background; }
     #next {
@@ -720,6 +823,7 @@ class KilnApp(App):
         height: auto; max-height: 9; margin: 1 1 0 1;
     }
     #models:focus { border: round $primary; }
+    #speed { height: auto; padding: 0 1; margin: 1 1 0 1; }
     #activity {
         height: 1fr; min-height: 6; margin: 1 1 0 1;
     }
@@ -825,6 +929,7 @@ class KilnApp(App):
             yield Static(plain("Reading this machine..."), id="server")
             yield Static(id="machine")
         yield DataTable(id="models", cursor_type="row")
+        yield Static(id="speed")
         with Vertical(id="activity"):
             yield log_view(id="log", max_lines=5000)
             yield Static(id="live")
@@ -836,6 +941,7 @@ class KilnApp(App):
         self.query_one("#server").border_title = "Server"
         self.query_one("#machine").border_title = "This machine"
         self.query_one("#models").border_title = "Models"
+        self.query_one("#speed").border_title = "Estimated speed"
         self.query_one("#activity").border_title = "Activity"
         self.narrow = self.size.width < NARROW
         self.query_one("#models", DataTable).focus()
@@ -920,9 +1026,12 @@ class KilnApp(App):
         self.follow_cursor(s)
         self.show_next(s)
         self.show_models(s, first)
+        self.show_speed(s)
         self.show_server(s)
         self.show_machine(s)
         self.refresh_bindings()
+        if first:
+            self.offer_benchmark(s)
 
     def show_next(self, s):
         box = self.query_one("#next", Static)
@@ -1001,6 +1110,46 @@ class KilnApp(App):
         target = self.preferred if first else keep
         if target in self.row_ids:
             table.move_cursor(row=self.row_ids.index(target))
+
+    def show_speed(self, s, height=None):
+        title, text, when, brief = speed_view(self.selected(), s)
+        roomy = (height or self.size.height) >= SPEED_ROWS
+        box = self.query_one("#speed", Static)
+        box.display = roomy
+        box.border_title = Text(title)
+        box.border_subtitle = when
+        box.update(plain(text))
+        self.query_one("#models").border_subtitle = "" if roomy else brief
+
+    def offer_benchmark(self, s):
+        """Offer, once per model, to measure the one kiln would start
+        when nothing has measured it here. Never over a serving model
+        or a running job: the next session offers then."""
+        target = self.preferred
+        m = next((x for x in s["models"] if x["id"] == target), None)
+        if not OFFER_BENCH or not m or len(self.screen_stack) > 1:
+            return
+        if (s["server"]["state"] in ("ready", "loading") or self.is_busy()
+                or self.ctl.blocking()):
+            return
+        n = sum(1 for x in bench.setups(s) if x.variant == target)
+        if not n or measured(m, s) or target in offered():
+            return
+        self.push_screen(Confirm(
+            "Measure how fast %s runs here?" % m["label"],
+            "kiln has not timed it on this machine yet. A quick benchmark "
+            "starts it%s and times real requests: about %d min. The "
+            "numbers then show in Estimated speed, under Models.\n\n"
+            "This is only asked once. b runs a benchmark any time."
+            % (" with and without its MTP head" if n > 1 else "",
+               bench.estimate_minutes(n, "quick")), yes="Benchmark"),
+            lambda ok: self.offer_answered(target, ok))
+
+    def offer_answered(self, target, ok):
+        remember_offer(target)
+        if ok:
+            self.push_screen(BenchScreen(self.ctl, self.status, target,
+                                         only=target, run_now=True))
 
     def show_server(self, s):
         srv = s["server"]
@@ -1126,10 +1275,13 @@ class KilnApp(App):
             if self.status:
                 self.show_models(self.status, False)
                 self.show_server(self.status)
+        if self.status:
+            self.show_speed(self.status, event.size.height)
 
     def on_data_table_row_highlighted(self, event):
         if self.status and event.data_table.id == "models":
             self.show_server(self.status)
+            self.show_speed(self.status)
 
     # ---- jobs -------------------------------------------------
 

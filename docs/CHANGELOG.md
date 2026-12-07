@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Estimated speed in `kiln tui`.** A panel under Models gives the
+  highlighted model's writing and prefill speed on this machine, MTP
+  on and off, from the benchmark, with the date and llama.cpp build it
+  was measured on. It flags a figure taken on an older llama.cpp. Below
+  40 rows the Models border carries a one-line version instead.
+  `kiln-benchmark.json` now keeps each setup's latest speed across
+  runs, so measuring one model no longer drops another's numbers from
+  the panel. The verdict still compares only the latest run.
+- **The TUI offers to benchmark the model kiln would start** when
+  nothing has measured it on this machine: once per model, never while
+  one is serving, and only the setups of that model. It remembers
+  which models it has offered in `.kiln/tui.json`.
 - **An abliterated Inkling 2 Mini.** `kiln get inkling-mini-ablit` and
   `kiln start inkling-mini-ablit` serve mrfakename's ablation of
   ggml-org's own `Q8_0` and `IQ4_NL`, as `inkling-2-mini-abliterated`.

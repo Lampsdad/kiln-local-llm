@@ -303,19 +303,27 @@ class App(unittest.TestCase):
         self.bench = bench
         self.tui_app = tui_app
         self.saved = (bench.load, bench.choose, bench.Runner)
+        self.saved_offer = (tui_app.OFFER_BENCH, tui_app.STATE_FILE)
         bench.load = lambda: None
         self.chosen = []
         bench.choose = lambda sid: self.chosen.append(sid)
+        # The one-time offer would cover the screen in every test; the
+        # tests of it turn it back on.
+        self.tmp = tempfile.TemporaryDirectory()
+        tui_app.OFFER_BENCH = False
+        tui_app.STATE_FILE = os.path.join(self.tmp.name, "tui.json")
 
     def tearDown(self):
         self.bench.load, self.bench.choose, self.bench.Runner = self.saved
+        self.tui_app.OFFER_BENCH, self.tui_app.STATE_FILE = self.saved_offer
+        self.tmp.cleanup()
 
-    def drive(self, coro_fn, ctl=None):
+    def drive(self, coro_fn, ctl=None, size=(120, 40)):
         ctl = ctl or FakeControl()
         app = self.tui_app.KilnApp(ctl)
 
         async def go():
-            async with app.run_test(size=(120, 40)) as pilot:
+            async with app.run_test(size=size) as pilot:
                 for _ in range(50):
                     await pilot.pause(0.05)
                     if app.status:
@@ -451,6 +459,129 @@ class App(unittest.TestCase):
                                            "base", "ablit", "9b",
                                            "inkling-mini"])
         self.drive(go, FakeControl(st))
+
+    SPEEDS = {"when": "2026-10-15 18:36", "machine": {"llama_build": "10901"},
+              "results": [{"id": "base", "variant": "base",
+                           "quant": "UD-Q5_K_XL", "mtp": True,
+                           "no_mtp": False, "gen_tps": 116.9,
+                           "prefill_tps": 3123.5, "deep_gen_tps": 60.6},
+                          {"id": "ablit", "variant": "ablit",
+                           "quant": "Q4_K", "mtp": True, "no_mtp": False,
+                           "gen_tps": 120.0}]}
+
+    def speed_text(self, app):
+        box = app.query_one("#speed")
+        return (str(box.border_title), str(box.render()),
+                str(box.border_subtitle))
+
+    def test_estimated_speed_shows_what_the_model_measured_here(self):
+        self.bench.load = lambda: self.SPEEDS
+
+        async def go(app, pilot):
+            title, text, when = self.speed_text(app)
+            self.assertIn("Qwen3.8-27B", title)
+            self.assertIn("MTP on    117 t/s generating", text)
+            self.assertIn("3,124 t/s prefill", text)
+            self.assertIn("61 t/s at 32K deep", text)
+            self.assertEqual("measured 2026-10-15 on llama.cpp b10901  ·  "
+                             "b re-measures", when)
+            # Measured at another quant: a different file, so no figure.
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            title, text, when = self.speed_text(app)
+            self.assertIn("abliterated", title)
+            self.assertIn("Not measured here yet", text)
+            self.assertIn("about 3 min", text)
+            self.assertEqual("", when)
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            self.assertIn("Not downloaded", self.speed_text(app)[1])
+        self.drive(go)
+
+    def test_a_short_terminal_gets_the_gist_on_the_models_border(self):
+        # A 30-row terminal has no rows to spare for the panel.
+        self.bench.load = lambda: self.SPEEDS
+
+        async def go(app, pilot):
+            self.assertFalse(app.query_one("#speed").display)
+            self.assertEqual(str(app.query_one("#models").border_subtitle),
+                             "Estimated speed: 117 t/s generating, MTP on")
+            await pilot.resize_terminal(120, 40)
+            await pilot.pause(0.1)
+            self.assertTrue(app.query_one("#speed").display)
+            self.assertFalse(app.query_one("#models").border_subtitle)
+        self.drive(go, size=(120, 30))
+
+    def test_estimated_speed_says_when_llama_cpp_has_moved_on(self):
+        st = canned_status()
+        st["llama"]["build"] = "13019"
+        self.bench.load = lambda: self.SPEEDS
+
+        async def go(app, pilot):
+            self.assertIn("b10901, now b13019", self.speed_text(app)[2])
+        self.drive(go, FakeControl(st))
+
+    def test_first_run_offers_to_benchmark_the_model_once(self):
+        self.tui_app.OFFER_BENCH = True
+
+        async def decline(app, pilot):
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertIn("Qwen3.8-27B", app.screen.heading)
+            await pilot.press("n")
+            await pilot.pause(0.05)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        self.drive(decline)
+        self.assertEqual(self.tui_app.offered(), {"base"})
+
+        async def again(app, pilot):
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        self.drive(again)
+
+    def test_no_offer_over_a_serving_model_or_measured_one(self):
+        self.tui_app.OFFER_BENCH = True
+
+        async def none(app, pilot):
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        self.drive(none, FakeControl(canned_status("ready")))
+        self.bench.load = lambda: self.SPEEDS
+        self.drive(none)
+        # Neither counts as asked: a later session still offers.
+        self.assertEqual(self.tui_app.offered(), set())
+
+    def test_yes_benchmarks_that_model_alone(self):
+        self.tui_app.OFFER_BENCH = True
+        st = canned_status()
+        # The 9B is on disk too, and of the kind the user runs, so a
+        # plain b would tick it; the offer is about the 27B only.
+        st["models"][2].update(quant="Q8_0", ctx=262144)
+        ran = []
+
+        class FakeRunner:
+            def __init__(self, ctl, chosen, depth, emit):
+                ran.append([c.id for c in chosen])
+                self.emit = emit
+
+            def cancel(self):
+                pass
+
+            def run(self):
+                self.emit("done", None, False)
+
+        self.bench.Runner = FakeRunner
+
+        async def go(app, pilot):
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            await pilot.press("y")
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if ran:
+                    break
+            self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
+        self.drive(go, FakeControl(st))
+        self.assertEqual(ran, [["base", "base-nomtp"]])
+        self.assertEqual(self.tui_app.offered(), {"base"})
 
     def test_quitting_says_what_is_still_serving(self):
         st = canned_status("ready")
