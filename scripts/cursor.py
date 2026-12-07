@@ -240,16 +240,21 @@ def _text(value):
     return value.decode("utf-8") if isinstance(value, bytes) else value
 
 
-def read_settings(db):
-    con = _open(db)
-    try:
-        row = con.execute("SELECT value FROM ItemTable WHERE key=?",
-                          (KEY,)).fetchone()
-    finally:
-        con.close()
+def _settings_row(con):
+    row = con.execute("SELECT value FROM ItemTable WHERE key=?",
+                      (KEY,)).fetchone()
     if row is None:
         raise Refused("Cursor has no settings yet. Open it once, sign in, "
                       "and quit it.")
+    return row
+
+
+def read_settings(db):
+    con = _open(db)
+    try:
+        row = _settings_row(con)
+    finally:
+        con.close()
     return json.loads(_text(row[0]))
 
 
@@ -259,11 +264,7 @@ def edit(db, fn):
     con = _open(db)
     try:
         con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT value FROM ItemTable WHERE key=?",
-                          (KEY,)).fetchone()
-        if row is None:
-            raise Refused("Cursor has no settings yet. Open it once, sign "
-                          "in, and quit it.")
+        row = _settings_row(con)
         raw = _text(row[0])
         data = json.loads(raw)
         keep_backup(raw)
