@@ -221,15 +221,7 @@ def provider_block(base_url, local, side=None):
 #  The config file
 # ---------------------------------------------------------------
 
-def windows_shell_path(p):
-    """pi's reading of a Git Bash, Cygwin or WSL path on Windows: /c/x,
-    /cygdrive/c/x and /mnt/c/x all mean C:\\x."""
-    if not p.startswith("/") or p.startswith("//") or "\\" in p:
-        return p
-    m = re.match(r"^/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/(.*))?$", p)
-    if not m:
-        return p
-    return "%s:\\%s" % (m.group(1).upper(), (m.group(2) or "").replace("/", "\\"))
+windows_shell_path = opencode.windows_shell_path
 
 
 def agent_dir(side=None):

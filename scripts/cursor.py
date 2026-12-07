@@ -161,11 +161,8 @@ def local_path(db):
     Windows and WSL keeps one record, written by whichever side ran
     `kiln cursor`, so a path in it may be in the other side's form."""
     if os.name == "nt":
-        m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", db)
-        if m:
-            return "%s:\\%s" % (m.group(1).upper(),
-                                  m.group(2).replace("/", "\\"))
-    elif opencode.environment() == "wsl":
+        return opencode.windows_shell_path(db, wsl_only=True)
+    if opencode.environment() == "wsl":
         m = re.match(r"^([a-zA-Z]):[\\/](.*)$", db)
         if m:
             return "/mnt/%s/%s" % (m.group(1).lower(),

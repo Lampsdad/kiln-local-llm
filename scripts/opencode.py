@@ -70,6 +70,7 @@ import http.client
 import json
 import ntpath
 import os
+import re
 import shutil
 import socket
 import stat
@@ -225,6 +226,17 @@ def wslpath(flag, path):
     except (OSError, subprocess.SubprocessError):
         return ""
     return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def windows_shell_path(p, wsl_only=False):
+    """pi's reading of a Git Bash, Cygwin or WSL path on Windows: /c/x,
+    /cygdrive/c/x and /mnt/c/x all mean C:\\x."""
+    pattern = (r"^/mnt/([a-zA-Z])/(.*)$" if wsl_only
+               else r"^/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/(.*))?$")
+    m = re.match(pattern, p)
+    if not m or (not wsl_only and "\\" in p):
+        return p
+    return "%s:\\%s" % (m.group(1).upper(), (m.group(2) or "").replace("/", "\\"))
 
 
 def windows_environ():
