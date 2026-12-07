@@ -1237,12 +1237,12 @@ NOTES.md               why the tuned constants are what they are
 | `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop` and the start scripts. |
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and the setup scripts. |
 | `download.sh` | Weights + MTP head + vision projector. `QUANT=` and `VARIANT=` override. |
-| `start_mac.sh` / `start_linux.sh` / `start_fedora.sh` | Tuned launchers. Context comes from `hardware.py`, falling back to `--fit on`. |
+| `start.sh` | Tuned launcher. Context comes from `hardware.py`, falling back to `--fit on`. `start_mac.sh` / `start_linux.sh` / `start_fedora.sh` run it for their platform. |
 | `slurm-llama.sh` | Run the server as a Slurm job so the GPU shows as allocated. |
 | `start-cloudflared-once.sh` | Bring up the tunnel on its own. |
 | `benchmark.sh` / `quality.sh` / `cleanup.sh` | Shell twins of the Windows tools. |
 | `lib_variants.sh` / `lib_api_key.sh` | Shell twins of the Windows libraries. |
-| `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Shared by all three start scripts and the Slurm job. |
+| `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Shared by `start.sh` and the Slurm job. |
 | `lib_python.sh` | Finds a Python that actually runs, and strips the CR that Windows Python puts on every line. |
 
 ---

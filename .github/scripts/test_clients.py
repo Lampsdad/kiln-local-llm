@@ -290,14 +290,12 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
             return fh.read()
 
-    def test_unix_start_scripts(self):
-        for f in ("start_linux.sh", "start_mac.sh", "start_fedora.sh"):
-            with self.subTest(f):
-                text = self.read("scripts", "unix", f)
-                ready = text.index('echo "Server is ready."')
-                follow = text.index("kiln_clients_follow")
-                self.assertLess(ready, follow)
-                self.assertLess(follow, text.index("KILN_NO_TUNNEL:-"))
+    def test_unix_start_script(self):
+        text = self.read("scripts", "unix", "start.sh")
+        ready = text.index('echo "Server is ready."')
+        follow = text.index("kiln_clients_follow")
+        self.assertLess(ready, follow)
+        self.assertLess(follow, text.index("KILN_NO_TUNNEL:-"))
 
     def test_windows_start(self):
         text = self.read("scripts", "windows", "start.bat")

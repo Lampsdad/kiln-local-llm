@@ -494,11 +494,9 @@ class Wiring(unittest.TestCase):
             return fh.read()
 
     def test_unix_start_and_stop(self):
-        for f in ("start_linux.sh", "start_mac.sh", "start_fedora.sh"):
-            with self.subTest(f):
-                text = self.read("scripts", "unix", f)
-                self.assertIn("kiln_cursor_follow", text)
-                self.assertIn("kiln_cursor_unfollow", text)
+        text = self.read("scripts", "unix", "start.sh")
+        self.assertIn("kiln_cursor_follow", text)
+        self.assertIn("kiln_cursor_unfollow", text)
         self.assertIn("kiln_cursor_unfollow", self.read("kiln.sh"))
         self.assertIn('scripts/cursor.py" "$@"', self.read("kiln.sh"))
 

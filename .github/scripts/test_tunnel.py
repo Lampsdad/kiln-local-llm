@@ -68,7 +68,7 @@ class OnlyOurs(unittest.TestCase):
 
     def start_everything(self):
         p = self.port
-        # kiln's: start_linux.sh, start_mac.sh / start_fedora.sh,
+        # kiln's: start.sh on Linux, and on macOS / Fedora,
         # cursor_tunnel.sh.
         self.tunnel("linux", "--url", "http://127.0.0.1:%d" % p)
         self.tunnel("mac", "--url", "http://localhost:%d" % p)

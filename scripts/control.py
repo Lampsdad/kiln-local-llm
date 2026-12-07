@@ -106,7 +106,7 @@ def platform_id():
 def start_script(plat):
     if plat == "windows":
         return os.path.join(ROOT, "scripts", "windows", "start.bat")
-    return os.path.join(ROOT, "scripts", "unix", "start_%s.sh" % plat)
+    return os.path.join(ROOT, "scripts", "unix", "start.sh")
 
 
 def server_port(plat):

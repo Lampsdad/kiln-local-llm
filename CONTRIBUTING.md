@@ -70,7 +70,7 @@ calling script, so those need no adjustment.
 ## Shell and batch conventions
 
 Both script families are maintained in parallel — a change to
-`scripts/unix/start_linux.sh` usually needs the matching change in
+`scripts/unix/start.sh` usually needs the matching change in
 `scripts/windows/start.bat`.
 
 - **Line endings are enforced by CI.** `.sh` must be LF, `.bat` and `.ps1`

@@ -70,7 +70,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-START="$UNIX/start_${PLATFORM}.sh"
+START="$UNIX/start.sh"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -465,8 +465,8 @@ case "$CMD" in
                 exit 1
             fi
         done
-        if [ -n "$WANT" ]; then exec env VARIANT="$WANT" "$START"; fi
-        exec "$START"
+        if [ -n "$WANT" ]; then exec env VARIANT="$WANT" "$START" "$PLATFORM"; fi
+        exec "$START" "$PLATFORM"
         ;;
     stop)
         # Only kiln's own server and tunnel, on the port the start script

@@ -2,7 +2,7 @@
 # ============================================================
 #  Resolve what to load and how big to size it.
 #
-#  Sourced by start_linux.sh / start_mac.sh / start_fedora.sh
+#  Sourced by start.sh and slurm-llama.sh
 #  AFTER lib_variants.sh, which supplies V_PREFIX / V_QUANTS /
 #  V_MTP_FILES / V_MMPROJ_FILES.
 #

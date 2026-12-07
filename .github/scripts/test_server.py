@@ -107,7 +107,7 @@ class Sandbox(unittest.TestCase):
 class OnlyOurs(Sandbox):
     def start_everything(self):
         p = self.port
-        # kiln's, as start_linux.sh and friends launch it.
+        # kiln's, as start.sh launches it.
         self.server("kiln", "--model", "m.gguf", "--port", str(p), "--host", "0.0.0.0")
         # Not kiln's: the next port, a longer port that starts with kiln's,
         # and a process that only mentions kiln's command line in its args.
@@ -225,7 +225,7 @@ class ShutdownHandler(Sandbox):
         tunnel.wait(timeout=5)
 
     def test_a_reused_tunnel_is_left_running(self):
-        # start_linux.sh leaves a tunnel that was already up, and sets
+        # start.sh on Linux leaves a tunnel that was already up, and sets
         # CF_PID empty for it.
         server = self.spawn("server", "sleep", "300")
         tunnel = self.spawn("tunnel", "sleep", "300")
@@ -281,7 +281,7 @@ class TunnelRefused(Sandbox):
 
 
 class StartScripts(unittest.TestCase):
-    SCRIPTS = ("start_linux.sh", "start_mac.sh", "start_fedora.sh")
+    SCRIPTS = ("start.sh",)
 
     def read(self, path):
         with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
@@ -323,6 +323,12 @@ class StartScripts(unittest.TestCase):
                 self.assertLess(traps[0], poll)
                 # The trap reads CF_PID before any tunnel exists.
                 self.assertLess(lines.index('CF_PID=""'), launch)
+
+    def test_each_platform_runs_the_one_script(self):
+        for plat in ("linux", "fedora", "mac"):
+            with self.subTest(plat):
+                self.assertIn('/start.sh" %s' % plat,
+                              self.read(os.path.join("scripts", "unix", "start_%s.sh" % plat)))
 
     def test_no_install_script_advice(self):
         # The front door is kiln; the install scripts are not run by hand.
