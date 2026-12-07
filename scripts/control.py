@@ -78,10 +78,6 @@ TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
 # finished job drops the cache, since that is when they do change.
 SLOW_TTL = 300
 
-# Families in the order start.bat and lib_variants.sh pick from when no
-# variant is named: stock before abliterated, big before small.
-START_ORDER = tuple(hardware.DISK_ORDER)
-
 KEEP_JOBS = 20
 
 
@@ -234,11 +230,6 @@ def _exists(name):
     return os.path.isfile(os.path.join(opencode.MODELS_DIR, name))
 
 
-def quant_of(fam_id, weights):
-    """UD-Q5_K_XL out of models/Qwen3.8-27B-UD-Q5_K_XL.gguf."""
-    return hardware.quant_of(hardware.MODELS[fam_id], weights)
-
-
 def model_rows(vram, rec_family):
     """One row per family: what is on disk, the window it would open,
     and what `kiln get` would fetch for it on this card."""
@@ -247,7 +238,7 @@ def model_rows(vram, rec_family):
         files = opencode.on_disk(fam_id)
         quant, ctx, ctx_no_mtp = "", 0, 0
         if files:
-            quant = quant_of(fam_id, files[0])
+            quant = hardware.quant_of(fam, files[0])
             ctx = opencode.planned_ctx(fam_id, files, vram)
             if files[1]:
                 ctx_no_mtp = opencode.planned_ctx(
@@ -466,8 +457,10 @@ def too_old(llama, m):
 
 
 def first_on_disk(models):
+    # In the order start.bat and lib_variants.sh pick from when no
+    # variant is named: stock before abliterated, big before small.
     have = {m["id"] for m in models if m["quant"]}
-    return next((f for f in START_ORDER if f in have), "")
+    return next((f for f in hardware.DISK_ORDER if f in have), "")
 
 
 def next_step(plat, llama, models, state, rec, clients=None,

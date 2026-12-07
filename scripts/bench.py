@@ -158,7 +158,7 @@ def setups(status):
     mtp_ok = status["llama"]["mtp"]
     by_id = {m["id"]: m for m in status["models"]}
     out = []
-    for fam_id in control.START_ORDER:
+    for fam_id in hardware.DISK_ORDER:
         m = by_id.get(fam_id)
         if not m or not m["quant"] or control.too_old(status["llama"], m):
             continue
