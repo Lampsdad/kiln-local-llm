@@ -169,6 +169,14 @@ QUANTS_27B = [
     ("UD-IQ2_S",    8371970048,  8424398848),
 ]
 
+QUANTS_DISTILL = [
+    # (name, 9B bytes, 4B bytes)
+    ("Q8_0",   9786060096, 4610579744),
+    ("Q6_K",   7558901056, 3563027744),
+    ("Q5_K_M", 6642543936, 3161425184),
+    ("Q4_K_M", 5780090176, 2783446304),
+]
+
 # What every Qwen3.8 family shares; each entry below adds its own.
 #
 #   state_mib     VRAM that does not grow with context: here the
@@ -181,8 +189,8 @@ QUANTS_27B = [
 #   min_build     llama.cpp build below which start refuses. 0: Qwen
 #                 runs on any build, and the MTP head is probed for
 #                 separately (it needs b9180)
-#   spec_sampling  --spec-draft-sampling for the MTP head, or "" for
-#                 llama.cpp's own (greedy drafts), and
+#   spec_sampling  --spec-draft-sampling for the MTP head, left out
+#                 for llama.cpp's own (greedy drafts), and
 #   spec_sampling_n_max  the n-max that goes with it. The start scripts
 #                 pass both only when the build's --help lists the flag
 #                 (b11368+), and spec_n_max without it
@@ -192,14 +200,31 @@ _QWEN = {
     "draft_mib": 512,
     "draft_ctx_bytes": 0,
     "spec_n_max": 3,        # llama.cpp's default; matches the released head
-    "spec_sampling": "",
-    "spec_sampling_n_max": 0,
     "sampling": QWEN_SAMPLING,
     "reasoning": "",
     "min_build": 0,
+    "max_ctx": 262144,
     "mtp_heads": {},
     "mmproj": {},
 }
+
+# What the stock and abliterated 27B share: everything but the weights.
+_QWEN27 = dict(_QWEN, **{
+    "params": "27B",
+    "kv_bytes": 34816,      # 16 full-attn layers
+    "state_mib": 160,       # 48 GatedDeltaNet layers, fixed state
+    "mtp_heads": QWEN_MTP_HEADS,
+    "mmproj": QWEN_MMPROJ,
+    "min_quality": 5,       # UD-IQ4_XS; see MIN_QUALITY note above
+})
+
+# What the two distills share; see the note above the 9b entry.
+_DISTILL = dict(_QWEN, **{
+    "kv_bytes": 17408,      # 8 full-attn layers
+    "state_mib": 64,        # 24 linear layers, narrower state
+    "third_party": True,
+    "min_quality": 3,       # Q4_K_M; the whole ladder is usable
+})
 
 # Draft sampling, for the stock 27B only. With --spec-draft-sampling
 # probabilistic the MTP head samples its drafts and the server accepts
@@ -221,39 +246,23 @@ _QWEN = {
 # needle passed. Measured on CUDA only, so other backends keep llama.cpp's
 # defaults, and not on the abliterated build, which keeps them too.
 MODELS = {
-    "base": dict(_QWEN, **{
+    "base": dict(_QWEN27, **{
         "label": "Qwen3.8-27B",
         "repo": "unsloth/Qwen3.8-27B-GGUF",
         "prefix": "Qwen3.8-27B",
         "alias": "qwen3.8-27b",
-        "params": "27B",
-        "kv_bytes": 34816,      # 16 full-attn layers
-        "state_mib": 160,       # 48 GatedDeltaNet layers, fixed state
-        "max_ctx": 262144,
-        "mtp_heads": QWEN_MTP_HEADS,
-        "mmproj": QWEN_MMPROJ,
         "quants": [(n, a) for n, a, _ in QUANTS_27B],
-        "min_quality": 5,       # UD-IQ4_XS; see MIN_QUALITY note above
-        "rank": 3,              # quality rank across families, high = better
         "spec_sampling": "probabilistic",
         "spec_sampling_n_max": 4,
         "non_cuda": {"spec_sampling": ""},
     }),
-    "ablit": dict(_QWEN, **{
+    "ablit": dict(_QWEN27, **{
         "label": "Qwen3.8-27B abliterated",
         "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
         "prefix": "Huihui-Qwen3.8-27B-abliterated",
         "alias": "qwen3.8-27b-abliterated",
         "uncensored": True,
-        "params": "27B",
-        "kv_bytes": 34816,
-        "state_mib": 160,
-        "max_ctx": 262144,
-        "mtp_heads": QWEN_MTP_HEADS,
-        "mmproj": QWEN_MMPROJ,
         "quants": [(n, b) for n, _, b in QUANTS_27B],
-        "min_quality": 5,
-        "rank": 3,
     }),
     # --- smaller families, for cards a 27B has no business on -------
     #
@@ -267,43 +276,21 @@ MODELS = {
     # text-only: the GGUF repos ship no mmproj and no MTP head, so
     # vision and the speculative-decoding speedup are unavailable
     # regardless of card.
-    "9b": dict(_QWEN, **{
+    "9b": dict(_DISTILL, **{
         "label": "Qwen3.8-9B distill",
         "repo": "empero-ai/Qwen3.8-9B-Distill-GGUF",
         "prefix": "Qwen3.8-9B",
         "alias": "qwen3.8-9b",
         "params": "9B",
-        "kv_bytes": 17408,      # 8 full-attn layers
-        "state_mib": 64,        # 24 linear layers, narrower state
-        "max_ctx": 262144,
-        "third_party": True,
-        "quants": [
-            ("Q8_0",   9786060096),
-            ("Q6_K",   7558901056),
-            ("Q5_K_M", 6642543936),
-            ("Q4_K_M", 5780090176),
-        ],
-        "min_quality": 3,       # Q4_K_M; the whole ladder is usable
-        "rank": 2,
+        "quants": [(n, a) for n, a, _ in QUANTS_DISTILL],
     }),
-    "4b": dict(_QWEN, **{
+    "4b": dict(_DISTILL, **{
         "label": "Qwen3.8-4B distill",
         "repo": "empero-ai/Qwen3.8-4B-Distill-GGUF",
         "prefix": "Qwen3.8-4B",
         "alias": "qwen3.8-4b",
         "params": "4B",
-        "kv_bytes": 17408,
-        "state_mib": 64,
-        "max_ctx": 262144,
-        "third_party": True,
-        "quants": [
-            ("Q8_0",   4610579744),
-            ("Q6_K",   3563027744),
-            ("Q5_K_M", 3161425184),
-            ("Q4_K_M", 2783446304),
-        ],
-        "min_quality": 3,
-        "rank": 1,
+        "quants": [(n, b) for n, _, b in QUANTS_DISTILL],
     }),
 }
 
