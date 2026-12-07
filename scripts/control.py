@@ -617,31 +617,18 @@ def build_args(req):
     if (no_mtp or local) and action != "start":
         raise ValueError("no_mtp and local are start options")
 
-    fixed = {
-        "setup": ["setup"],
-        "update": ["update"],
-        "stop": ["stop"],
-        "key-rotate": ["key", "rotate"],
-        "opencode": ["opencode"],
-        "pi": ["pi"],
-        # Never waits: with Cursor open, the change is made once it closes.
-        "cursor": ["cursor", "--no-wait"],
-        "self-update": ["self-update"],
-        "self-update-check": ["self-update", "--check"],
-    }
-    if action in fixed:
-        if variant:
-            raise ValueError("%s takes no variant" % action)
-        return list(fixed[action]), {}
-    if action == "get":
-        return (["get", variant] if variant else ["get"]), {}
+    if action not in ACTIONS:
+        raise ValueError("unknown action")
+    args = list(ACTIONS[action][0])
     if action == "start":
         # Always named: with none, Windows opens an interactive picker.
         if not variant:
             raise ValueError("start needs a variant")
-        args = ["start", variant] + (["--no-mtp"] if no_mtp else [])
+        args += [variant] + (["--no-mtp"] if no_mtp else [])
         return args, ({"KILN_NO_TUNNEL": "1"} if local else {})
-    raise ValueError("unknown action")
+    if variant and action != "get":
+        raise ValueError("%s takes no variant" % action)
+    return args + ([variant] if variant else []), {}
 
 
 def allowed(action, plat):
@@ -650,18 +637,22 @@ def allowed(action, plat):
     return not (action == "update" and plat != "windows")
 
 
-TITLES = {
-    "setup": "Install llama.cpp",
-    "update": "Upgrade llama.cpp",
-    "get": "Download %s",
-    "start": "Start %s",
-    "stop": "Stop the server",
-    "key-rotate": "Rotate the API key",
-    "opencode": "Set up OpenCode",
-    "pi": "Set up pi",
-    "cursor": "Set up Cursor",
-    "self-update": "Update kiln",
-    "self-update-check": "Check for a kiln update",
+# action: (kiln arguments, job title). Only get and start take a
+# variant, which the title names where it says %s.
+ACTIONS = {
+    "setup": (["setup"], "Install llama.cpp"),
+    "update": (["update"], "Upgrade llama.cpp"),
+    "get": (["get"], "Download %s"),
+    "start": (["start"], "Start %s"),
+    "stop": (["stop"], "Stop the server"),
+    "key-rotate": (["key", "rotate"], "Rotate the API key"),
+    "opencode": (["opencode"], "Set up OpenCode"),
+    "pi": (["pi"], "Set up pi"),
+    # Never waits: with Cursor open, the change is made once it closes.
+    "cursor": (["cursor", "--no-wait"], "Set up Cursor"),
+    "self-update": (["self-update"], "Update kiln"),
+    "self-update-check": (["self-update", "--check"],
+                          "Check for a kiln update"),
 }
 
 
@@ -672,7 +663,8 @@ def title_for(req):
              else "the recommended build")
     if req.get("no_mtp"):
         label += " without MTP"
-    return TITLES[action] % label if "%s" in TITLES[action] else TITLES[action]
+    title = ACTIONS[action][1]
+    return title % label if "%s" in title else title
 
 
 # ---------------------------------------------------------------
