@@ -625,7 +625,7 @@ class Sizing(unittest.TestCase):
 
 class Quants(unittest.TestCase):
     def test_the_menu_default_is_the_quant_recommend_picks(self):
-        # download.bat's menu marks one row as the default. Pinned to a family
+        # The Windows download menu marks one row as the default. Pinned to a family
         # on a small card, that must be the quant --recommend --family picks,
         # not no row at all.
         for vram in (CARD_16, CARD_32):
