@@ -170,35 +170,36 @@ def unix():
 # ── Windows ─────────────────────────────────────────────────
 # What lib_variants.bat accepted, in any case, when hardware.py did not.
 ALIASES = {"base": "base", "stock": "base", "ablit": "ablit", "abliterated": "ablit"}
-BUILDS = ("base", "ablit", "9b", "4b", "gemma-31b", "gemma-26b", "gemma-12b",
-          "gemma-e4b", "inkling-mini", "qwen4-35b", "qwen4-35b-ablit", "inkling-mini-ablit")
+# Menu order, the same as launch.bat's: choice N is BUILDS[N-1].
+BUILDS = ("qwen4-35b", "qwen4-35b-ablit", "base", "ablit", "9b", "4b",
+          "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
+          "inkling-mini", "inkling-mini-ablit")
+# The first six are marked with the recommendation; these follow them.
 BUILD_MENU = """\
-    [5] Gemma 4 31B              Google, dense, 32 GB and up
-    [6] Gemma 4 26B-A4B          Google, MoE with 4B active, fast
-    [7] Gemma 4 12B              Google, dense, 12-16 GB
-    [8] Gemma 4 E4B              Google, small, weak at tool calls
-    [9] Inkling 2 Mini           Thinking Machines, MoE, 24 GB and up
-   [10] Qwen4-35B-A3B            Qwen's newest, MoE, 32 GB and up
-   [11] Qwen4-35B-A3B abliterated  refusal behaviour removed
+    [7] Gemma 4 31B              Google, dense, 32 GB and up
+    [8] Gemma 4 26B-A4B          Google, MoE with 4B active, fast
+    [9] Gemma 4 12B              Google, dense, 12-16 GB
+   [10] Gemma 4 E4B              Google, small, weak at tool calls
+   [11] Inkling 2 Mini           Thinking Machines, MoE, 24 GB and up
    [12] Inkling 2 Mini abliterated  refusal behaviour removed
 
      * = fits this machine best
 
-  3 and 4 are Empero's distillations of Qwen3.8-2.4T-A95B into
+  1 and 2 are Qwen4-35B-A3B, stock and abliterated: MTP head and
+  vision, and they need llama.cpp b13005 or newer. The two share
+  the MTP head and the vision projector.
+
+  5 and 6 are Empero's distillations of Qwen3.8-2.4T-A95B into
   the smaller Qwen3.5 architectures. They are NOT Qwen releases
   and have no MTP head and no vision tower, but they beat a 27B
   crushed into 2 bits on a small card.
 
-  5 to 8 are Gemma 4, which kiln never picks on its own. Each has
+  7 to 10 are Gemma 4, which kiln never picks on its own. Each has
   an MTP head and vision, and needs llama.cpp b11059 or newer.
 
-  9 and 12 are Inkling 2 Mini, stock and abliterated, also opt-in:
+  11 and 12 are Inkling 2 Mini, stock and abliterated, also opt-in:
   vision, no MTP head, and they need llama.cpp b12942 or newer.
   The two share a vision projector.
-
-  10 and 11 are Qwen4-35B-A3B, stock and abliterated, also opt-in:
-  MTP head and vision, and they need llama.cpp b13005 or newer.
-  The two share the MTP head and the vision projector.
 """
 # No %-formatting in the one-liner: download.bat once ran it with
 # cmd.exe's own %VAR% substitution, and runs the same text today.
@@ -289,12 +290,14 @@ def windows(want):
     say(RULE, "")
 
     if not want:
-        marks = ["*" if plan["REC_FAMILY"] == f else " " for f in BUILDS[:4]]
+        marks = ["*" if plan["REC_FAMILY"] == f else " " for f in BUILDS[:6]]
         say(" Which build?", "",
-            "  %s [1] Qwen3.8-27B              stock Qwen release" % marks[0],
-            "  %s [2] Qwen3.8-27B abliterated  refusal behaviour removed" % marks[1],
-            "  %s [3] Qwen3.8-9B distill       third-party, text-only" % marks[2],
-            "  %s [4] Qwen3.8-4B distill       third-party, text-only" % marks[3])
+            "  %s [1] Qwen4-35B-A3B            Qwen's newest, MoE, 32 GB and up" % marks[0],
+            "  %s [2] Qwen4-35B-A3B abliterated  refusal behaviour removed" % marks[1],
+            "  %s [3] Qwen3.8-27B              stock Qwen release" % marks[2],
+            "  %s [4] Qwen3.8-27B abliterated  refusal behaviour removed" % marks[3],
+            "  %s [5] Qwen3.8-9B distill       third-party, text-only" % marks[4],
+            "  %s [6] Qwen3.8-4B distill       third-party, text-only" % marks[5])
         sys.stdout.write(BUILD_MENU + "\n")
         choice = ask("Enter choice [1-12] (default=recommended): ")
         if not choice:

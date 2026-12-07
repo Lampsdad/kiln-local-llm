@@ -42,6 +42,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Qwen4-35B-A3B heads every model list.** The TUI, both status
+  boards, `kiln help`, OpenCode and pi list it first. In the Windows
+  picker and the `kiln get` menu it is now choices 1 and 2, so every
+  other number moved down by two: the 27B is 3, Gemma 4 is 7 to 10,
+  and Inkling 2 Mini is 11 and 12. With several models on disk, a bare
+  `kiln start` on macOS and Linux runs Qwen4 first. The Windows board
+  always shows a Qwen4 row, even before it is downloaded.
 - **The top level holds only what you need to start.** The changelog,
   contributing guide, security policy and NOTES.md moved into `docs/`,
   and the wordmark into `scripts/banner.txt`. What is left at the top is

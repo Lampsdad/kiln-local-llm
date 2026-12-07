@@ -925,6 +925,11 @@ def set_backend(cuda):
 
 set_backend(backend_is_cuda())
 
+# Qwen4 leads every list kiln prints: the TUI, the status boards,
+# OpenCode and pi follow the registry's order. The others keep theirs.
+for _fid in [f for f in MODELS if MODELS[f]["group"] != "qwen4"]:
+    MODELS[_fid] = MODELS.pop(_fid)
+
 # Order families are tried in: best first. Only these are ever picked
 # for you.
 FAMILY_ORDER = ["base", "9b", "4b"]
@@ -942,12 +947,12 @@ SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
 
 # The family `kiln start` runs when none is named and several are on
 # disk: best first, so it is the one you would have picked by hand.
-# Qwen3.8 first: Gemma, Inkling and Qwen4 are opt-in, so each runs on
-# its own only when it is all there is.
-DISK_ORDER = ["base", "ablit", "9b", "4b",
+# Qwen4 first, then Qwen3.8. Gemma and Inkling are opt-in, so each
+# runs on its own only when it is all there is.
+DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
+              "base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-              "inkling-mini", "inkling-mini-ablit",
-              "qwen4-35b", "qwen4-35b-ablit"]
+              "inkling-mini", "inkling-mini-ablit"]
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README

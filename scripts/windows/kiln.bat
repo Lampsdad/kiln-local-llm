@@ -134,6 +134,8 @@ call :row "GPU"          "%ST_GPU_S%"
 call :row "profile"      "%ST_TIER_S%"
 call :row "disk free"    "%ST_FREE_S%"
 call :rule
+call :row "Qwen4-35B-A3B" "%ST_Q4_S%"
+if defined ST_Q4A_S call :row " abliterated" "%ST_Q4A_S%"
 call :row "Qwen3.8-27B"  "%ST_BASE_S%"
 call :row " abliterated" "%ST_ABL_S%"
 call :row " 9B distill"  "%ST_9B_S%"
@@ -141,8 +143,6 @@ call :row " 4B distill"  "%ST_4B_S%"
 if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
 if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
 if defined ST_INKA_S call :row " abliterated" "%ST_INKA_S%"
-if defined ST_Q4_S call :row "Qwen4-35B-A3B" "%ST_Q4_S%"
-if defined ST_Q4A_S call :row " abliterated" "%ST_Q4A_S%"
 call :row "shared files" "%ST_SHARED_S%"
 call :rule
 call :row "server"       "%ST_RUN_S%"
@@ -302,11 +302,10 @@ if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
 if defined Q_INKA set "ST_INKA_S=%C_OK%!Q_INKA!%C_0%"
 if defined ST_INKA_S if not defined ST_INK_S set "ST_INK_S=%C_MU%not downloaded%C_0%"
 
-:: Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
-:: mmproj-Qwen4-*, and no Qwen3.8 file starts with Qwen4. The wildcard
-:: also finds the abliterated build (Qwen4-35B-A3B-Uncensored-*), which
-:: gets the row under it. With only that one on disk the stock row says
-:: "not downloaded", so the abliterated row is not read as Inkling's.
+:: Qwen4 leads the board, so its stock row is always there; the
+:: abliterated build (Qwen4-35B-A3B-Uncensored-*) gets the row under it
+:: once it is on disk. Its heads and projector are mtp-Qwen4-* and
+:: mmproj-Qwen4-*, and no Qwen3.8 file starts with Qwen4.
 set "ST_Q4_S="
 set "ST_Q4A_S="
 set "Q_Q4="
@@ -317,7 +316,12 @@ if exist "models\Qwen4-35B-A3B-*.gguf" (
 )
 if defined Q_Q4 set "ST_Q4_S=%C_OK%!Q_Q4!%C_0%"
 if defined Q_Q4A set "ST_Q4A_S=%C_OK%!Q_Q4A!%C_0%"
-if defined ST_Q4A_S if not defined ST_Q4_S set "ST_Q4_S=%C_MU%not downloaded%C_0%"
+:: ST_Q4_ON: either build is on disk, for the checks below; the row
+:: itself is there either way.
+set "ST_Q4_ON="
+if defined Q_Q4 set "ST_Q4_ON=1"
+if defined Q_Q4A set "ST_Q4_ON=1"
+if not defined ST_Q4_S set "ST_Q4_S=%C_MU%not downloaded%C_0%"
 
 :: Both builds share these two, so they are their own row rather
 :: than being counted against either one.
@@ -367,13 +371,13 @@ if "%ST_RUN%"=="1" if exist "%CF_LOG%" (
 :: the step that unblocks the rest.
 if "%ST_BIN%"=="0" set "ST_NEXT=%C_AC%kiln setup%C_0%    install llama.cpp and cloudflared"
 if not defined ST_NEXT if "%ST_MTP%"=="0" set "ST_NEXT=%C_AC%kiln update%C_0%   upgrade llama.cpp for MTP speculative decoding"
-if not defined ST_NEXT if not defined Q_BASE if not defined Q_ABL if not defined Q_9B if not defined Q_4B if not defined ST_GEMMA_S if not defined ST_INK_S if not defined ST_Q4_S set "ST_NEXT=%C_AC%kiln get%C_0%      download the weights kiln hardware recommends"
+if not defined ST_NEXT if not defined Q_BASE if not defined Q_ABL if not defined Q_9B if not defined Q_4B if not defined ST_GEMMA_S if not defined ST_INK_S if not defined ST_Q4_ON set "ST_NEXT=%C_AC%kiln get%C_0%      download the weights kiln hardware recommends"
 :: Gemma 4, Inkling 2 Mini and Qwen4 refuse to start on a build older
 :: than their minimum. Newest minimum first: Qwen4, Inkling, Gemma.
 set "V_MIN_BUILD=0"
 set "NEED_LABEL="
-if defined ST_Q4_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
-if defined ST_Q4_S set "NEED_LABEL=Qwen4-35B-A3B"
+if defined ST_Q4_ON if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
+if defined ST_Q4_ON set "NEED_LABEL=Qwen4-35B-A3B"
 if not defined NEED_LABEL if defined ST_INK_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant inkling-mini 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if not defined NEED_LABEL if defined ST_INK_S set "NEED_LABEL=Inkling 2 Mini"
 if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
@@ -702,6 +706,9 @@ echo   %C_AC%path%C_0%  [--remove]        put kiln on PATH, so it runs from any 
 echo                           ^(setup does this; %C_AC%--remove%C_0% undoes it^)
 echo.
 echo  %C_HL%Variants:%C_0%
+echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
+echo   %C_AC%qwen4-35b-ablit%C_0%         32 GB and up, stock or abliterated.
+echo                           Needs llama.cpp b13005+.
 echo   %C_AC%base ablit 9b 4b%C_0%        Qwen3.8: 27B, 27B abliterated, 9B and 4B
 echo                           distills. kiln picks from these for you.
 echo   %C_AC%gemma-31b gemma-26b%C_0%     Gemma 4: 31B dense, 26B-A4B MoE, 12B and
@@ -709,9 +716,6 @@ echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
 echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
 echo   %C_AC%inkling-mini-ablit%C_0%      and up on NVIDIA, stock or abliterated. Opt-in.
 echo                           Needs llama.cpp b12942+.
-echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
-echo   %C_AC%qwen4-35b-ablit%C_0%         32 GB and up, stock or abliterated. Opt-in.
-echo                           Needs llama.cpp b13005+.
 echo.
 echo  %C_MU%With no command, kiln opens the TUI.%C_0%
 echo  %C_MU%kiln status prints the status board.%C_0%

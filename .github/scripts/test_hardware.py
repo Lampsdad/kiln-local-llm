@@ -247,7 +247,7 @@ class Registry(unittest.TestCase):
         # have a compute buffer that grows with context, sized for one
         # ubatch, so they launch at that one.
         pinned = [f for f in M if keys(["--variant", f])["V_UBATCH"]]
-        self.assertEqual(pinned, INKLING + QWEN4)
+        self.assertEqual(sorted(pinned), sorted(INKLING + QWEN4))
         for fid in M:
             if fid not in pinned:
                 self.assertEqual(hardware.ctx_bytes(M[fid]), M[fid]["kv_bytes"])
@@ -302,7 +302,7 @@ class OptIn(unittest.TestCase):
             open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
             self.assertEqual(pick(), "4b")
 
-    def test_disk_pick_runs_qwen4_only_when_alone(self):
+    def test_disk_pick_runs_qwen4_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
@@ -311,14 +311,17 @@ class OptIn(unittest.TestCase):
                           "mmproj-Qwen4-35B-A3B-Q8_0.gguf"):
                 open(os.path.join(tmp, extra), "w").close()
             self.assertEqual(pick(), "")
+            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
+            open(os.path.join(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+            self.assertEqual(pick(), "base")
+            # Qwen4 heads every list, so it runs ahead of the others.
             for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
                 open(os.path.join(tmp, name), "w").close()
             self.assertEqual(pick(), "qwen4-35b")
-            # Opt-in: Inkling, then Qwen3.8, come first.
-            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
-            self.assertEqual(pick(), "inkling-mini")
-            open(os.path.join(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
-            self.assertEqual(pick(), "base")
+
+    def test_qwen4_heads_the_registry(self):
+        self.assertEqual(list(M)[:2], ["qwen4-35b", "qwen4-35b-ablit"])
+        self.assertEqual(hardware.DISK_ORDER[:2], ["qwen4-35b", "qwen4-35b-ablit"])
 
     def test_disk_pick_takes_stock_qwen4_over_abliterated(self):
         # As for Qwen3.8: stock first. The abliterated file starts with

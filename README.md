@@ -219,6 +219,7 @@ to do next. On Windows it looks like this:
   profile        32 GB (RTX 5090)  runs base UD-Q5_K_XL at 112K ctx
   disk free      392 GB  on C:
  ------------------------------------------------------------
+  Qwen4-35B-A3B  not downloaded
   Qwen3.8-27B    UD-Q5_K_XL
    abliterated   UD-Q5_K_XL
    9B distill    not downloaded
@@ -266,8 +267,8 @@ Every step is also a verb, if you would rather drive it yourself:
 
 A bare `kiln start` on Windows opens a picker that defaults to what
 `kiln hardware` recommends. On macOS and Linux it runs
-the best model already on disk: Qwen3.8 first, then Gemma 4, Inkling 2
-Mini and Qwen4.
+the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4
+and Inkling 2 Mini.
 
 `kiln setup` puts `kiln` on your PATH. It writes a small `kiln.cmd`
 into `%USERPROFILE%\.local\bin` and adds that folder to your user PATH,
@@ -502,7 +503,7 @@ default.
 Two variants of the 27B are wired up. On Windows, a bare `kiln start`
 lists both in its picker, marks which are on disk, and downloads the
 one you pick; on macOS and Linux it runs whichever is on disk, the
-stock one when both are. (The smaller distills are
+stock one when both are, unless Qwen4 is on disk too. (The smaller distills are
 [above](#the-smaller-models), and Gemma 4, Inkling 2 Mini and
 Qwen4-35B-A3B are [below](#gemma-4-opt-in).)
 
@@ -547,7 +548,8 @@ what the tuning numbers below were measured on.
 Google's [Gemma 4](https://huggingface.co/collections/google/gemma-4)
 is wired up as a second model line. **kiln never picks it for you.**
 `kiln hardware` and a bare `kiln get` stay on Qwen3.8. On macOS and
-Linux so does a bare `kiln start` while any Qwen3.8 model is on disk;
+Linux so does a bare `kiln start` while any Qwen4 or Qwen3.8 model is
+on disk;
 with only Gemma downloaded, that is what it runs. On Windows a bare
 `kiln start` opens the picker, which defaults to Qwen3.8. Otherwise
 Gemma runs when you name it, and `kiln get` sizes it to this GPU like
@@ -636,7 +638,7 @@ Thinking Machines' [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkl
 26B mixture of experts with 3.4B parameters active per token, and it
 takes images. Like Gemma, **kiln never picks it for you**: a bare `kiln
 get` never fetches it. On macOS and Linux a bare `kiln start` runs it
-only when no Qwen3.8 or Gemma model is on disk, and on Windows it
+only when no Qwen4, Qwen3.8 or Gemma model is on disk, and on Windows it
 opens the picker. Otherwise it runs when you name it, and `kiln get`
 sizes it to this GPU like any other model. The `-ablit` id is the
 abliterated one:
@@ -805,10 +807,11 @@ Qwen's [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)
 mixture of experts with 3B parameters active per token. It has an MTP
 head and takes images, and its native window is 1M tokens. Like
 Gemma and Inkling, **kiln never picks it for you**: a bare `kiln get`
-never fetches it. On macOS and Linux a bare `kiln start` runs it only
-when it is the only model on disk, and on Windows it opens the picker.
-Otherwise it runs when you name it, and `kiln get` sizes it to this
-GPU like any other model. The `-ablit` id is the abliterated one:
+never fetches it. It heads every model list, though, so once it is on
+disk a bare `kiln start` on macOS and Linux runs it ahead of the
+others; on Windows it is the picker's first choice. Otherwise it runs
+when you name it, and `kiln get` sizes it to this GPU like any other
+model. The `-ablit` id is the abliterated one:
 
 ```bat
 kiln get qwen4-35b

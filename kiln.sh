@@ -100,10 +100,9 @@ need_py() {
     exit 1
 }
 
-# Every family the registry knows. Qwen3.8 is what kiln picks for
-# you; Gemma 4, Inkling 2 Mini and Qwen4 run when named, or when one
-# of them is all that is on disk.
-VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit, qwen4-35b, qwen4-35b-ablit"
+# Every family the registry knows, in its order. Gemma 4 and Inkling
+# 2 Mini run when named, or when one of them is all that is on disk.
+VARIANTS="qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -218,6 +217,20 @@ status() {
 
     printf ' %s\n' '------------------------------------------------------------'
     local found=0 f n
+    # Qwen4 first, as in every list. Its heads and projector are
+    # mtp-Qwen4-* and mmproj-Qwen4-*, and Qwen3.8's never start Qwen4.
+    # The abliterated files start Qwen4-35B-A3B- too, so the stock
+    # glob skips them and they get their own row.
+    local qwen4=0
+    for f in ./models/Qwen4-35B-A3B-*.gguf; do
+        case "$f" in */Qwen4-35B-A3B-Uncensored-*) continue ;; esac
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$n"; found=1; qwen4=1
+    done
+    for f in ./models/Qwen4-35B-A3B-Uncensored-*.gguf; do
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " abliterated" "$n"; found=1; qwen4=1
+    done
     for f in ./models/Qwen3.8-27B-*.gguf; do
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
         printf '  %-14s %s\n' "Qwen3.8-27B" "$n"; found=1
@@ -254,20 +267,6 @@ status() {
     for f in ./models/Inkling-2-Mini-abliterated-*.gguf; do
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
         printf '  %-14s %s\n' " abliterated" "$n"; found=1; inkling=1
-    done
-    # Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
-    # mmproj-Qwen4-*, and Qwen3.8's files never start with Qwen4.
-    # The abliterated files start Qwen4-35B-A3B- too, so the stock
-    # glob skips them and they get their own row.
-    local qwen4=0
-    for f in ./models/Qwen4-35B-A3B-*.gguf; do
-        case "$f" in */Qwen4-35B-A3B-Uncensored-*) continue ;; esac
-        [ -e "$f" ] && n="$(weights_label "$f")" || continue
-        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$n"; found=1; qwen4=1
-    done
-    for f in ./models/Qwen4-35B-A3B-Uncensored-*.gguf; do
-        [ -e "$f" ] && n="$(weights_label "$f")" || continue
-        printf '  %-14s %s\n' " abliterated" "$n"; found=1; qwen4=1
     done
     [ "$found" = 0 ] && printf '  %-14s %s\n' "weights" "none         ./kiln.sh get"
 
@@ -410,6 +409,9 @@ usage() {
  prints a short reason and then the status board.
 
  Variants:
+   qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
+   qwen4-35b-ablit        32 GB and up, stock or abliterated.
+                          Needs llama.cpp b13005+.
    base ablit 9b 4b       Qwen3.8: 27B, 27B abliterated, 9B and 4B
                           distills. kiln picks from these for you.
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
@@ -417,9 +419,6 @@ usage() {
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
    inkling-mini-ablit     and up on NVIDIA, 32 GB elsewhere, stock or
                           abliterated. Opt-in. Needs llama.cpp b12942+.
-   qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
-   qwen4-35b-ablit        32 GB and up, stock or abliterated. Opt-in.
-                          Needs llama.cpp b13005+.
 
 USAGE
 }
