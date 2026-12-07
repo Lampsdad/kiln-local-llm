@@ -680,8 +680,8 @@ echo   %C_AC%update%C_0%                  upgrade llama.cpp, needed for MTP
 echo   %C_AC%get%C_0%   [VARIANT^|both]    download weights; no argument takes the
 echo                           build this GPU is sized for
 echo   %C_AC%start%C_0% [VARIANT]         serve a model; no argument opens the picker
-echo                           add %C_AC%--no-mtp%C_0% to trade the draft head for
-echo                           208K context instead of 119K ^(slower generation^)
+echo                           add %C_AC%--no-mtp%C_0% to trade the MTP head for a
+echo                           larger context window ^(slower generation^)
 echo   %C_AC%stop%C_0%                    stop the server and the tunnel
 echo   %C_AC%key%C_0%   [show^|rotate^|set] manage the API key
 echo   %C_AC%hardware%C_0%                what this GPU can run, and at what context

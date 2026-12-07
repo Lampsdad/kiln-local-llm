@@ -110,6 +110,14 @@ def unix():
     if build_too_old(vid):
         return 1
     quant = env.get("QUANT", "")
+    # A quant this model does not have would fetch a file that is not
+    # there. Since Qwen4 became the pick on 32 GB, QUANT= on its own
+    # often means the 27B's quants, so say how to name that model.
+    if quant and quants and quant not in quants.split():
+        say(" %s has no %s quant; it has %s." % (env.get("V_LABEL") or vid, quant, quants))
+        if vid != "base":
+            say(" For the Qwen3.8 27B, name it too:  VARIANT=base QUANT=%s ./kiln.sh get" % quant)
+        return 1
     got = kv("--recommend", "--family", vid, *(["--quant", quant] if quant else []))
     plan.update((k, v) for k, v in got.items() if k in plan)
     quant = quant or plan["REC_QUANT"]

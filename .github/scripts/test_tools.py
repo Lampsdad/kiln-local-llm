@@ -63,7 +63,8 @@ class Checks(Sandbox):
         os.chmod("llama-bin/llama-perplexity", 0o755)
         rc, out = self.quiet(tools.quality, False, True)
         self.assertEqual(rc, 1, out)
-        self.assertIn("QUANT=Q8_0 ./kiln.sh get", out)
+        # VARIANT=base: a bare get is Qwen4 on a 32 GB NVIDIA card.
+        self.assertIn("VARIANT=base QUANT=Q8_0 ./kiln.sh get", out)
 
 
 @unittest.skipIf(sys.platform == "win32", "the Unix clean runs df and rm")

@@ -258,10 +258,11 @@ def quality(win, check):
             say(RULE, " Missing reference model: " + ref, "",
                 " KL-divergence needs a near-lossless baseline to compare")
             if win:
-                say(" against. Download Q8_0 (29 GB) via option [5] in",
-                    " kiln get, then re-run this script.", RULE)
+                say(" against. Download Q8_0 (29 GB): run kiln get base and",
+                    " pick Q8_0 from its quant menu, then re-run this script.", RULE)
             else:
-                say(" against. Download Q8_0 (29 GB) with:", "", "   QUANT=Q8_0 ./kiln.sh get", "",
+                say(" against. Download Q8_0 (29 GB) with:", "",
+                    "   VARIANT=base QUANT=Q8_0 ./kiln.sh get", "",
                     " then re-run this script.", RULE)
             return 1
         return 0

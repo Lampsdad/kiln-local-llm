@@ -2,8 +2,9 @@
 # Download model weights, sized to the machine present. The steps are
 # in scripts/download.py.
 #
-#    QUANT=UD-Q4_K_XL ./kiln.sh get     # override the quant
-#    VARIANT=ablit    ./kiln.sh get     # override the build
+#    QUANT=Q8_0 ./kiln.sh get           # override the quant
+#    VARIANT=ablit ./kiln.sh get        # override the model
+#    VARIANT=base QUANT=UD-Q4_K_XL ./kiln.sh get    # both
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/../.."
