@@ -662,6 +662,15 @@ def wrap(text, indent=""):
     return textwrap.wrap(text, width=62, subsequent_indent=indent)
 
 
+def apply(change, wait):
+    db = change["db"]
+    if cursor_running(db) and not (wait and wait_here(db)):
+        later(change)
+        return False
+    perform(change)
+    return True
+
+
 def cmd_connect(db, url, dry, wait):
     tunnel, facts = live_server() if not url else ("", served())
     url = normalize(url) if url else tunnel
@@ -704,8 +713,7 @@ def cmd_connect(db, url, dry, wait):
     save_record(rec)
     pick = ("its chat starts on %s." % serving if serving else
             "pick %s in its model menu." % " or ".join(models))
-    if cursor_running(db) and not (wait and wait_here(db)):
-        later(change)
+    if not apply(change, wait):
         # Numbered, because it is the one place a step is easy to miss:
         # Cursor writes its settings back when it quits, so kiln can
         # only make the change after that. The key goes in first, while
@@ -720,7 +728,6 @@ def cmd_connect(db, url, dry, wait):
         if new_key:
             lines = []
     else:
-        perform(change)
         say(["Done. Open Cursor: " + pick])
     if lines:
         print()
@@ -737,6 +744,9 @@ def cmd_follow(url):
     rec = load_record()
     if not rec or not rec.get("db"):
         return 0
+    if url is None:
+        apply({"op": "disconnect", "db": local_path(rec["db"])}, wait=False)
+        return 0
     url = normalize(url)
     db = local_path(rec["db"])
     info = served()
@@ -747,27 +757,12 @@ def cmd_follow(url):
     if lines:
         save_record(rec)
     what = "this tunnel" + (" and %s" % serving if serving else "")
-    if cursor_running(db):
-        later(change)
+    if not apply(change, wait=False):
         say(["Cursor is open: it will use %s once you quit" % what,
              "and reopen it."])
     else:
-        perform(change)
         say(["Cursor now points at %s." % what])
     say(lines)
-    return 0
-
-
-def cmd_unfollow():
-    rec = load_record()
-    if not rec or not rec.get("db"):
-        return 0
-    db = local_path(rec["db"])
-    change = {"op": "disconnect", "db": db}
-    if cursor_running(db):
-        later(change)
-    else:
-        perform(change)
     return 0
 
 
@@ -778,12 +773,10 @@ def cmd_off(db, wait):
         return 0
     db = local_path(rec.get("db") or db)
     change = {"op": "disconnect", "db": db, "off": True}
-    if cursor_running(db) and not (wait and wait_here(db)):
-        later(change)
+    if not apply(change, wait):
         print(" Cursor is open, so its settings go back the moment it "
               "closes.")
     else:
-        perform(change)
         print(" Cursor has its own settings back, and kiln no longer "
               "follows the tunnel.")
     return 0
@@ -851,7 +844,7 @@ def main(argv=None):
         if args.follow:
             return cmd_follow(args.follow)
         if args.unfollow:
-            return cmd_unfollow()
+            return cmd_follow(None)
         if args.apply_pending:
             return apply_pending()
 
