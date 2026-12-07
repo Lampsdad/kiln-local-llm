@@ -190,8 +190,11 @@ set REC_QUANT=
 set REC_CTX=0
 
 call "%~dp0lib_python.bat"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do set "%%A=%%B"
-if not defined PY_EXE goto :sized
+set "HW_KEYS="
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do (set "%%A=%%B"& set "HW_KEYS=1")
+:: No Python, or hardware.py printed nothing (it failed): llama.cpp
+:: sizes the window, where probe_hardware.ps1 used to step in.
+if not defined HW_KEYS goto :sized
 
 if "%CORES%"=="0" set CORES=8
 
