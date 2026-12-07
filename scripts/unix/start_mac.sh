@@ -99,6 +99,10 @@ until printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
     fi
 done
 echo "Server is ready."
+# A reason left by the last start that had no tunnel; this one may.
+rm -f "$KILN_TUNNEL_ERROR"
+# OpenCode and pi start on this model, where kiln has set them up.
+kiln_clients_follow
 
 # ── start cloudflared tunnel ─────────────────────────────────
 # KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
@@ -134,8 +138,7 @@ echo "============================================================"
 if [ -n "$TUNNEL_URL" ]; then
     echo " Base URL: $TUNNEL_URL/v1"
 else
-    echo " WARNING: the tunnel URL has not appeared. Check $CF_LOG."
-    echo " Local URL: http://localhost:$PORT/v1"
+    kiln_tunnel_failed "$CF_LOG" "$PORT"
 fi
 echo
 echo " API key (paste into Cursor's OpenAI API Key field):"

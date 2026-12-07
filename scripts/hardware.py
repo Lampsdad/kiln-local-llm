@@ -622,44 +622,90 @@ MODELS.update({
 INKLING_SAMPLING = "--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0"
 INKLING_REPO = "ggml-org/Inkling-2-Mini-GGUF"
 
+# What both Inkling builds share: everything but the weights.
+_INKLING = {
+    "group": "inkling",
+    "params": "26B-A3B",
+    "uncensored": False,
+    "kv_bytes": 17408,
+    # On CUDA. Every other backend still builds the bias in full.
+    "ubatch": 1024,
+    "ubatch_ctx_bytes": 10,
+    "non_cuda": {"ubatch": 256, "ubatch_ctx_bytes": 200},
+    "state_mib": 176,
+    "max_ctx": 262144,
+    "draft_mib": 0,
+    "draft_ctx_bytes": 0,
+    "spec_n_max": 3,
+    "effort": "medium",
+    "sampling": INKLING_SAMPLING,
+    "reasoning": "",
+    "min_build": 12942,
+    "mtp_heads": {},
+    # Already named for the model, so nothing collides.
+    "mmproj": {
+        "bf16": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-BF16.gguf",
+                       641805984),
+        "q8_0": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-Q8_0.gguf",
+                       345910944),
+    },
+    "min_quality": 1,       # IQ4_NL; both are usable
+}
+
+# --- Inkling 2 Mini abliterated ----------------------------------
+#
+# mrfakename's directional ablation, chosen for the reason huihui-ai
+# was for Qwen: its Q8_0 and IQ4_NL are ggml-org's own two files with
+# the edit applied in place. Only the 34 edited tensors were
+# requantized, each to its original type, and nothing else changed.
+# So the byte sizes below equal the stock ones, and read 2026-11-23
+# (repo commit 686fa05) the header of each matched ggml-org's: every
+# metadata key, the chat template, and the whole tensor table (name,
+# shape, type and offset). The arithmetic and launch flags above
+# apply unchanged.
+#
+# The edit removes one refusal direction from the residual-stream
+# writes: attn_output on layers 8-23 and the expert down-projections
+# on 6-23, so it reaches every pass of the looped core. Layers 0-5,
+# the router, the loop controllers, the embeddings and the vision
+# projector are untouched. Its projectors are byte-identical to
+# ggml-org's (same sha256), so both builds load the same two files
+# from INKLING_REPO, and whichever build is fetched second downloads
+# weights only.
+#
+# Publisher's own numbers, Q8_0, greedy, 100 held-out harmful
+# prompts: refusals 100 -> 1 in chat and 76 -> 0 in think mode, with
+# a first-token KL of 0.116 on harmless prompts. Nobody has measured
+# its coding or tool calling. The repo's UD quants are left out: they
+# keep the experts in NVFP4 and need llama.cpp #32704.
+INKLING_ABLIT_REPO = "mrfakename/Inkling-2-Mini-abliterated-GGUF"
+
 MODELS.update({
-    "inkling-mini": {
-        "group": "inkling",
+    "inkling-mini": dict(_INKLING, **{
         "label": "Inkling 2 Mini",
         "repo": INKLING_REPO,
         "prefix": "Inkling-2-Mini",
         "alias": "inkling-2-mini",
-        "params": "26B-A3B",
-        "uncensored": False,
-        "kv_bytes": 17408,
-        # On CUDA. Every other backend still builds the bias in full.
-        "ubatch": 1024,
-        "ubatch_ctx_bytes": 10,
-        "non_cuda": {"ubatch": 256, "ubatch_ctx_bytes": 200},
-        "state_mib": 176,
-        "max_ctx": 262144,
-        "draft_mib": 0,
-        "draft_ctx_bytes": 0,
-        "spec_n_max": 3,
-        "effort": "medium",
-        "sampling": INKLING_SAMPLING,
-        "reasoning": "",
-        "min_build": 12942,
-        "mtp_heads": {},
-        # Already named for the model, so nothing collides.
-        "mmproj": {
-            "bf16": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-BF16.gguf",
-                           641805984),
-            "q8_0": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-Q8_0.gguf",
-                           345910944),
-        },
         "quants": [
             ("Q8_0",   27820099264),
             # 4-bit experts in layers 0-19, everything else Q8_0.
             ("IQ4_NL", 17627940768),
         ],
-        "min_quality": 1,       # IQ4_NL; both are usable
-    },
+    }),
+    # Its prefix starts with the stock one, so anything that finds a
+    # family by file name must match the longer prefix first, as
+    # family_of does, and never glob Inkling-2-Mini-*.
+    "inkling-mini-ablit": dict(_INKLING, **{
+        "label": "Inkling 2 Mini abliterated",
+        "repo": INKLING_ABLIT_REPO,
+        "prefix": "Inkling-2-Mini-abliterated",
+        "alias": "inkling-2-mini-abliterated",
+        "uncensored": True,
+        "quants": [
+            ("Q8_0",   27820099264),
+            ("IQ4_NL", 17627940768),
+        ],
+    }),
 })
 
 # --- Qwen4: opt-in -----------------------------------------------
@@ -977,7 +1023,8 @@ SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
 # its own only when it is all there is.
 DISK_ORDER = ["base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-              "inkling-mini", "qwen4-35b", "qwen4-35b-ablit"]
+              "inkling-mini", "inkling-mini-ablit",
+              "qwen4-35b", "qwen4-35b-ablit"]
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README

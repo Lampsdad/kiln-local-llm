@@ -141,8 +141,8 @@ if [ -z "$V_ID" ]; then
         *)
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
             echo "       Use base, ablit, 9b, 4b, gemma-31b, gemma-26b," >&2
-            echo "       gemma-12b, gemma-e4b, inkling-mini, qwen4-35b or" >&2
-            echo "       qwen4-35b-ablit." >&2
+            echo "       gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit," >&2
+            echo "       qwen4-35b or qwen4-35b-ablit." >&2
             echo "       (All but base and ablit need python3 on PATH.)" >&2
             exit 1
             ;;

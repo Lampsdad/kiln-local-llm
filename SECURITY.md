@@ -73,7 +73,8 @@ Be clear-eyed about the limits:
 - **The key is passed to Cursor in plaintext** and stored in Cursor's
   settings.
 - **The abliterated builds have had their refusal behaviour removed**:
-  Qwen3.8-27B's (`ablit`) and Qwen4-35B-A3B's (`qwen4-35b-ablit`).
+  Qwen3.8-27B's (`ablit`), Inkling 2 Mini's (`inkling-mini-ablit`)
+  and Qwen4-35B-A3B's (`qwen4-35b-ablit`).
   If you expose one through a tunnel, the API key is the only thing
   preventing an anonymous party from using an unrestricted model that is
   attributable to your IP. Think about this before you tunnel it.

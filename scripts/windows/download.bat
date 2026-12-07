@@ -90,6 +90,7 @@ echo     [8] Gemma 4 E4B              Google, small, weak at tool calls
 echo     [9] Inkling 2 Mini           Thinking Machines, MoE, 24 GB and up
 echo    [10] Qwen4-35B-A3B            Qwen's newest, MoE, 32 GB and up
 echo    [11] Qwen4-35B-A3B abliterated  refusal behaviour removed
+echo    [12] Inkling 2 Mini abliterated  refusal behaviour removed
 echo.
 echo      * = fits this machine best
 echo.
@@ -101,15 +102,16 @@ echo.
 echo   5 to 8 are Gemma 4, which kiln never picks on its own. Each has
 echo   an MTP head and vision, and needs llama.cpp b11059 or newer.
 echo.
-echo   9 is Inkling 2 Mini, also opt-in: vision, no MTP head, and it
-echo   needs llama.cpp b12942 or newer.
+echo   9 and 12 are Inkling 2 Mini, stock and abliterated, also opt-in:
+echo   vision, no MTP head, and they need llama.cpp b12942 or newer.
+echo   The two share a vision projector.
 echo.
 echo   10 and 11 are Qwen4-35B-A3B, stock and abliterated, also opt-in:
 echo   MTP head and vision, and they need llama.cpp b13005 or newer.
 echo   The two share the MTP head and the vision projector.
 echo.
 set "VCHOICE="
-set /p VCHOICE="Enter choice [1-11] (default=recommended): "
+set /p VCHOICE="Enter choice [1-12] (default=recommended): "
 if not defined VCHOICE (
     set "WANT=%REC_FAMILY%"
     if not defined WANT set "WANT=base"
@@ -125,6 +127,7 @@ if "!VCHOICE!"=="8" set "WANT=gemma-e4b"
 if "!VCHOICE!"=="9" set "WANT=inkling-mini"
 if "!VCHOICE!"=="10" set "WANT=qwen4-35b"
 if "!VCHOICE!"=="11" set "WANT=qwen4-35b-ablit"
+if "!VCHOICE!"=="12" set "WANT=inkling-mini-ablit"
 
 :have_variant
 call "%~dp0lib_variants.bat" "%WANT%"

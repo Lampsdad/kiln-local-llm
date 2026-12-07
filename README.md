@@ -216,7 +216,7 @@ to do next:
   tunnel         none
  ------------------------------------------------------------
 
- Next:  kiln start    serve a model to Cursor
+ Next:  kiln start    start a model
 ```
 
 The `Next:` line is the first unmet dependency, so following it
@@ -271,7 +271,7 @@ Fedora/RHEL and calls the right platform script for you:
 ./kiln.sh setup           # llama.cpp, cloudflared, models/; links kiln onto PATH
 ./kiln.sh hardware        # what this GPU can run, and at what context
 ./kiln.sh get both        # download the stock and abliterated weights
-./kiln.sh start           # serve a model to Cursor
+./kiln.sh start           # serve a model (Cursor, OpenCode, pi)
 ./kiln.sh start ablit     # or the abliterated build
 ./kiln.sh stop
 ./kiln.sh key show
@@ -317,6 +317,12 @@ m  start with or without the MTP head   l  with or without the tunnel
 
 A model you start from it keeps serving after you quit. It opens no
 network port, so it works over SSH too.
+
+Starting a model from it, or with `kiln start`, also moves Cursor,
+OpenCode and pi onto that model, once you have connected each of them
+(`C`, `o` and `p`, or `kiln cursor`, `kiln opencode` and `kiln pi`).
+From WSL that includes OpenCode and pi on Windows. See
+[Using with OpenCode](#using-with-opencode).
 
 It needs one library that is not part of Python:
 [Textual](https://textual.textualize.io). The first `kiln tui` offers
@@ -600,11 +606,15 @@ the only model on disk. Otherwise it runs when you name it:
 ```bat
 kiln get inkling-mini     :: sized to this GPU, like any other build
 kiln start inkling-mini
+
+kiln get inkling-mini-ablit     :: or the abliterated build
+kiln start inkling-mini-ablit
 ```
 
 | Variant | Model | What it is | Cursor model name |
 |---|---|---|---|
 | `inkling-mini` | Inkling 2 Mini | mixture of experts, 3.4B active; 24 GB and up on NVIDIA, 32 GB elsewhere | `inkling-2-mini` |
+| `inkling-mini-ablit` | Inkling 2 Mini abliterated | the same files with refusal behaviour ablated | `inkling-2-mini-abliterated` |
 
 The weights come from [ggml-org's GGUF repo](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF):
 `Q8_0` and an imatrix `IQ4_NL`, plus a BF16 or Q8_0 vision projector.
@@ -716,9 +726,9 @@ short explanation. Why it is not faster than 3.4B active suggests is in
   from 2–2.5 minutes at `high` to 40–50 seconds, and `low` took 22–33.
   `high` passed more of that prompt's tests (two answers at each level),
   so ask for it on a hard problem; a request's own `reasoning_effort`
-  wins. pi's thinking levels do not reach it: pi sends Qwen's
-  `enable_thinking` switch, which Inkling's template ignores, so pi gets
-  `medium`.
+  wins. `kiln pi` gives Inkling's entries pi's OpenAI-style
+  `reasoning_effort`, so pi's `/thinking` levels reach it: `off` sends
+  `none`, and `low`, `medium`, `high` and `max` go as they are.
 - **No drafter.** Until 2026-12 kiln ran llama.cpp's `ngram-mod`
   speculation, which drafts from matching text earlier in the context.
   Measured twice against no drafter on the 5090, only rewriting given
@@ -730,6 +740,22 @@ short explanation. Why it is not faster than 3.4B active suggests is in
 - **Plain sampling**: temperature 1.0 with top-p and top-k off. That is
   the checkpoint's own `generation_config.json`, and what unsloth
   recommends.
+
+**The abliterated build** is [mrfakename's
+ablation](https://huggingface.co/mrfakename/Inkling-2-Mini-abliterated-GGUF)
+of ggml-org's own `Q8_0` and `IQ4_NL`. It is the same arrangement as the
+Qwen pair. Only the edited tensors were requantized, so the files are
+the same size, the table above applies unchanged, and both builds share
+one vision projector. Whichever you fetch second is weights only. The
+edit projects a single refusal direction out of the attention outputs
+on layers 8–23 and the expert down-projections on layers 6–23, and
+leaves layers 0–5 alone. By the publisher's count it took refusals on
+100 harmful prompts from 100 to 1. On the 5090 it loaded at 144K with
+vision in the same memory as stock, at the same speed, and its tool
+calls and image description worked. Nobody has measured its coding
+against stock, and it answers what stock declines. The Qwen notes on
+[what abliteration costs](#choosing-a-build) and the [security
+warning](#security) apply to it too.
 
 ---
 
@@ -941,14 +967,16 @@ kiln cursor            :: Windows
 ```
 
 Run it once. It points Cursor's *Override OpenAI Base URL* at the
-tunnel `kiln start` opened, turns on *Use OpenAI API Key*, and adds every
-build you have downloaded to Cursor's model list. Then pick one, such as
-`qwen3.8-27b`, in Cursor's model menu. `C` in `kiln tui` does the same.
+tunnel `kiln start` opened, turns on *Use OpenAI API Key*, adds every
+build you have downloaded to Cursor's model list, and starts Cursor's
+chat on the one being served. `C` in `kiln tui` does the same.
 
-- **It keeps Cursor on the tunnel.** The quick tunnel's address changes
-  every time it starts. From now on `kiln start` writes each new one into
-  Cursor, and `kiln stop` turns the override off, so Cursor's own OpenAI
-  models work while no tunnel is up.
+- **It keeps Cursor on the tunnel and the model.** The quick tunnel's
+  address changes every time it starts. From now on `kiln start` writes
+  each new one into Cursor and starts the chat on the model it serves.
+  `kiln stop` turns the override off and gives the chat back the model
+  it was on before, so Cursor's own models work while no tunnel is up.
+  A model you pick yourself in the meantime is left alone.
 - **Cursor has to be closed for the change to stick.** It keeps these
   settings in memory and writes them back when it quits. `kiln cursor`
   waits for you to quit it. From `kiln start`, `kiln stop` and `kiln tui`
@@ -958,8 +986,9 @@ build you have downloaded to Cursor's model list. Then pick one, such as
   *Settings → Models → OpenAI API Key*. You do this again only after
   `kiln key rotate`.
 - **`kiln cursor --off` undoes all of it.** Your own base URL (OpenRouter,
-  say) and toggle come back, and the models kiln added go. `--status`
-  shows what Cursor points at; `--print` shows what would change.
+  say), toggle and chat model come back, and the models kiln added go.
+  `--status` shows what Cursor points at; `--print` shows what would
+  change.
 - **From WSL it sets up the Cursor on Windows**, which is the one you run.
   Run it before any tunnel is up and it waits for the next `kiln start`.
 
@@ -998,11 +1027,18 @@ kiln opencode          :: Windows
 
 This adds a `kiln` provider to OpenCode's global config
 (`~/.config/opencode/`, which is `C:\Users\<you>\.config\opencode` on
-Windows) and leaves everything else in that file alone. **Restart
-OpenCode afterwards** — it reads its config only at startup, and the
-desktop app keeps running in the tray after its window closes. Then pick
-a model with `/models`, or run `opencode -m kiln/qwen3.8-27b`.
+Windows) and leaves everything else in that file alone. If a model is
+being served, OpenCode's default `model` becomes it. **Restart OpenCode
+afterwards** — it reads its config only at startup, and the desktop app
+keeps running in the tray after its window closes. `/models` switches,
+or run `opencode -m kiln/qwen3.8-27b`.
 
+- **`kiln start` keeps it on the model it serves.** Run `kiln opencode`
+  once. After that, every `kiln start`, from `kiln tui` too, rewrites the
+  `kiln` provider for the server it just started and makes that model
+  OpenCode's default, at the context window it actually opened. A config
+  without a `kiln` provider is never touched. `KILN_NO_CLIENTS=1 kiln
+  start` skips it for one start; the benchmark always does.
 - **Every build you have downloaded is listed**, each with the context
   window `kiln start` would open for it on your card, so OpenCode
   compacts before llama-server runs out of room. Only the build that is
@@ -1020,8 +1056,12 @@ a model with `/models`, or run `opencode -m kiln/qwen3.8-27b`.
   stops it with an explanation and the file untouched.
 
 **WSL counts as a separate machine.** OpenCode in WSL and OpenCode on
-Windows keep separate configs, so run it on each side you use. It works
-out the address for you:
+Windows keep separate configs. Run from WSL, `kiln opencode` writes both,
+the Windows one once OpenCode has run on Windows, and `kiln start` in WSL
+keeps both on the model it serves. The Windows config reaches the server
+at `127.0.0.1` and reads `api_key.txt` through
+`//wsl.localhost/<distro>/...`. Run on Windows, it writes the Windows
+config only. It works out the address for you:
 
 | Server runs in | OpenCode runs in | URL written |
 |---|---|---|
@@ -1067,18 +1107,24 @@ kiln pi                :: Windows
 
 This adds a `kiln` provider to pi's `models.json` (`~/.pi/agent/`, which
 is `C:\Users\<you>\.pi\agent` on Windows, or `$PI_CODING_AGENT_DIR`) and
-leaves everything else in that file alone. pi reads the file again
-whenever `/model` opens, so a running pi needs no restart. Pick a model
-there, or run `pi --model kiln/qwen3.8-27b`.
+leaves everything else in that file alone. If a model is being served,
+it also becomes pi's default, in `settings.json` beside it. pi reads
+`models.json` again whenever `/model` opens, so a running pi needs no
+restart. Pick a model there, or run `pi --model kiln/qwen3.8-27b`.
 
+- **`kiln start` keeps it on the model it serves**, as for OpenCode:
+  each start rewrites the provider and pi's default model.
+  `kiln pi --remove` takes the default out with the provider.
 - **Use this rather than pi's built-in llama.cpp provider.** That one
   drives llama-server's router mode. `kiln start` serves a single model
   with its MTP draft head, so it would list nothing. The `kiln` provider
   sends llama-server the same settings pi's own provider does.
 - **Every build you have downloaded is listed**, with the context window
   `kiln start` would open for it, the same as for OpenCode.
-- **Thinking is on or off.** `/thinking` offers `off` and `medium`,
-  which turn Qwen's thinking off and on through its chat template.
+- **Thinking levels.** For Qwen, `/thinking` offers `off` and
+  `medium`, which turn its thinking off and on through its chat
+  template. For Inkling it offers `off`, `low`, `medium`, `high` and
+  `max`, sent as `reasoning_effort` (`off` is `none`).
 - **The API key is referenced, not copied.** pi runs `cat` on
   `api_key.txt` for every request it sends to a kiln model, so `kiln key
   rotate` takes effect at once, with no re-run. On Windows pi runs that
@@ -1089,10 +1135,12 @@ there, or run `pi --model kiln/qwen3.8-27b`.
   would hide your other providers too, so CI checks every write against
   pi's schema.
 
-pi in WSL and pi on Windows are separate installs, so run `kiln pi` on
-each side you use. The address is worked out as in the
-[OpenCode table](#using-with-opencode), and `--url`, `--print` and
-`--remove` work the same way.
+pi in WSL and pi on Windows are separate installs. As with OpenCode,
+`kiln pi` from WSL writes both (the Windows one once pi has run there),
+and `kiln start` in WSL keeps both on the model it serves. pi on Windows
+reads the key in WSL with Git Bash, through `//wsl.localhost`. The
+address is worked out as in the [OpenCode table](#using-with-opencode),
+and `--url`, `--print` and `--remove` work the same way.
 
 ---
 
@@ -1173,9 +1221,10 @@ NOTES.md               why the tuned constants are what they are
 | Script | Purpose |
 |---|---|
 | `hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables above. Used by every other script on both platforms. |
-| `cursor.py` | Points Cursor at kiln's tunnel and lists the models, keeps it on each new tunnel, and gives Cursor's own settings back. Behind `kiln cursor`, and run by `kiln start` and `kiln stop`. |
-| `opencode.py` | Writes the `kiln` provider into OpenCode's config. Detects Windows, WSL or Linux and works out the server URL. Behind `kiln opencode`. |
+| `cursor.py` | Points Cursor at kiln's tunnel, lists the models and starts the chat on the one served, keeps it on each new tunnel, and gives Cursor's own settings back. Behind `kiln cursor`, and run by `kiln start` and `kiln stop`. |
+| `opencode.py` | Writes the `kiln` provider into OpenCode's config, on both sides of WSL. Detects Windows, WSL or Linux and works out the server URL. Behind `kiln opencode`. |
 | `pi_agent.py` | Writes the `kiln` provider into pi's `models.json`, with the same server probe and context sizing as `opencode.py`. Behind `kiln pi`. |
+| `clients.py` | Run by `kiln start` once the server answers: moves every OpenCode and pi config kiln set up onto the model served. |
 | `selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
 | `control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
@@ -1304,9 +1353,9 @@ largest capable coding model that fits a 32 GB card *while keeping the MTP
 head resident*. See [what makes it
 different](#what-makes-qwen38-27b-different).
 
-**Are the abliterated builds safe to expose?** Qwen3.8's and Qwen4's
-have both had their refusal behaviour removed, and neither has a
-published safety evaluation. If you tunnel one, your API key is the
+**Are the abliterated builds safe to expose?** Qwen3.8's, Inkling's
+and Qwen4's have all had their refusal behaviour removed, and none has
+a published safety evaluation. If you tunnel one, your API key is the
 only control in front of it. Read [SECURITY.md](SECURITY.md) first.
 
 ---

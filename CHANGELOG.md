@@ -6,6 +6,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **An abliterated Inkling 2 Mini.** `kiln get inkling-mini-ablit` and
+  `kiln start inkling-mini-ablit` serve mrfakename's ablation of
+  ggml-org's own `Q8_0` and `IQ4_NL`, as `inkling-2-mini-abliterated`.
+  Only the edited tensors were requantized, so the files are the same
+  size as stock. Their headers and tensor tables match ggml-org's, and
+  every Inkling number carries over. Both builds share ggml-org's
+  vision projector, which is byte-identical, so the second one you
+  fetch is weights only. On the 5090 it loaded at 144K with vision in
+  the same memory as stock, and ran at the same speed. Like stock
+  Inkling, it is opt-in. `kiln start` prefers stock when both are on
+  disk, and the benchmark picks it only for someone who runs it. The
+  Windows menus (item 12), both status boards, OpenCode, pi and
+  `kiln tui` all know it.
+
+- **`kiln start` moves Cursor, OpenCode and pi onto the model it
+  serves.** Once you have run `kiln opencode` or `kiln pi`, every start,
+  from `kiln tui` too, rewrites the `kiln` provider for the server it
+  just started and makes that model the default: `model` in OpenCode's
+  config, and `defaultProvider` and `defaultModel` in pi's
+  `settings.json`. The served model is listed at the context window the
+  server actually opened, so a `--no-mtp` start gets the larger window.
+  A config without a `kiln` provider is never touched.
+  `KILN_NO_CLIENTS=1` skips it, and the benchmark sets that. Cursor's
+  chat now starts on the model being served too, once `kiln cursor` has
+  been run. `kiln stop` gives the chat back the model it had before,
+  unless you have picked another since.
+- **From WSL, `kiln opencode` and `kiln pi` set up the Windows side
+  too**, once OpenCode or pi has run on Windows, and `kiln start` keeps
+  both sides in step. Windows reaches the server in WSL at `127.0.0.1`
+  and reads `api_key.txt` through `//wsl.localhost`. `--config` and
+  `--url` still write one side only.
+
+### Changed
+
+- `kiln opencode` and `kiln pi` make the model being served the default.
+  `kiln pi --remove` takes a kiln default out of pi's `settings.json`
+  rather than asking you to change it.
+
 ## [1.4.0] — 2026-12-06
 
 ### Added

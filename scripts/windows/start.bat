@@ -450,7 +450,13 @@ echo  VRAM in use:
 for /f "usebackq delims=" %%M in (`nvidia-smi "--query-gpu=memory.used,memory.total" "--format=csv,noheader"`) do echo    %%M
 echo.
 
+:: OpenCode and pi start on this model, where kiln has set them up.
+call :clients_follow
+
 :: ---- tunnel ----
+:: Why the last start got no tunnel, for kiln tui and kiln status; this
+:: start may get one.
+del /q ".kiln\tunnel-error" >nul 2>&1
 :: KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
 :: can still reach the port. The benchmark in kiln tui sets it, so
 :: measuring a setup never puts a server on the internet.
@@ -487,12 +493,30 @@ call :sleep 3
 set /a TTRIES+=1
 findstr "https://.*trycloudflare\.com" "%CF_LOG%" >nul 2>&1
 if not errorlevel 1 goto got_tunnel
+:: Cloudflare answers a burst of quick-tunnel requests with HTTP 429, and
+:: cloudflared gives up at once: no point waiting out the two minutes.
+findstr /c:"status 429" /c:"Tunnelstore request failed" "%CF_LOG%" >nul 2>&1
+if not errorlevel 1 goto tunnel_refused
 if %TTRIES% GEQ 40 (
+    if not exist .kiln mkdir .kiln
+    > ".kiln\tunnel-error" echo cloudflared gave no URL in two minutes. See %CF_LOG%.
     echo  WARNING: tunnel did not come up. Local URL still works:
     echo    http://localhost:%PORT%/v1
     pause & exit /b 0
 )
 goto tunnel_loop
+
+:tunnel_refused
+if not exist .kiln mkdir .kiln
+> ".kiln\tunnel-error" echo Cloudflare refused a new quick tunnel (HTTP 429, too many requests). It is on Cloudflare's side and usually passes within a few minutes.
+echo.
+echo  WARNING: no tunnel. Cloudflare refused a new quick tunnel ^(HTTP 429,
+echo  too many requests^). That is on Cloudflare's side and usually passes
+echo  within a few minutes. Tools on this machine ^(OpenCode, pi^) reach the
+echo  model at http://localhost:%PORT%/v1. Cursor needs the tunnel: run
+echo  kiln start again in a few minutes to try for one.
+call :cursor_unfollow
+pause & exit /b 0
 
 :got_tunnel
 set "KILN_PS_FILE=%CD%\%CF_LOG%"
@@ -511,15 +535,20 @@ echo   API key (paste into Cursor's OpenAI API Key field):
 echo.
 echo     %API_KEY%
 echo.
-echo   Settings ^> Models ^> Base URL   (model name: %ALIAS%)
-echo.
-echo   NOTE: the URL is public and changes on every restart.
-echo   Requests without the API key above are rejected.
-echo.
-if not exist ".kiln\cursor.json" (
-    echo   kiln cursor sets Cursor up, and keeps it on each new tunnel.
+if exist ".kiln\cursor.json" (
+    rem Cursor follows: kiln wrote this URL into it just above, so a
+    rem lazy reader must not be told to paste it.
+    echo   kiln points Cursor at this URL on every start, so there is
+    echo   nothing to paste but the key, and that only once.
+) else (
+    echo   Settings ^> Models ^> Base URL   ^(model name: %ALIAS%^)
     echo.
+    echo   NOTE: the URL changes on every restart. kiln cursor sets
+    echo   Cursor up once and keeps it on each new tunnel.
 )
+echo.
+echo   The URL is public. Requests without the API key are rejected.
+echo.
 echo ============================================================
 echo.
 pause >nul
@@ -603,6 +632,15 @@ exit /b 0
 if not exist ".kiln\cursor.json" exit /b 0
 call :find_python
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
+exit /b 0
+
+:: Once the server answers: every OpenCode and pi config kiln opencode or
+:: kiln pi set up starts on the model now served. KILN_NO_CLIENTS=1 skips
+:: it; the benchmark sets it. Never fatal, as above.
+:clients_follow
+if defined KILN_NO_CLIENTS exit /b 0
+call :find_python
+if defined PY_EXE %PY_EXE% "%~dp0..\clients.py"
 exit /b 0
 
 :find_python

@@ -236,6 +236,50 @@ class ShutdownHandler(Sandbox):
         self.assertIsNone(tunnel.poll())
 
 
+@unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
+class TunnelRefused(Sandbox):
+    """Cloudflare answers a burst of quick-tunnel requests with HTTP 429. A
+    simulated user hit it on four starts out of five and was told only to
+    check cloudflared.log."""
+
+    def failed(self, log_text):
+        log = os.path.join(self.tmp, "cf.log")
+        with open(log, "w") as fh:
+            fh.write(log_text)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'kiln_tunnel_failed "$2" 8080', "-", LIB, log],
+                           cwd=self.tmp, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.tmp, ".kiln", "tunnel-error")) as fh:
+            return r.stdout, fh.read()
+
+    def test_a_429_is_named_and_kept_for_the_board(self):
+        out, kept = self.failed(
+            "INF Requesting new quick Tunnel on trycloudflare.com...\n"
+            "quick tunnel provisioning failed with status 429: [10000] "
+            "Tunnelstore request failed\n")
+        self.assertIn("HTTP 429", out)
+        self.assertIn("kiln start", out)
+        self.assertIn("localhost:8080", out)
+        self.assertIn("HTTP 429", kept)
+
+    def test_anything_else_quotes_cloudflared(self):
+        # "429" inside an id is not a refusal.
+        out, kept = self.failed("connector id 74291ab\nERR failed to dial\n")
+        self.assertNotIn("HTTP 429", out)
+        self.assertIn("failed to dial", kept)
+
+    def test_ctrl_c_turns_cursor_following_off(self):
+        server = self.spawn("server", "sleep", "300")
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'kiln_cursor_unfollow() { echo UNFOLLOWED; }; '
+                            'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("UNFOLLOWED", r.stdout)
+
+
 class StartScripts(unittest.TestCase):
     SCRIPTS = ("start_linux.sh", "start_mac.sh", "start_fedora.sh")
 
@@ -250,7 +294,12 @@ class StartScripts(unittest.TestCase):
                 self.assertNotIn("sleep 12", text)
                 self.assertNotIn("grep -o 'https", text)
                 self.assertIn("kiln_wait_tunnel_url", text)
-                self.assertIn("WARNING: the tunnel URL has not appeared", text)
+                # A start without a URL says why, and each start clears
+                # the last one's reason before trying.
+                self.assertIn('kiln_tunnel_failed "$CF_LOG" "$PORT"', text)
+                self.assertIn('rm -f "$KILN_TUNNEL_ERROR"', text)
+                self.assertLess(text.index('rm -f "$KILN_TUNNEL_ERROR"'),
+                                text.index("KILN_NO_TUNNEL"))
 
     def test_stops_its_own_server_by_port(self):
         for f in self.SCRIPTS:
@@ -421,6 +470,20 @@ class MtpProbe(Sandbox):
         self.assertEqual(out.splitlines()[-1],
                          "./models/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
 
+    def test_stock_inkling_never_loads_the_abliterated_file(self):
+        # Inkling-2-Mini- is a prefix of the abliterated names.
+        os.makedirs(os.path.join(self.tmp, "models"))
+        open(os.path.join(self.tmp, "models",
+                          "Inkling-2-Mini-abliterated-Q8_0.gguf"), "w").close()
+        out = self.select(V_PREFIX="Inkling-2-Mini", V_ID="inkling-mini",
+                          V_QUANTS="Q8_0 IQ4_NL")
+        self.assertEqual(out.splitlines()[-1], "./models/Inkling-2-Mini-IQ4_NL.gguf")
+        out = self.select(V_PREFIX="Inkling-2-Mini-abliterated",
+                          V_ID="inkling-mini-ablit",
+                          V_QUANTS="Q8_0 IQ4_NL")
+        self.assertEqual(out.splitlines()[-1],
+                         "./models/Inkling-2-Mini-abliterated-Q8_0.gguf")
+
     def test_an_abliterated_build_says_so_at_start(self):
         # start.bat has always printed this; the Unix start scripts now do.
         warn = "This build has had its refusal behaviour ablated."
@@ -428,6 +491,10 @@ class MtpProbe(Sandbox):
                                         V_ID="qwen4-35b-ablit", V_UNCENSORED="1"))
         self.assertNotIn(warn, self.select(V_PREFIX="Qwen4-35B-A3B",
                                            V_ID="qwen4-35b", V_UNCENSORED="0"))
+        self.assertIn(warn, self.select(V_PREFIX="Inkling-2-Mini-abliterated",
+                                        V_ID="inkling-mini-ablit", V_UNCENSORED="1"))
+        self.assertNotIn(warn, self.select(V_PREFIX="Inkling-2-Mini",
+                                           V_ID="inkling-mini", V_UNCENSORED="0"))
 
     def test_slurm_passes_one_ubatch(self):
         # llama.cpp warns when --ubatch-size comes twice, and lib_select.sh
@@ -461,11 +528,11 @@ class StatusBoard(unittest.TestCase):
                            cwd=root, env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
-        # (label, weights) for each weights row.
-        rows = [line.split("  ") for line in r.stdout.splitlines()
-                if ".gguf" in line]
-        return [(parts[0].strip(), "  ".join(parts[1:]).strip())
-                for parts in ([p for p in row if p.strip()] for row in rows)]
+        # (label, weights) for each weights row. A row is printed as
+        # '  %-14s %s', and a 14-character label such as "Inkling 2 Mini"
+        # leaves one space before the weights, so cut by column.
+        return [(line[2:16].strip(), line[17:].strip())
+                for line in r.stdout.splitlines() if ".gguf" in line]
 
     def test_abliterated_qwen4_is_not_listed_as_stock(self):
         # Qwen4-35B-A3B-* also matches the abliterated files.
@@ -476,6 +543,16 @@ class StatusBoard(unittest.TestCase):
         self.assertEqual(self.board(*parts, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
                          [("Qwen4-35B-A3B", "Qwen4-35B-A3B-Q4_K.gguf (3 parts)"),
                           ("abliterated", "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")])
+
+    def test_abliterated_inkling_is_not_listed_as_stock(self):
+        # Inkling-2-Mini-* also matches the abliterated files.
+        self.assertEqual(self.board("Inkling-2-Mini-abliterated-IQ4_NL.gguf",
+                                    "mmproj-Inkling-2-Mini-BF16.gguf"),
+                         [("abliterated", "Inkling-2-Mini-abliterated-IQ4_NL.gguf")])
+        self.assertEqual(self.board("Inkling-2-Mini-IQ4_NL.gguf",
+                                    "Inkling-2-Mini-abliterated-Q8_0.gguf"),
+                         [("Inkling 2 Mini", "Inkling-2-Mini-IQ4_NL.gguf"),
+                          ("abliterated", "Inkling-2-Mini-abliterated-Q8_0.gguf")])
 
 
 if __name__ == "__main__":

@@ -112,6 +112,21 @@ class ReleaseChannelTest(Base):
         self.assertEqual(code, 0)
         self.assertIn("Up to date: v1.0.0", out)
         self.assertEqual(self.head(), before)
+        self.assertNotIn("--main", out)
+
+    def test_up_to_date_names_main_when_it_has_moved_on(self):
+        # A simulated user on v1.2.0 heard of a model that was only on
+        # main, and every update path said "Up to date".
+        self.publish("kiln.sh", "unreleased model")
+        before = self.head()
+        for argv in ((), ("--check",)):
+            with self.subTest(argv=argv):
+                code, out = self.run_cli(*argv)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Up to date", out)
+                self.assertIn("not in a release yet", out)
+                self.assertIn("self-update --main", out)
+                self.assertEqual(self.head(), before)
 
     def test_moves_to_the_newest_release_not_past_it(self):
         released = self.publish("kiln.sh", "two", tag="v1.1.0")

@@ -183,6 +183,21 @@ class Lines(unittest.TestCase):
         rec = bench.recommend(both, min_ctx=98304, uncensored=True, line="qwen4")
         self.assertEqual(rec["pick"]["id"], "qwen4-35b-ablit")
 
+    def test_abliterated_inkling_is_compared_not_picked(self):
+        # Inkling's abliterated build is in the Inkling line, and the
+        # registry marks it uncensored: picked only by someone who runs it.
+        both = [result("inkling-mini", 74.0, 147456, variant="inkling-mini"),
+                result("inkling-mini-ablit", 76.0, 147456,
+                       variant="inkling-mini-ablit")]
+        self.assertEqual(bench.line_of("inkling-mini-ablit"), "inkling")
+        rec = bench.recommend(both, min_ctx=98304, line="inkling")
+        self.assertEqual(rec["pick"]["id"], "inkling-mini")
+        self.assertIn("Abliterated rows are compared",
+                      bench.set_aside_note(rec, line="inkling"))
+        rec = bench.recommend(both, min_ctx=98304, uncensored=True,
+                              line="inkling")
+        self.assertEqual(rec["pick"]["id"], "inkling-mini-ablit")
+
 
 def result(rid, gen, ctx, error=None, **kw):
     r = {"id": rid, "variant": rid.split("-")[0], "label": "L", "quant": "Q",
@@ -446,7 +461,8 @@ class Run(unittest.TestCase):
                          [["start", "base"], ["start", "base", "--no-mtp"],
                           ["start", "9b"]])
         for c in starts:
-            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1"})
+            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1",
+                                    "KILN_NO_CLIENTS": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
         self.assertEqual(actions, ["stop", "start"] * 3 + ["stop"])

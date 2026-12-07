@@ -147,6 +147,7 @@ call :row " 9B distill"  "%ST_9B_S%"
 call :row " 4B distill"  "%ST_4B_S%"
 if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
 if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
+if defined ST_INKA_S call :row " abliterated" "%ST_INKA_S%"
 if defined ST_Q4_S call :row "Qwen4-35B-A3B" "%ST_Q4_S%"
 if defined ST_Q4A_S call :row " abliterated" "%ST_Q4A_S%"
 call :row "shared files" "%ST_SHARED_S%"
@@ -292,12 +293,21 @@ if exist "models\gemma-4-*.gguf" (
     if defined Q_GE4 set "ST_GEMMA_S=!ST_GEMMA_S!%C_OK%E4B !Q_GE4!%C_0%  "
 )
 
-:: Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*.
+:: Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*. The
+:: wildcard also finds the abliterated build (Inkling-2-Mini-abliterated-*),
+:: which gets the row under it. With only that one on disk the stock row
+:: says "not downloaded", so the abliterated row is not read as Gemma's.
 set "ST_INK_S="
+set "ST_INKA_S="
+set "Q_INK="
+set "Q_INKA="
 if exist "models\Inkling-2-Mini-*.gguf" (
     call :probe inkling-mini Q_INK
-    if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
+    call :probe inkling-mini-ablit Q_INKA
 )
+if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
+if defined Q_INKA set "ST_INKA_S=%C_OK%!Q_INKA!%C_0%"
+if defined ST_INKA_S if not defined ST_INK_S set "ST_INK_S=%C_MU%not downloaded%C_0%"
 
 :: Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
 :: mmproj-Qwen4-*, and no Qwen3.8 file starts with Qwen4. The wildcard
@@ -376,8 +386,28 @@ if not defined NEED_LABEL if defined ST_INK_S set "NEED_LABEL=Inkling 2 Mini"
 if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if not defined NEED_LABEL if defined ST_GEMMA_S set "NEED_LABEL=Gemma 4"
 if not defined ST_NEXT if not "%BUILD%"=="0" if %BUILD% LSS %V_MIN_BUILD% set "ST_NEXT=%C_AC%kiln update%C_0%   %NEED_LABEL% needs llama.cpp b%V_MIN_BUILD% or newer"
-if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    serve a model to Cursor"
+if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    start a model"
+:: OpenCode or pi on PATH but never connected: kiln start names them
+:: too. A findstr, not a parse; kiln opencode and kiln pi check.
+if not defined ST_NEXT call :unwired opencode && set "ST_NEXT=%C_AC%kiln opencode%C_0% connect OpenCode (installed here)"
+if not defined ST_NEXT call :unwired pi && set "ST_NEXT=%C_AC%kiln pi%C_0%       connect pi (installed here)"
 if not defined ST_NEXT if not exist ".kiln\cursor.json" set "ST_NEXT=%C_AC%kiln cursor%C_0%   connect Cursor to the server"
+exit /b 0
+
+:: :unwired <opencode|pi>  errorlevel 0 when the tool is on PATH and
+:: its config holds no "kiln" provider, the way kiln opencode and
+:: kiln pi write one.
+:unwired
+where %1 >nul 2>&1 || exit /b 1
+set "UW_CFG="
+if /i "%~1"=="pi" (
+    if defined PI_CODING_AGENT_DIR (set "UW_CFG=!PI_CODING_AGENT_DIR!\models.json") else set "UW_CFG=%USERPROFILE%\.pi\agent\models.json"
+) else (
+    if defined XDG_CONFIG_HOME (set "UW_D=!XDG_CONFIG_HOME!\opencode") else set "UW_D=%USERPROFILE%\.config\opencode"
+    for %%F in (opencode.jsonc opencode.json config.json) do if not defined UW_CFG if exist "!UW_D!\%%F" set "UW_CFG=!UW_D!\%%F"
+)
+if not defined UW_CFG exit /b 0
+findstr /r /c:"\"kiln\" *:" "%UW_CFG%" >nul 2>&1 && exit /b 1
 exit /b 0
 
 :: :probe <variant id> <out var>
@@ -767,10 +797,11 @@ echo   %C_AC%hardware%C_0%                what this GPU can run, and at what con
 echo   %C_AC%cursor%C_0%                  point Cursor at the model and keep it there across
 echo                           restarts ^(%C_AC%--off%C_0% to undo, %C_AC%--status%C_0%, %C_AC%--print%C_0%,
 echo                           %C_AC%--url URL%C_0% for a tunnel of your own^)
-echo   %C_AC%opencode%C_0%                list the local models in OpenCode on this machine
+echo   %C_AC%opencode%C_0%                list the local models in OpenCode on this machine;
+echo                           each start then moves it to the model served
 echo                           %C_AC%--print%C_0% to preview, %C_AC%--remove%C_0% to undo,
 echo                           %C_AC%--url URL%C_0% to pin the server address
-echo   %C_AC%pi%C_0%                      list the local models in pi on this machine
+echo   %C_AC%pi%C_0%                      the same for pi
 echo                           ^(the same %C_AC%--print%C_0%, %C_AC%--remove%C_0% and %C_AC%--url%C_0%^)
 echo   %C_AC%self-update%C_0%             update kiln itself to the newest release
 echo                           %C_AC%--main%C_0% to follow every change on main,
@@ -789,7 +820,8 @@ echo                           distills. kiln picks from these for you.
 echo   %C_AC%gemma-31b gemma-26b%C_0%     Gemma 4: 31B dense, 26B-A4B MoE, 12B and
 echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
 echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
-echo                           and up on NVIDIA. Opt-in. Needs llama.cpp b12942+.
+echo   %C_AC%inkling-mini-ablit%C_0%      and up on NVIDIA, stock or abliterated. Opt-in.
+echo                           Needs llama.cpp b12942+.
 echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
 echo   %C_AC%qwen4-35b-ablit%C_0%         32 GB and up, stock or abliterated. Opt-in.
 echo                           Needs llama.cpp b13005+.

@@ -105,6 +105,16 @@ def say(log, line):
     log.write(Text(line))
 
 
+def redact(text, key):
+    """text with the API key masked as the server panel shows it. A
+    start's output prints the whole key for pasting into Cursor, and the
+    Activity pane is on screen for anyone looking or sharing it; k still
+    copies the key."""
+    if key and len(key) >= 12 and key in text:
+        return text.replace(key, key[:6] + "\u2026" + key[-4:])
+    return text
+
+
 def visible(line):
     """What a terminal would show for a line with carriage returns in
     it: the last thing written over the start of the line."""
@@ -194,9 +204,11 @@ On the main screen
   l        start with or without the Cloudflare tunnel
   b        benchmark: measure each setup and pick one
   k / u / t  copy the API key / local URL / tunnel URL
-  C        point Cursor at the model, and keep it there
-  o        list the models in OpenCode
-  p        list the models in pi
+  o        connect OpenCode: once, and every start then
+             makes the model served its default (from WSL,
+             the Windows OpenCode too)
+  p        the same for pi
+  C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
   g        upgrade llama.cpp (Windows)
   U        update kiln itself
@@ -765,13 +777,15 @@ class KilnApp(App):
         Binding("d", "download", "Download"),
         Binding("b", "benchmark", "Benchmark"),
         Binding("k", "copy('key')", "Copy key"),
-        Binding("u", "copy('url')", "Copy URL"),
+        Binding("u", "copy('url')", "Copy URL", show=False),
         Binding("t", "copy('tunnel')", "Copy tunnel", show=False),
         Binding("m", "toggle_mtp", "MTP on/off", show=False),
         Binding("l", "toggle_local", "Tunnel on/off", show=False),
-        Binding("C", "simple('cursor')", "Cursor", show=False),
-        Binding("o", "simple('opencode')", "OpenCode", show=False),
-        Binding("p", "simple('pi')", "pi", show=False),
+        # On the footer: a user of OpenCode or pi never sees Cursor's
+        # name and would not think to open help for these.
+        Binding("o", "simple('opencode')", "OpenCode"),
+        Binding("p", "simple('pi')", "pi"),
+        Binding("C", "simple('cursor')", "Cursor"),
         Binding("i", "simple('setup')", "Setup", show=False),
         Binding("g", "simple('update')", "Upgrade llama.cpp", show=False),
         Binding("U", "simple('self-update')", "Update kiln", show=False),
@@ -787,7 +801,17 @@ class KilnApp(App):
         self.ctl = ctl or control.Control()
         self.status = None
         self.no_mtp = False
+        # Tunnel or not, until l is pressed: on when Cursor is on this
+        # machine (it is the one client that needs a public URL), off
+        # otherwise, so an OpenCode or pi user does not publish a model
+        # they only use locally. See follow_cursor().
         self.local = False
+        self._local_chosen = False
+        # KILN_NO_TUNNEL in this shell reaches every start, so the board
+        # must not promise a tunnel, and l cannot turn one on.
+        self.no_tunnel_env = bool(os.environ.get("KILN_NO_TUNNEL"))
+        if self.no_tunnel_env:
+            self.local = self._local_chosen = True
         self.preferred = ""
         self._prefs_applied = False
         self._refreshing = False
@@ -898,6 +922,7 @@ class KilnApp(App):
         self.sub_title = (kiln["version"] or "") + (
             "  ·  %s available, U to update" % kiln["update"]
             if kiln["update"] else "")
+        self.follow_cursor(s)
         self.show_next(s)
         self.show_models(s, first)
         self.show_server(s)
@@ -915,7 +940,10 @@ class KilnApp(App):
         live = s["server"]["alias"] if s["server"]["state"] == "ready" else ""
         pick = ((s.get("benchmark") or {}).get("chosen") or {}).get("variant")
         rows = []
-        for m in s["models"]:
+        # Downloaded first: a simulated user scrolled nine rows down a
+        # six-row list to reach the model she had. Otherwise the
+        # registry's order, which sorted() keeps.
+        for m in sorted(s["models"], key=lambda m: not m["quant"]):
             marks = []
             if live and live == m["alias"]:
                 marks.append("●")
@@ -927,7 +955,7 @@ class KilnApp(App):
                 disk = m["quant"]
                 ctx = kctx(m["ctx"])
                 if m["has_mtp_head"] and m["ctx_no_mtp"]:
-                    ctx += " / %s no MTP" % kctx(m["ctx_no_mtp"])
+                    ctx += " / %s without MTP" % kctx(m["ctx_no_mtp"])
             elif m["get"]:
                 disk = "no"
                 ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]), m["get"]["gb"])
@@ -985,7 +1013,7 @@ class KilnApp(App):
             head.append("  %s  ·  %s context%s" % (
                 srv["alias"], kctx(srv["ctx"]),
                 "  ·  vision" if srv["vision"] else ""))
-        tunnel = srv["tunnel"] or (
+        tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
             "cloudflared not installed, so no public URL"
             if not s["cloudflared"] else
             "opens with the server" if srv["state"] == "stopped" else "none")
@@ -1007,6 +1035,9 @@ class KilnApp(App):
             if hint:
                 value.append("   " + hint, style="dim")
             rows.append((name, value))
+        clients = self.clients_line(s, color)
+        if clients is not None:
+            rows.append(("Clients", clients))
         if self.narrow:
             rows.append(("Machine", self.machine_line(s)))
         parts = [head, facts(rows)]
@@ -1018,6 +1049,41 @@ class KilnApp(App):
             parts.append(Text(text % (srv["port"], srv["port"]),
                               style=color["error"]))
         self.query_one("#server", Static).update(Group(*parts))
+
+    CLIENT_KEYS = {"opencode": "o", "pi": "p", "cursor": "C"}
+
+    def clients_line(self, s, color):
+        """One line on the coding tools found here: which are wired to
+        kiln, and whether each starts on the model being served. None
+        when none of them is on this machine."""
+        clients = s.get("clients") or {}
+        srv = s["server"]
+        live = srv["alias"] if srv["state"] == "ready" else ""
+        line = Text()
+        for cid in control.CLIENT_ORDER:
+            c = clients.get(cid)
+            if not c or not c["here"]:
+                continue
+            if len(line):
+                line.append("  ·  ")
+            line.append(c["label"] + " ")
+            if not c["wired"]:
+                line.append("not connected, %s" % self.CLIENT_KEYS[cid],
+                            style="dim")
+            elif c.get("waiting"):
+                line.append("quit Cursor to finish", style=color["warning"])
+            elif not live or cid == "cursor":
+                line.append("✓", style=color["success"])
+            elif c["starts_on"] == "kiln/" + live:
+                line.append("✓ " + live, style=color["success"])
+            else:
+                # kiln start moves it; this one was started outside kiln,
+                # or by a kiln without that.
+                line.append("starts on %s, %s to fix"
+                            % (c["starts_on"] or "its own default",
+                               self.CLIENT_KEYS[cid]),
+                            style=color["warning"])
+        return line if len(line) else None
 
     def machine_line(self, s):
         """The machine panel in one line, for a narrow terminal."""
@@ -1103,10 +1169,11 @@ class KilnApp(App):
         if v["text"]:
             lines = (self.partial + v["text"]).split("\n")
             self.partial = lines.pop()
+            key = opencode.read_key()
             for line in lines:
-                say(log, visible(line))
+                say(log, visible(redact(line, key)))
             self.query_one("#live", Static).update(
-                plain(visible(self.partial)))
+                plain(visible(redact(self.partial, key))))
         self.job_offset = v["offset"]
         box = self.query_one("#activity")
         if v["running"]:
@@ -1199,6 +1266,17 @@ class KilnApp(App):
         no_mtp = self.no_mtp and m["has_mtp_head"]
         req = {"action": "start", "variant": variant, "no_mtp": no_mtp,
                "local": self.local}
+        if control.too_old(s["llama"], m):
+            # Said before the confirm dialog: the start script refuses it
+            # anyway, after the user has said yes to a start.
+            fix = ("Press g to upgrade it" if s["features"].get("update")
+                   else "`kiln status` shows how to upgrade it")
+            self.notify("%s needs llama.cpp b%d or newer, and this is b%s. "
+                        "%s, then start again."
+                        % (m["label"], m["min_build"],
+                           s["llama"]["build"] or "?", fix),
+                        severity="warning", timeout=12)
+            return
         if not confirm:
             self.run_request(req)
             return
@@ -1302,7 +1380,21 @@ class KilnApp(App):
                                             if self.no_mtp else "on, faster"))
         self.show_server(self.status)
 
+    def follow_cursor(self, s):
+        """The tunnel default, until the user picks with l."""
+        if self._local_chosen:
+            return
+        cur = (s.get("clients") or {}).get("cursor")
+        if cur is not None:
+            self.local = not (cur["here"] or cur["wired"])
+
     def action_toggle_local(self):
+        if self.no_tunnel_env:
+            self.notify("KILN_NO_TUNNEL is set in this shell, so starts "
+                        "have no tunnel. Unset it to allow one.",
+                        severity="warning")
+            return
+        self._local_chosen = True
         self.local = not self.local
         self.notify("Next start: %s" % ("no tunnel, so no public URL"
                                         if self.local else
@@ -1395,4 +1487,21 @@ def main(argv=None):
     # However the app ends, an uncaught error included, the jobs stop.
     atexit.register(app.stop_jobs)
     app.run()
+    note = still_serving(app.status)
+    if note:
+        print(note)
     return 0
+
+
+def still_serving(s):
+    """What q leaves behind, said once the screen is back: quitting the
+    app never stops the model, and a lazy user would not guess that a
+    public tunnel is still open."""
+    srv = (s or {}).get("server") or {}
+    if srv.get("state") != "ready":
+        return ""
+    where = "with its public tunnel open" if srv.get("tunnel") else (
+        "on %s" % srv.get("local_url") if srv.get("local_url") else "")
+    return (" kiln: %s is still serving%s. `kiln stop` stops it."
+            % (srv.get("alias") or "the model",
+               " " + where if where else ""))

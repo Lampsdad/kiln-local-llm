@@ -97,7 +97,7 @@ PY="$KILN_PY"
 # Every family the registry knows. Qwen3.8 is what kiln picks for
 # you; Gemma 4, Inkling 2 Mini and Qwen4 run when named, or when one
 # of them is all that is on disk.
-VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, qwen4-35b, qwen4-35b-ablit"
+VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit, qwen4-35b, qwen4-35b-ablit"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -249,10 +249,17 @@ status() {
         printf '  %-14s %s\n' "Gemma 4" "$n"; found=1; gemma=1
     done
     # Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*.
+    # The abliterated files start Inkling-2-Mini- too, so the stock
+    # glob skips them and they get their own row.
     local inkling=0
     for f in ./models/Inkling-2-Mini-*.gguf; do
+        case "$f" in */Inkling-2-Mini-abliterated-*) continue ;; esac
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
         printf '  %-14s %s\n' "Inkling 2 Mini" "$n"; found=1; inkling=1
+    done
+    for f in ./models/Inkling-2-Mini-abliterated-*.gguf; do
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " abliterated" "$n"; found=1; inkling=1
     done
     # Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
     # mmproj-Qwen4-*, and Qwen3.8's files never start with Qwen4.
@@ -312,12 +319,38 @@ status() {
         echo " Next:  mv llama-bin llama-bin-backup && ./kiln.sh setup"
         echo "        ${gname} needs llama.cpp b${gmin} or newer; this is b${build}."
     elif [ -z "$running" ]; then
-                                 echo " Next:  ./kiln.sh start    serve a model to Cursor"
+                                 echo " Next:  ./kiln.sh start    start a model"
+    elif unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
+    elif unwired pi;        then echo " Next:  ./kiln.sh pi       connect pi (installed here)"
+    elif [ -f .kiln/cursor.json ] && [ -f .kiln/tunnel-error ]; then
+        # The start's tunnel failed (Cloudflare 429, say): Cursor points
+        # nowhere until a start gets one.
+        echo " Server is up, but there is no tunnel for Cursor: $(cut -c1-120 .kiln/tunnel-error)"
+        echo " Next:  ./kiln.sh start    restart to try for a tunnel"
     elif [ -f .kiln/cursor.json ]; then
                                  echo " Server is up. Cursor follows its tunnel."
     else                         echo " Next:  ./kiln.sh cursor   connect Cursor to the server"
     fi
     printf '\n'
+}
+
+# unwired TOOL: TOOL (opencode or pi) is on PATH and its config has no
+# kiln provider, the way kiln opencode and kiln pi write one. A grep,
+# not a parse: the board only suggests, and those commands check.
+unwired() {
+    local cfg
+    command -v "$1" >/dev/null 2>&1 || return 1
+    case "$1" in
+        opencode)
+            local d="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+            cfg="$d/opencode.json"
+            for f in "$d/opencode.jsonc" "$d/opencode.json" "$d/config.json"; do
+                if [ -f "$f" ]; then cfg="$f"; break; fi
+            done ;;
+        pi) cfg="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json" ;;
+        *)  return 1 ;;
+    esac
+    ! grep -q '"kiln"[[:space:]]*:' "$cfg" 2>/dev/null
 }
 
 # No arguments open the TUI. A missing Python, or a non-terminal,
@@ -359,11 +392,12 @@ usage() {
    cursor            point Cursor at the model and keep it there across
                      restarts (--off to undo, --status, --print,
                      --url URL for a tunnel of your own)
-   opencode          list the local models in OpenCode on this machine
-                     (--print to preview, --remove to undo,
-                     --url URL to pin the server address)
-   pi                list the local models in pi on this machine
-                     (the same --print, --remove and --url)
+   opencode          list the local models in OpenCode on this machine,
+                     and on Windows too from WSL; each start then moves
+                     it to the model served (--print to preview,
+                     --remove to undo, --url URL to pin the address)
+   pi                the same for pi (the same --print, --remove and
+                     --url)
    self-update       update kiln itself to the newest release
                      (--main to follow every change on main,
                      --check to only report what is available)
@@ -387,8 +421,8 @@ usage() {
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
-                          and up on NVIDIA, 32 GB elsewhere. Opt-in.
-                          Needs llama.cpp b12942+.
+   inkling-mini-ablit     and up on NVIDIA, 32 GB elsewhere, stock or
+                          abliterated. Opt-in. Needs llama.cpp b12942+.
    qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
    qwen4-35b-ablit        32 GB and up, stock or abliterated. Opt-in.
                           Needs llama.cpp b13005+.
