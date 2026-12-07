@@ -28,7 +28,7 @@ folder.
 [Choosing a build](#choosing-a-build) ·
 [Gemma 4 (opt-in)](#gemma-4-opt-in) ·
 [Inkling 2 Mini (opt-in)](#inkling-2-mini-opt-in) ·
-[Qwen4-35B-A3B (opt-in)](#qwen4-35b-a3b-opt-in) ·
+[Qwen4-35B-A3B](#qwen4-35b-a3b) ·
 [Choosing a quant](#choosing-a-quant) ·
 [Using with Cursor](#using-with-cursor) ·
 [Using with OpenCode](#using-with-opencode) ·
@@ -127,14 +127,17 @@ than the matching cell above.
 | 12 GB | 12GB | Qwen3.8-9B distill | `Q5_K_M` | off | off | 112K |
 | 16 GB | 16GB | Qwen3.8-9B distill | `Q8_0` | off | off | 168K |
 | 24 GB | 24GB | Qwen3.8-27B | `UD-IQ4_XS` | q4_0 | f16 | 104K |
-| 32 GB | 32GB | Qwen3.8-27B | `UD-Q5_K_XL` | q8_0 | f16 | 112K |
-| 48 GB | 48GB | Qwen3.8-27B | `UD-Q8_K_XL` | q8_0 | f16 | 256K |
+| 32 GB | 32GB | Qwen4-35B-A3B | `Q4_K` | q8_0 | q8_0 | 228K |
+| 48 GB | 48GB | Qwen4-35B-A3B | `Q8_0` | q8_0 | q8_0 | 276K |
 
 **Reading this:**
 
-- **48 GB+** — everything fits at the model's full 256K.
-- **32 GB (RTX 5090)** — the tuned target. `UD-Q5_K_XL` with the
-  q8_0 MTP head and vision at 112K, and no configuration needed.
+- **32 GB and up, on NVIDIA** — Qwen4-35B-A3B with its MTP head and
+  vision: `Q4_K` at 228K on 32 GB, `Q8_0` at 276K on 48 GB. The 27B,
+  which kiln picked here before Qwen4, still runs when you ask for it
+  (`kiln get base`): `UD-Q5_K_XL` at 112K on 32 GB, `UD-Q8_K_XL` at 256K
+  on 48 GB. On a Mac or another non-NVIDIA GPU, kiln picks the 27B,
+  because Qwen4 has only been tuned and measured on CUDA.
 - **24 GB (3090 / 4090 / 7900 XTX)** — `UD-IQ4_XS` with the **q4_0** MTP
   head. Earlier versions of this README told you to give up MTP here;
   that was wrong. The q4_0 head is 1.7 GB instead of 3.2 GB, and
@@ -546,12 +549,12 @@ what the tuning numbers below were measured on.
 ## Gemma 4 (opt-in)
 
 Google's [Gemma 4](https://huggingface.co/collections/google/gemma-4)
-is wired up as a second model line. **kiln never picks it for you.**
-`kiln hardware` and a bare `kiln get` stay on Qwen3.8. On macOS and
-Linux so does a bare `kiln start` while any Qwen4 or Qwen3.8 model is
-on disk;
-with only Gemma downloaded, that is what it runs. On Windows a bare
-`kiln start` opens the picker, which defaults to Qwen3.8. Otherwise
+is wired up as another model line. **kiln never picks it for you.**
+`kiln hardware` and a bare `kiln get` stay on Qwen4 or Qwen3.8. On
+macOS and Linux so does a bare `kiln start` while any Qwen4 or Qwen3.8
+model is on disk; with only Gemma downloaded, that is what it runs. On
+Windows a bare `kiln start` opens the picker, which defaults to what
+`kiln hardware` recommends. Otherwise
 Gemma runs when you name it, and `kiln get` sizes it to this GPU like
 any other model:
 
@@ -800,18 +803,18 @@ warning](#security) apply to it too.
 
 ---
 
-## Qwen4-35B-A3B (opt-in)
+## Qwen4-35B-A3B
 
 Qwen's [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)
-(Apache-2.0, released 2026-12-03) is a fourth opt-in line: a 35B
-mixture of experts with 3B parameters active per token. It has an MTP
-head and takes images, and its native window is 1M tokens. Like
-Gemma and Inkling, **kiln never picks it for you**: a bare `kiln get`
-never fetches it. It heads every model list, though, so once it is on
-disk a bare `kiln start` on macOS and Linux runs it ahead of the
-others; on Windows it is the picker's first choice. Otherwise it runs
-when you name it, and `kiln get` sizes it to this GPU like any other
-model. The `-ablit` id is the abliterated one:
+(Apache-2.0, released 2026-12-03) is a 35B mixture of experts with 3B
+parameters active per token. It has an MTP head and takes images, and
+its native window is 1M tokens. **It is kiln's pick on NVIDIA cards
+with 32 GB and up**: `kiln hardware` recommends it and a bare `kiln get`
+fetches it there. It heads every model list, so once it is on disk a
+bare `kiln start` on macOS and Linux runs it ahead of the others, and
+on Windows it is the picker's first choice. On smaller cards and off
+NVIDIA it runs when you name it, and `kiln get` sizes it to this GPU
+like any other model. The `-ablit` id is the abliterated one:
 
 ```bat
 kiln get qwen4-35b

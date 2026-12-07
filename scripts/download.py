@@ -63,6 +63,26 @@ print(f"    saved: {path} ({os.path.getsize(path)/1e9:.1f} GB)")
 '''
 
 
+def build_too_old(vid):
+    """True, having said why, when the llama.cpp in llama-bin/ is older
+    than this model needs. kiln start would refuse it, so the download
+    would only be wasted disk. A build that is missing or cannot be read
+    is let through: kiln start says the rest."""
+    need = int(kv("--variant", vid).get("V_MIN_BUILD") or 0)
+    exe = os.path.join(os.path.dirname(os.path.dirname(HW)), "llama-bin",
+                       "llama-server.exe" if os.name == "nt" else "llama-server")
+    if not need or not os.path.isfile(exe):
+        return False
+    have = int(kv("--build", exe).get("BUILD") or 0)
+    if not have or have >= need:
+        return False
+    fix = ("kiln update" if os.name == "nt"
+           else "mv llama-bin llama-bin-backup && ./kiln.sh setup")
+    say(" This model needs llama.cpp b%d or newer, and this one is b%d." % (need, have),
+        " Update it first, then download again:", "     " + fix)
+    return True
+
+
 def fetch_unix(repo, name, local=""):
     """NAME from REPO into models/LOCAL, which defaults to NAME. A
     different LOCAL is how two publishers' files of the same name
@@ -87,6 +107,8 @@ def unix():
     # An explicit QUANT pins the plan to that file; otherwise the card
     # chooses. Either way the same call resolves which MTP head and
     # which mmproj precision fit alongside it.
+    if build_too_old(vid):
+        return 1
     quant = env.get("QUANT", "")
     got = kv("--recommend", "--family", vid, *(["--quant", quant] if quant else []))
     plan.update((k, v) for k, v in got.items() if k in plan)
@@ -312,6 +334,8 @@ def windows(want):
         return 1
     vid = v["V_ID"]
     say("", RULE, " Download: %s" % v["V_LABEL"], " Source: %s" % v["V_REPO"], RULE, "")
+    if build_too_old(vid):
+        return 1
 
     rows, default, choice = quant_menu(vid)
     if not rows:

@@ -707,10 +707,10 @@ echo                           ^(setup does this; %C_AC%--remove%C_0% undoes it^
 echo.
 echo  %C_HL%Variants:%C_0%
 echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
-echo   %C_AC%qwen4-35b-ablit%C_0%         32 GB and up, stock or abliterated.
-echo                           Needs llama.cpp b13005+.
+echo   %C_AC%qwen4-35b-ablit%C_0%         stock or abliterated. kiln's pick on NVIDIA
+echo                           cards of 32 GB and up. Needs llama.cpp b13005+.
 echo   %C_AC%base ablit 9b 4b%C_0%        Qwen3.8: 27B, 27B abliterated, 9B and 4B
-echo                           distills. kiln picks from these for you.
+echo                           distills. kiln's pick on smaller cards.
 echo   %C_AC%gemma-31b gemma-26b%C_0%     Gemma 4: 31B dense, 26B-A4B MoE, 12B and
 echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
 echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB

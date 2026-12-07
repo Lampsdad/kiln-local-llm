@@ -631,13 +631,13 @@ MODELS.update({
     }),
 })
 
-# --- Qwen4: opt-in -----------------------------------------------
+# --- Qwen4: kiln's pick on 32 GB and up --------------------------
 #
 # Qwen4-35B-A3B (Apache-2.0, released 2026-12-03): a 35B mixture of
 # experts with 3B active, 8 of 256 experts plus a shared one, a 1-layer
-# MTP head, vision, and a 1M native window. Opt-in like Gemma and
-# Inkling: in no FAMILY_ORDER, so it runs when named: kiln start
-# qwen4-35b.
+# MTP head, vision, and a 1M native window. recommend() picks it first
+# on CUDA wherever it clears the context bar (QWEN4_ORDER), which is
+# 32 GB and up; below that, and off CUDA, Qwen3.8 is the pick.
 #
 # From ggml-org's repo, as reconverted on 2026-12-04: Q8_0 and Q4_K,
 # without an imatrix, the n-gram table at IQ4_NL, the small non-expert
@@ -919,6 +919,8 @@ _CUDA_SIZING = {fid: {k: fam[k] for k in fam["non_cuda"]}
 
 def set_backend(cuda):
     """Set every family up for CUDA (True) or any other backend (False)."""
+    global ON_CUDA
+    ON_CUDA = cuda
     for fid, cuda_values in _CUDA_SIZING.items():
         MODELS[fid].update(cuda_values if cuda else MODELS[fid]["non_cuda"])
 
@@ -930,8 +932,8 @@ set_backend(backend_is_cuda())
 for _fid in [f for f in MODELS if MODELS[f]["group"] != "qwen4"]:
     MODELS[_fid] = MODELS.pop(_fid)
 
-# Order families are tried in: best first. Only these are ever picked
-# for you.
+# Order families are tried in: best first. Only these, and Qwen4
+# before them (see recommend), are ever picked for you.
 FAMILY_ORDER = ["base", "9b", "4b"]
 
 # Which families a sibling may be suggested from. Running a family
@@ -1323,7 +1325,8 @@ def _roomiest(vram_mib, family_ids):
 
 def recommend(vram_mib, family=None, quant=None, order=None):
     """What this machine should download and run. `order` is the
-    families to choose from, best first; FAMILY_ORDER unless given."""
+    families to choose from, best first; unless given, Qwen4 where it
+    clears the bar on CUDA, then FAMILY_ORDER."""
     if family:
         # The same two fallbacks as below, within this family only.
         plan = plan_for(vram_mib, family, quant)
@@ -1336,6 +1339,16 @@ def recommend(vram_mib, family=None, quant=None, order=None):
         if plan:
             plan["forced"] = True
         return plan
+
+    # Qwen4 only where it clears the bar at its own quality floor, so a
+    # card it does not fit gets exactly the Qwen3.8 plan it got before.
+    # Only on CUDA: that is where it was tuned and measured, and nobody
+    # has loaded it on Metal or Vulkan for kiln yet.
+    if order is None and ON_CUDA:
+        for fam_id in QWEN4_ORDER:
+            plan = plan_for(vram_mib, fam_id)
+            if plan:
+                return plan
 
     families = order or FAMILY_ORDER
 

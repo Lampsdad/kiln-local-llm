@@ -100,8 +100,9 @@ need_py() {
     exit 1
 }
 
-# Every family the registry knows, in its order. Gemma 4 and Inkling
-# 2 Mini run when named, or when one of them is all that is on disk.
+# Every family the registry knows, in its order. kiln picks Qwen4 or
+# Qwen3.8 for you; Gemma 4 and Inkling 2 Mini run when named, or when
+# one of them is all that is on disk.
 VARIANTS="qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
@@ -410,10 +411,11 @@ usage() {
 
  Variants:
    qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
-   qwen4-35b-ablit        32 GB and up, stock or abliterated.
-                          Needs llama.cpp b13005+.
+   qwen4-35b-ablit        stock or abliterated. kiln's pick on NVIDIA
+                          cards of 32 GB and up. Needs llama.cpp b13005+.
    base ablit 9b 4b       Qwen3.8: 27B, 27B abliterated, 9B and 4B
-                          distills. kiln picks from these for you.
+                          distills. kiln's pick on smaller cards, and
+                          on Macs and other non-NVIDIA GPUs.
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB

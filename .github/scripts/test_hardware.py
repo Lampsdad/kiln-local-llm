@@ -39,7 +39,7 @@ CARD_12 = 12288
 GEMMA = [f for f in M if M[f]["group"] == "gemma"]
 INKLING = ["inkling-mini", "inkling-mini-ablit"]
 QWEN4 = ["qwen4-35b", "qwen4-35b-ablit"]
-OPT_IN = [f for f in M if M[f]["group"] != "qwen"]
+OPT_IN = [f for f in M if M[f]["group"] not in ("qwen", "qwen4")]
 
 
 def sized(path, size):
@@ -257,11 +257,35 @@ class Registry(unittest.TestCase):
 
 class OptIn(unittest.TestCase):
     def test_opt_in_lines_are_never_picked_for_you(self):
-        self.assertTrue(set(GEMMA) | set(INKLING) | set(QWEN4) <= set(OPT_IN))
+        self.assertTrue(set(GEMMA) | set(INKLING) <= set(OPT_IN))
+        self.assertFalse(set(QWEN4) & set(OPT_IN))
         for vram in range(6000, 98000, 1024):
             plan = hardware.recommend(vram)
             if plan:
                 self.assertNotIn(plan["family"], OPT_IN, vram)
+
+    def test_qwen4_is_picked_where_it_clears_the_bar_on_cuda(self):
+        # The tests run as CUDA. Stock only: the ablation is a choice.
+        for vram in range(6000, 131072, 512):
+            plan = hardware.recommend(vram)
+            if plan and plan["family"] == "qwen4-35b":
+                self.assertGreaterEqual(plan["ctx"], hardware.MIN_CTX, vram)
+                self.assertFalse(plan.get("below_min"), vram)
+            elif plan:
+                self.assertIsNone(hardware.plan_for(vram, "qwen4-35b"), vram)
+        self.assertEqual(hardware.recommend(CARD_32)["family"], "qwen4-35b")
+        self.assertEqual(hardware.recommend(49140)["family"], "qwen4-35b")
+        self.assertEqual(hardware.recommend(CARD_24)["family"], "base")
+        self.assertNotIn("qwen4-35b-ablit",
+                         {(hardware.recommend(v) or {}).get("family")
+                          for v in range(6000, 131072, 512)})
+
+    def test_off_cuda_the_pick_is_qwen38(self):
+        # Qwen4 was tuned and measured on CUDA only.
+        self.addCleanup(hardware.set_backend, True)
+        hardware.set_backend(False)
+        for vram in (CARD_24, CARD_32, 49140, 98304):
+            self.assertEqual(hardware.recommend(vram)["family"], "base", vram)
 
     def test_e4b_is_never_suggested(self):
         quiet = [f for f in M if not M[f].get("suggest", True)]
@@ -428,8 +452,9 @@ class Sizing(unittest.TestCase):
         return hardware.recommend(vram, family=fam)
 
     def test_qwen_numbers_the_docs_quote(self):
-        # README "What each card is recommended", docs/NOTES.md "114,688".
-        p = self.plan(CARD_32)
+        # README "What each card is recommended", docs/NOTES.md "114,688":
+        # the 27B on a 32 GB card, which still runs it when asked.
+        p = self.plan(CARD_32, "base")
         self.assertEqual((p["family"], p["quant"], p["mtp"], p["mmproj"],
                           p["ctx"]),
                          ("base", "UD-Q5_K_XL", "q8_0", "f16", 114688))
@@ -813,6 +838,31 @@ class Build(unittest.TestCase):
 
     def test_missing_binary(self):
         self.assertEqual(hardware.llama_build("/no/such/llama-server"), 0)
+
+    def test_get_stops_before_downloading_what_the_build_cannot_run(self):
+        import download
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "llama-bin"))
+            name = "llama-server.exe" if os.name == "nt" else "llama-server"
+            answers = {"--variant": {"V_MIN_BUILD": "13005"},
+                       "--build": {"BUILD": "12973"}}
+            with mock.patch.object(download, "HW",
+                                   os.path.join(tmp, "scripts", "hardware.py")), \
+                    mock.patch.object(download, "kv",
+                                      lambda *a: dict(answers[a[0]])), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                # No llama-server yet: setup comes first, not this check.
+                self.assertFalse(download.build_too_old("qwen4-35b"))
+                open(os.path.join(tmp, "llama-bin", name), "w").close()
+                self.assertTrue(download.build_too_old("qwen4-35b"))
+                self.assertIn("b13005", out.getvalue())
+                answers["--build"]["BUILD"] = "13019"
+                self.assertFalse(download.build_too_old("qwen4-35b"))
+                answers["--build"]["BUILD"] = "0"       # unreadable
+                self.assertFalse(download.build_too_old("qwen4-35b"))
+                answers["--variant"]["V_MIN_BUILD"] = "0"  # Qwen3.8
+                answers["--build"]["BUILD"] = "9431"
+                self.assertFalse(download.build_too_old("base"))
 
 
 class Report(unittest.TestCase):

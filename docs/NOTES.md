@@ -115,9 +115,9 @@ directions, so re-check if a publisher reuploads.
 
 ## Gemma 4
 
-**Why opt-in.** Every number in this repo was tuned on Qwen3.8-27B, and
-nothing here measures Gemma's coding quality against it. So Gemma is in
-no `FAMILY_ORDER`, and kiln never picks it for you. `SIBLINGS["gemma"]`
+**Why opt-in.** kiln's defaults were tuned on Qwen3.8-27B and then
+Qwen4-35B-A3B, and nothing here measures Gemma's coding quality against
+them. So Gemma is in no `FAMILY_ORDER`, and kiln never picks it for you. `SIBLINGS["gemma"]`
 is what a Gemma user gets pointed at when their model does not fit.
 E4B is left out of it on purpose (Tau2 42% against the 31B's 77%).
 

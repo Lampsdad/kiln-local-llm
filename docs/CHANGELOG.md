@@ -42,6 +42,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Qwen4-35B-A3B is kiln's pick on NVIDIA cards with 32 GB and up.**
+  `kiln hardware`, a bare `kiln get`, the picker's default and the
+  status board now recommend it there: `Q4_K` with its MTP head and
+  vision at 228K on 32 GB, `Q8_0` at 276K on 48 GB. It is picked only
+  where it clears the same context bar as before (`KILN_MIN_CTX`), so
+  24 GB and smaller cards get exactly the Qwen3.8 plan they got
+  before. Off CUDA (Macs, Vulkan) the pick stays Qwen3.8, because Qwen4
+  has only been tuned and measured on CUDA. A Qwen3.8 model already on
+  disk keeps running; `kiln start base` still runs the 27B.
+- **`kiln get` stops before downloading a model the installed llama.cpp
+  cannot run**, and says how to update it: `kiln update` on Windows,
+  `mv llama-bin llama-bin-backup && ./kiln.sh setup` elsewhere. Before,
+  the download finished and `kiln start` refused it. Qwen4 needs
+  b13005, Inkling b12942 and Gemma b11059.
 - **Qwen4-35B-A3B heads every model list.** The TUI, both status
   boards, `kiln help`, OpenCode and pi list it first. In the Windows
   picker and the `kiln get` menu it is now choices 1 and 2, so every
