@@ -35,7 +35,7 @@ cd /d "%~dp0..\.."
 ::  precision; plain Q4_K_M does not. Prefer the UD-*_XL files.
 :: ============================================================
 
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  ERROR: Python not found. Install Python 3.8+ from https://python.org
     pause & exit /b 1
@@ -336,22 +336,4 @@ echo  [*] Downloading %TARGET% from %REPO% ...
 :: if-statement: one -c line only takes expressions after a ';'.
 %PY_EXE% -c "from huggingface_hub import hf_hub_download; import os; same='%TARGET%'=='%LOCAL%'; d=os.path.join('models', '%LOCAL%'); p=hf_hub_download(repo_id='%REPO%', filename='%TARGET%', local_dir='models' if same else os.path.join('models', '.download')); same or os.replace(p, d); print('    saved:', d, '(' + str(round(os.path.getsize(d)/1e9, 1)) + ' GB)')"
 if errorlevel 1 exit /b 1
-exit /b 0
-
-:: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-::
-:: NOTE for every for/f below: %PY_EXE% is used UNQUOTED inside
-:: the backquotes. cmd re-parses that command line, and a quoted
-:: program name followed by further quoted arguments breaks the
-:: re-parse silently -- no error, no output.
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
 exit /b 0

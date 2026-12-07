@@ -40,7 +40,7 @@ if defined PICK goto :resolve
 :: is not left comparing their card against a table in the README.
 set "REC_FAMILY="
 set "TIER_LABEL="
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --recommend 2^>nul`) do set "%%A=%%B"
 
 call :probe base  HAVE_BASE
@@ -255,21 +255,4 @@ for %%Q in (%V_QUANTS%) do (
     )
 )
 endlocal & set "%~2=%FOUND%"
-exit /b 0
-
-:: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-::
-:: %PY_EXE% must be used UNQUOTED inside a for/f backquote: cmd
-:: re-parses that command line, and a quoted program name followed
-:: by further quoted arguments breaks the re-parse silently.
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
 exit /b 0

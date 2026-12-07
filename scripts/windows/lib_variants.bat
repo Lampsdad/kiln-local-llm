@@ -70,8 +70,8 @@ set "V_EFFORT="
 ::      quoted arguments breaks that re-parse. The script path
 ::      still needs its quotes (the repo may sit under a path with
 ::      spaces); only the executable must go bare, which is safe
-::      because :find_python only ever yields a bare name.
-call :find_python
+::      because lib_python.bat only ever yields a bare name.
+call "%~dp0lib_python.bat"
 if not defined PY_EXE goto :fallback
 for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant "%~1" 2^>nul`) do set "%%A=%%B"
 if defined V_ID exit /b 0
@@ -113,17 +113,4 @@ set "V_QUANTS=UD-Q8_K_XL Q8_0 UD-Q6_K_XL UD-Q5_K_XL UD-Q4_K_XL UD-IQ4_XS UD-Q3_K
 set "V_MTP_FILES=mtp-Qwen3.8-27B-Q8_0.gguf mtp-Qwen3.8-27B-Q4_0.gguf"
 set "V_MMPROJ_FILES=mmproj-F16.gguf mmproj-Qwen3.8-27B-Q8_0.gguf"
 set "V_SAMPLING=--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
-exit /b 0
-
-:: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
 exit /b 0

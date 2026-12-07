@@ -189,7 +189,7 @@ set REC_FAMILY=
 set REC_QUANT=
 set REC_CTX=0
 
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do set "%%A=%%B"
 if not defined PY_EXE goto :sized
 
@@ -557,7 +557,7 @@ exit /b 0
 :: hardware.py knows every family's order; the checks below are the
 :: no-Python fallback.
 set "WANT="
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --pick-on-disk 2^>nul`) do if "%%A"=="VARIANT" set "WANT=%%B"
 if defined WANT exit /b 0
 set "WANT=base"
@@ -579,7 +579,7 @@ exit /b 0
 :: refusal: the server will say so itself if it really is too old.
 :check_build
 set "BUILD=0"
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
 if "%BUILD%"=="0" (
     echo  [WARN] could not read the llama.cpp build. %V_LABEL% needs
@@ -596,25 +596,18 @@ if %BUILD% LSS %V_MIN_BUILD% (
 exit /b 0
 
 :: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-::
-:: %PY_EXE% must be used UNQUOTED inside a for/f backquote: cmd
-:: re-parses that command line, and a quoted program name followed
-:: by further quoted arguments breaks the re-parse silently.
 :: Cursor follows kiln's tunnel once kiln cursor has been run in this
 :: checkout, which leaves .kiln\cursor.json. Never fatal: the server is up
 :: whatever Cursor makes of it.
 :cursor_follow
 if not exist ".kiln\cursor.json" exit /b 0
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --follow "%~1"
 exit /b 0
 
 :cursor_unfollow
 if not exist ".kiln\cursor.json" exit /b 0
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
 exit /b 0
 
@@ -623,17 +616,8 @@ exit /b 0
 :: it; the benchmark sets it. Never fatal, as above.
 :clients_follow
 if defined KILN_NO_CLIENTS exit /b 0
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE %PY_EXE% "%~dp0..\clients.py"
-exit /b 0
-
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
 exit /b 0
 
 :: ------------------------------------------------------------

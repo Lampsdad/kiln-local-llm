@@ -89,7 +89,7 @@ exit /b 1
 ::  print the board.
 :: ============================================================
 :cmd_default
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo.
     echo  %C_ERR%Python not found.%C_0% The TUI needs it. Showing the status board.
@@ -174,7 +174,7 @@ set "ST_NEXT="
 :: ---- llama.cpp ----
 set "ST_BIN=0"
 set "ST_BIN_S=%C_ERR%not installed%C_0%"
-call :find_python
+call "%~dp0lib_python.bat"
 :: hardware.py reads both forms llama-server prints: "version: 8679
 :: (94ca829b6)" and, from newer builds, "version: 0.4.0-dev (build
 :: 10901, ...)". The findstr fallback below handles only the first.
@@ -420,20 +420,6 @@ for %%Q in (%V_QUANTS%) do (
 endlocal & set "%~2=%FOUND%"
 exit /b 0
 
-:: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. %PY_EXE% must be used
-:: UNQUOTED inside a for/f backquote: cmd re-parses that command
-:: line, and a quoted program name followed by further quoted
-:: arguments breaks the re-parse silently.
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
-exit /b 0
-
 
 :: ============================================================
 ::  commands
@@ -501,7 +487,7 @@ if "%HIT%"=="1" (
 :: With no tunnel, Cursor's OpenAI override points nowhere: off until
 :: the next start, if kiln cursor set it up.
 if not exist ".kiln\cursor.json" goto :stop_done
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
 :stop_done
 echo.
@@ -578,7 +564,7 @@ exit /b 0
 :: -- this is the answer to "will it run on my GPU", and it should
 :: be quotable into a hardware report.
 call :banner
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  %C_ERR%Python not found.%C_0% kiln needs it to size a launch.
     echo  Install Python 3.8+ from https://python.org
@@ -631,7 +617,7 @@ if "%K%"=="REC_REASON"     echo   %C_ERR%no fit     %C_0% %V%
 exit /b 0
 
 :cmd_cursor
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  %C_ERR%Python not found.%C_0% kiln needs it to edit Cursor's settings.
     echo  Install Python 3.8+ from https://python.org
@@ -645,7 +631,7 @@ if errorlevel 1 exit /b 1
 exit /b %errorlevel%
 
 :cmd_opencode
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  %C_ERR%Python not found.%C_0% kiln needs it to write the OpenCode config.
     echo  Install Python 3.8+ from https://python.org
@@ -661,7 +647,7 @@ if errorlevel 1 exit /b 1
 exit /b %errorlevel%
 
 :cmd_pi
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  %C_ERR%Python not found.%C_0% kiln needs it to write pi's models.json.
     echo  Install Python 3.8+ from https://python.org
@@ -676,7 +662,7 @@ if errorlevel 1 exit /b 1
 exit /b %errorlevel%
 
 :cmd_self_update
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  %C_ERR%Python not found.%C_0% kiln needs it to update itself.
     echo  Install Python 3.8+ from https://python.org, or update by hand: git pull
@@ -693,7 +679,7 @@ if not defined PY_EXE (
 %PY_EXE% "%~dp0..\selfupdate.py" %2 %3 & exit /b !errorlevel!
 
 :cmd_tui
-call :find_python
+call "%~dp0lib_python.bat"
 if not defined PY_EXE (
     echo  %C_ERR%Python not found.%C_0% kiln needs it for the TUI.
     echo  Install Python 3.9+ from https://python.org
