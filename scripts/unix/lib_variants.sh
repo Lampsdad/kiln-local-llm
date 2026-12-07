@@ -81,33 +81,13 @@ V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
 V_UBATCH=""; V_EFFORT=""
 
 if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
-    # Read only the keys we expect. The output is ours, but parsing
-    # by assignment rather than eval means a future field cannot
-    # quietly execute anything here.
-    while IFS='=' read -r _k _v; do
-        case "$_k" in
-            V_ID)          V_ID="$_v" ;;
-            V_LABEL)       V_LABEL="$_v" ;;
-            V_REPO)        V_REPO="$_v" ;;
-            V_PREFIX)      V_PREFIX="$_v" ;;
-            V_ALIAS)       V_ALIAS="$_v" ;;
-            V_UNCENSORED)  V_UNCENSORED="$_v" ;;
-            V_THIRD_PARTY) V_THIRD_PARTY="$_v" ;;
-            V_QUANTS)      V_QUANTS="$_v" ;;
-            V_SPLIT)       V_SPLIT="$_v" ;;
-            V_MTP_FILES)   V_MTP_FILES="$_v" ;;
-            V_MMPROJ_FILES) V_MMPROJ_FILES="$_v" ;;
-            V_SPEC_N)      V_SPEC_N="$_v" ;;
-            V_SPEC_SAMPLING)   V_SPEC_SAMPLING="$_v" ;;
-            V_SPEC_SAMPLING_N) V_SPEC_SAMPLING_N="$_v" ;;
-            V_SAMPLING)    V_SAMPLING="$_v" ;;
-            V_REASONING)   V_REASONING="$_v" ;;
-            V_MIN_BUILD)   V_MIN_BUILD="$_v" ;;
-            V_UBATCH)      V_UBATCH="$_v" ;;
-            V_EFFORT)      V_EFFORT="$_v" ;;
-        esac
-    done < <("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
-                 --variant "${VARIANT:-base}" 2>/dev/null | kiln_strip_cr)
+    # Only the keys named here are read (kiln_read_kv, lib_python.sh).
+    kiln_read_kv V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED \
+        V_THIRD_PARTY V_QUANTS V_SPLIT V_MTP_FILES V_MMPROJ_FILES V_SPEC_N \
+        V_SPEC_SAMPLING V_SPEC_SAMPLING_N V_SAMPLING V_REASONING \
+        V_MIN_BUILD V_UBATCH V_EFFORT \
+        < <("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
+                --variant "${VARIANT:-base}" 2>/dev/null)
 fi
 
 if [ -z "$V_ID" ]; then
@@ -148,4 +128,4 @@ if [ -z "$V_ID" ]; then
     V_SAMPLING="--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
 fi
 
-unset _kiln_root _kiln_py _k _v
+unset _kiln_root _kiln_py

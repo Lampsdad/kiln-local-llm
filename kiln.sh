@@ -150,20 +150,15 @@ status() {
     # kiln itself: the version, and whether GitHub has a newer one.
     # selfupdate.py asks at most once a day and gives up after a few
     # seconds offline, so this is free on almost every render.
-    local kv="" ku=""
+    local KILN_VERSION="" KILN_UPDATE=""
     if [ -n "$PY" ]; then
-        while IFS='=' read -r k v; do
-            case "$k" in
-                KILN_VERSION) kv="$v" ;;
-                KILN_UPDATE)  ku="$v" ;;
-            esac
-        done < <("$PY" "$ROOT/scripts/selfupdate.py" --notice 2>/dev/null \
-                     | kiln_strip_cr || true)
+        kiln_read_kv KILN_VERSION KILN_UPDATE \
+            < <("$PY" "$ROOT/scripts/selfupdate.py" --notice 2>/dev/null || true)
     fi
-    if [ -n "$ku" ]; then
-        printf '  %-14s %s\n' "kiln" "${kv:-unknown}  $ku available  ./kiln.sh self-update"
+    if [ -n "$KILN_UPDATE" ]; then
+        printf '  %-14s %s\n' "kiln" "${KILN_VERSION:-unknown}  $KILN_UPDATE available  ./kiln.sh self-update"
     else
-        printf '  %-14s %s\n' "kiln" "${kv:-unknown}"
+        printf '  %-14s %s\n' "kiln" "${KILN_VERSION:-unknown}"
     fi
 
     local build=0
@@ -211,22 +206,15 @@ status() {
     # What this card can actually run -- answers "will it run on my
     # GPU" on the board itself, rather than sending the reader to a
     # table to match their card by name.
-    local tier="" rq="" rf="" rc=0
+    local TIER_LABEL="" REC_FAMILY="" REC_QUANT="" REC_CTX=0
     if [ -n "$PY" ]; then
-        while IFS='=' read -r k v; do
-            case "$k" in
-                TIER_LABEL) tier="$v" ;;
-                REC_FAMILY) rf="$v" ;;
-                REC_QUANT)  rq="$v" ;;
-                REC_CTX)    rc="$v" ;;
-            esac
-        done < <("$PY" "$ROOT/scripts/hardware.py" --recommend 2>/dev/null \
-                     | kiln_strip_cr || true)
+        kiln_read_kv TIER_LABEL REC_FAMILY REC_QUANT REC_CTX \
+            < <("$PY" "$ROOT/scripts/hardware.py" --recommend 2>/dev/null || true)
     fi
-    if [ -n "$tier" ] && [ -n "$rq" ]; then
-        printf '  %-14s %s\n' "profile" "$tier  runs $rf $rq at $((rc / 1024))K ctx"
-    elif [ -n "$tier" ]; then
-        printf '  %-14s %s\n' "profile" "$tier  nothing here fits"
+    if [ -n "$TIER_LABEL" ] && [ -n "$REC_QUANT" ]; then
+        printf '  %-14s %s\n' "profile" "$TIER_LABEL  runs $REC_FAMILY $REC_QUANT at $((REC_CTX / 1024))K ctx"
+    elif [ -n "$TIER_LABEL" ]; then
+        printf '  %-14s %s\n' "profile" "$TIER_LABEL  nothing here fits"
     fi
 
     printf ' %s\n' '------------------------------------------------------------'

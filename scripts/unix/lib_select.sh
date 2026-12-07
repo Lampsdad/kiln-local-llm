@@ -112,18 +112,9 @@ REC_CTX=0
 TIER_LABEL=""
 
 if [ -n "$_sel_py" ] && [ -f "$_sel_hw" ] && [ -f "$MODEL" ]; then
-    while IFS='=' read -r _k _v; do
-        case "$_k" in
-            CTX)        CTX="$_v" ;;
-            TIER_LABEL) TIER_LABEL="$_v" ;;
-            REC_SAME)   REC_SAME="$_v" ;;
-            REC_FAMILY) REC_FAMILY="$_v" ;;
-            REC_QUANT)  REC_QUANT="$_v" ;;
-            REC_CTX)    REC_CTX="$_v" ;;
-        esac
-    done < <("$_sel_py" "$_sel_hw" --size-model "$MODEL" \
-                 --mtp "$MTP" --mmproj "$MMPROJ" 2>/dev/null \
-                 | kiln_strip_cr || true)
+    kiln_read_kv CTX TIER_LABEL REC_SAME REC_FAMILY REC_QUANT REC_CTX \
+        < <("$_sel_py" "$_sel_hw" --size-model "$MODEL" \
+                --mtp "$MTP" --mmproj "$MMPROJ" 2>/dev/null || true)
 fi
 
 if [ "${CTX:-0}" -gt 0 ] 2>/dev/null; then
@@ -261,4 +252,4 @@ kiln_model_args() {
     fi
 }
 
-unset _sel_dir _sel_root _sel_py _q _k _v _f
+unset _sel_dir _sel_root _sel_py _q _f
