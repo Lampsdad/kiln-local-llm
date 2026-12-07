@@ -264,6 +264,7 @@ def model_rows(vram, rec_family):
                    "below_quality": bool(plan.get("below_quality"))}
         rows.append({
             "id": fam_id, "label": fam["label"], "alias": fam["alias"],
+            "group": fam["group"],
             "params": fam["params"], "uncensored": fam["uncensored"],
             "third_party": bool(fam.get("third_party")),
             "min_build": fam["min_build"],

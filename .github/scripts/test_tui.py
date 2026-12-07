@@ -181,7 +181,7 @@ class Bootstrap(unittest.TestCase):
 def canned_status(state="stopped", bench_doc=None):
     def model(fam, label, quant, head, ctx, no_mtp_ctx, **kw):
         m = {"id": fam, "label": label, "alias": "alias-" + fam,
-             "params": "27B", "uncensored": fam == "ablit",
+             "group": "qwen", "params": "27B", "uncensored": fam == "ablit",
              "third_party": False, "mtp": head, "vision": head,
              "quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp_ctx,
              "has_mtp_head": head, "get": None, "recommended": fam == "base"}
@@ -426,12 +426,30 @@ class App(unittest.TestCase):
                 self.assertTrue(app.local)
             self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
 
-    def test_downloaded_models_are_listed_first(self):
+    def test_families_with_a_model_on_disk_are_listed_first(self):
         st = canned_status()
-        st["models"].insert(0, st["models"].pop())   # not on disk, first
+        gemma = dict(st["models"][2], id="gemma-31b", group="gemma")
+        st["models"].insert(0, gemma)                # not on disk, first
 
         async def go(app, pilot):
-            self.assertEqual(app.row_ids, ["base", "ablit", "9b"])
+            self.assertEqual(app.row_ids, ["base", "ablit", "9b",
+                                           "gemma-31b"])
+        self.drive(go, FakeControl(st))
+
+    def test_a_family_stays_together_whatever_is_on_disk(self):
+        # Qwen4 is on disk and its abliterated build is not; the
+        # abliterated row still sits under it, not at the bottom.
+        st = canned_status()
+        base, ablit, small = st["models"]
+        q4 = dict(base, id="qwen4-35b", group="qwen4")
+        q4a = dict(small, id="qwen4-35b-ablit", group="qwen4")
+        ink = dict(base, id="inkling-mini", group="inkling")
+        st["models"] = [q4, q4a, base, ablit, small, ink]
+
+        async def go(app, pilot):
+            self.assertEqual(app.row_ids, ["qwen4-35b", "qwen4-35b-ablit",
+                                           "base", "ablit", "9b",
+                                           "inkling-mini"])
         self.drive(go, FakeControl(st))
 
     def test_quitting_says_what_is_still_serving(self):

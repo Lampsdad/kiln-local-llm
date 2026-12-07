@@ -935,10 +935,16 @@ class KilnApp(App):
         live = s["server"]["alias"] if s["server"]["state"] == "ready" else ""
         pick = ((s.get("benchmark") or {}).get("chosen") or {}).get("variant")
         rows = []
-        # Downloaded first: a simulated user scrolled nine rows down a
-        # six-row list to reach the model she had. Otherwise the
-        # registry's order, which sorted() keeps.
-        for m in sorted(s["models"], key=lambda m: not m["quant"]):
+        # Each family stays together, abliterated builds beside their
+        # base, in the registry's order. Families with a model on disk
+        # come first: a simulated user scrolled nine rows down a
+        # six-row list to reach the model she had.
+        order = {}
+        for m in s["models"]:
+            order.setdefault(m["group"], len(order))
+        held = {m["group"] for m in s["models"] if m["quant"]}
+        for m in sorted(s["models"], key=lambda m: (m["group"] not in held,
+                                                    order[m["group"]])):
             marks = []
             if live and live == m["alias"]:
                 marks.append("●")
