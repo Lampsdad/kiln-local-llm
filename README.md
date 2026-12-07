@@ -1233,7 +1233,7 @@ NOTES.md               why the tuned constants are what they are
 
 | Script | Purpose |
 |---|---|
-| `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` | One-time setup, per platform. |
+| `install.sh` | One-time setup. `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` run it for their platform. |
 | `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop` and the start scripts. |
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and the setup scripts. |
 | `download.sh` | Weights + MTP head + vision projector. `QUANT=` and `VARIANT=` override. |

@@ -55,8 +55,8 @@ cd "$ROOT"
 case "$(uname -s)" in
     Darwin) PLATFORM=mac ;;
     Linux)
-        # Fedora/RHEL need dnf and a different CUDA package path,
-        # which install_fedora.sh handles.
+        # Fedora/RHEL need a different CUDA package path and put
+        # cloudflared elsewhere, which install.sh handles.
         if [ -r /etc/os-release ] &&
            grep -qiE '^(ID|ID_LIKE)=.*(fedora|rhel|centos)' /etc/os-release; then
             PLATFORM=fedora
@@ -70,7 +70,6 @@ case "$(uname -s)" in
         ;;
 esac
 
-INSTALL="$UNIX/install_${PLATFORM}.sh"
 START="$UNIX/start_${PLATFORM}.sh"
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -431,7 +430,7 @@ ARG="${2:-}"
 case "$CMD" in
     "")         open_tui ;;
     status)     status ;;
-    setup)      exec "$INSTALL" ;;
+    setup)      exec "$UNIX/install.sh" "$PLATFORM" ;;
     get)
         case "$ARG" in
             both)
