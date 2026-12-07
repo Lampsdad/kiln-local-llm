@@ -90,10 +90,9 @@ Both script families are maintained in parallel — a change to
 `MODELS` in `scripts/hardware.py` is the only place that knows what a
 build *is*: repo, filename prefix, Cursor alias, quant ladder with byte
 sizes, MTP head, vision projector, sampling, draft length, minimum
-llama.cpp build and, where it matters, ubatch, n-gram speculation for
-a family with no MTP head (`ngram`), a default reasoning effort
-(`effort`) and, for a publisher that splits each quant into parts,
-how many (`split`). A split quant keeps its published names in
+llama.cpp build and, where it matters, ubatch, a default reasoning
+effort (`effort`) and, for a publisher that splits each quant into
+parts, how many (`split`). A split quant keeps its published names in
 `models/`: llama-server is given part 1 and finds the others by name.
 `kiln get` fetches part 1 last, so its presence means the quant is
 whole, and every size counts all the parts. `lib_variants.bat` and
