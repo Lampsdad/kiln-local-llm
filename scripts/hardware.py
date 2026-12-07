@@ -1507,32 +1507,24 @@ def cmd_size_model(args):
     # nagging about it every launch would train the user to ignore
     # the line that matters.
     best = plan_for(vram, fam_id) if vram else None
-    if best:
+    # When nothing in this family clears the bar on this card, that IS
+    # worth crossing families for, so point at the one that does: a
+    # sibling that clears the bar, else whatever kiln would pick on its
+    # own.
+    alt = best or vram and (
+        next((p for p in (plan_for(vram, f)
+                          for f in SIBLINGS.get(fam["group"], ())) if p),
+             None) or recommend(vram))
+    if alt and (alt is best or alt["family"] != fam_id):
         rows += [
             # Exact, not a substring: Q6_K is inside UD-Q6_K_XL.
-            ("REC_SAME", 1 if base == weights_file(fam, best["quant"])
-             else 0),
-            ("REC_FAMILY", fam_id),
-            ("REC_QUANT", best["quant"]),
-            ("REC_CTX", best["ctx"]),
-            ("REC_MTP", best["mtp"] or ""),
+            ("REC_SAME", int(alt is best
+                             and base == weights_file(fam, best["quant"]))),
+            ("REC_FAMILY", alt["family"]),
+            ("REC_QUANT", alt["quant"]),
+            ("REC_CTX", alt["ctx"]),
+            ("REC_MTP", alt["mtp"] or ""),
         ]
-    elif vram:
-        # Nothing in this family clears the bar on this card. That IS
-        # worth crossing families for, so point at the one that does:
-        # a sibling that clears the bar, else whatever kiln would pick
-        # on its own.
-        alt = next((p for p in (plan_for(vram, f)
-                                for f in SIBLINGS.get(fam["group"], ()))
-                    if p), None) or recommend(vram)
-        if alt and alt["family"] != fam_id:
-            rows += [
-                ("REC_SAME", 0),
-                ("REC_FAMILY", alt["family"]),
-                ("REC_QUANT", alt["quant"]),
-                ("REC_CTX", alt["ctx"]),
-                ("REC_MTP", alt["mtp"] or ""),
-            ]
     emit(rows)
     return 0
 
