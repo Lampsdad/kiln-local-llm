@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 
 HW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardware.py")
 PY = sys.executable
@@ -72,8 +73,10 @@ def fetch_unix(repo, name, local=""):
         print("[OK] already present: %s" % local)
         return 0
     print("[*] Downloading %s from %s ..." % (name, repo))
-    return subprocess.run([PY, "-", repo, name, local], input=UNIX_FETCH,
-                          universal_newlines=True).returncode
+    rc = subprocess.run([PY, "-", repo, name, local], input=UNIX_FETCH,
+                        universal_newlines=True).returncode
+    # A fetch killed by a signal exits 128+N, as the shell reported it.
+    return 128 - rc if rc < 0 else rc
 
 
 def unix():
@@ -250,8 +253,14 @@ def quant_menu(vid):
 def space_ok(total_gb):
     """Free space on the checkout's own drive, in GB of 10^9 bytes, the
     unit of the sizes shown, with 5 GB of working margin."""
-    free = shutil.disk_usage(".").free / 1e9
     need = float(total_gb) + 5
+    try:
+        free = shutil.disk_usage(".").free / 1e9
+    except Exception:
+        # A free-space query that fails counts as not enough room, so
+        # the user still gets the "Continue anyway?" choice.
+        traceback.print_exc()
+        return False
     print("  Free space on {} : {:.1f} GB".format(os.path.splitdrive(os.path.abspath("."))[0], free))
     print("  Recommended free  : {:.1f} GB  (includes 5 GB working margin)".format(need))
     return free >= need
