@@ -999,11 +999,15 @@ def closing(cli, local, alias):
     print()
 
 
-def client_main(cli, argv):
+def utf8_stdout():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, OSError):
         pass
+
+
+def client_main(cli, argv):
+    utf8_stdout()
 
     p = argparse.ArgumentParser(
         prog="kiln " + cli.COMMAND, description=cli.__doc__,

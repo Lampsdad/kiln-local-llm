@@ -94,10 +94,7 @@ def follow():
 
 
 def main(argv=None):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
-        pass
+    opencode.utf8_stdout()
     if os.environ.get("KILN_NO_CLIENTS"):
         return 0
     try:

@@ -811,10 +811,7 @@ def cmd_status(db):
 
 
 def main(argv=None):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
-        pass
+    opencode.utf8_stdout()
 
     p = argparse.ArgumentParser(
         prog="kiln cursor", description=__doc__,
