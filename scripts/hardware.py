@@ -1180,11 +1180,7 @@ def weights_files(fam, quant):
     comes last, because it is the one the start scripts look for: it
     holds only metadata, so with it first an interrupted download would
     look complete."""
-    n = fam.get("split", 1)
-    if n == 1:
-        return [weights_file(fam, quant)]
-    parts = ["%s-%s-%05d-of-%05d.gguf" % (fam["prefix"], quant, i, n)
-             for i in range(1, n + 1)]
+    parts = parts_of(weights_file(fam, quant))
     return parts[1:] + parts[:1]
 
 
@@ -1388,8 +1384,7 @@ def cmd_detect(args):
 
 
 def cmd_recommend(args):
-    vram = args.vram if args.vram else detect_gpu()[0]
-    _, name, _ = detect_gpu() if not args.vram else (0, "", "")
+    vram, name = (args.vram, "") if args.vram else detect_gpu()[:2]
     tid, tlabel = tier_for(vram)
 
     plan = recommend(vram, allow_third_party=not args.no_third_party,
