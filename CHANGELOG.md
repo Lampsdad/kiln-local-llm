@@ -42,6 +42,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Windows without Python sizes the window as macOS and Linux do.**
+  `kiln start base` or `ablit` on a machine with no Python now passes
+  `--fit on` and leaves the thread count to llama.cpp, instead of
+  running a PowerShell copy of the 27B arithmetic. With Python nothing
+  changes.
 - `kiln opencode` and `kiln pi` make the model being served the default.
   `kiln pi --remove` takes a kiln default out of pi's `settings.json`
   rather than asking you to change it.

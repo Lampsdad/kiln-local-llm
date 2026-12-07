@@ -72,9 +72,8 @@ if errorlevel 1 (
     pause & exit /b 1
 )
 
-:: Last-resort context when neither hardware.py nor
-:: probe_hardware.ps1 could read the GPU at all. It assumes the
-:: 32 GB card this repo was tuned on -- wrong on anything smaller,
+:: Last-resort context when hardware.py could not read the GPU at
+:: all. It assumes the 32 GB card this repo was tuned on -- wrong on anything smaller,
 :: but it only applies when there is no information to be right
 :: with, and llama.cpp's own error is clearer than a guess at zero.
 set CTX_FALLBACK=114688
@@ -173,8 +172,8 @@ if defined MMPROJ set USE_VISION=1
 :: arithmetic (a 9B distill caches half as much per token as the
 :: 27B, so reusing one constant would misjudge it by 2x) and it can
 :: say whether this machine would have picked something else.
-:: probe_hardware.ps1 stays as the no-Python fallback and assumes
-:: the 27B numbers, which is correct for what it can be asked.
+:: Without Python, llama.cpp sizes the window itself (--fit on) and
+:: picks its own thread count, as on macOS and Linux.
 set "PROBE_MTP="
 set "PROBE_MMPROJ="
 if "%USE_MTP%"=="1"    set "PROBE_MTP=%MTP%"
@@ -192,10 +191,7 @@ set REC_CTX=0
 
 call :find_python
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do set "%%A=%%B"
-
-if "%CTX%"=="0" if "%PROBED%"=="0" (
-    for /f "usebackq tokens=1,2 delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0probe_hardware.ps1" -Model "%MODEL%" -Mtp "%PROBE_MTP%" -Mmproj "%PROBE_MMPROJ%" 2^>nul`) do set "%%A=%%B"
-)
+if not defined PY_EXE goto :sized
 
 if "%CORES%"=="0" set CORES=8
 
@@ -236,6 +232,7 @@ if %CTX% LSS 16384 (
     echo         larger window -- see the quant table in README.md.
     echo.
 )
+:sized
 
 :: ---- tunnel authentication ----
 :: The quick-tunnel URL is public. Cursor makes you enter an API
@@ -252,9 +249,9 @@ echo ============================================================
 echo  %V_LABEL%
 echo ------------------------------------------------------------
 echo   weights : %MODEL%
-echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^)
+if "%CTX%"=="0" (echo   context : sized by llama.cpp ^(--fit on^)) else (echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^))
 if defined TIER_LABEL echo   hardware: %TIER_LABEL%
-echo   threads : %CORES%  ^(physical cores^)
+if not "%CORES%"=="0" echo   threads : %CORES%  ^(physical cores^)
 if "%USE_MTP%"=="1"    (echo   MTP     : enabled  ^(%MTP%^)) else (echo   MTP     : disabled)
 if defined SPEC_MODE   echo   drafts  : %SPEC_MODE%, n-max %SPEC_N%
 if defined V_EFFORT    echo   effort  : %V_EFFORT%  ^(a request can ask for another^)
@@ -298,6 +295,7 @@ del "%CF_LOG%" >nul 2>&1
 :: ------------------------------------------------------------
 ::  -ngl 99            all 64 layers on GPU
 ::  -c %CTX%           sized per quant so weights+KV fit in 32 GB
+::                     (--fit on without Python: llama.cpp sizes it)
 ::  -fa auto           Flash Attention where the backend supports it.
 ::                     'auto' not 'on': gated attention with a 256
 ::                     head-dim falls back cleanly instead of erroring.
@@ -314,7 +312,8 @@ del "%CF_LOG%" >nul 2>&1
 ::                     and VRAM headroom to spare at these sizes.
 ::                     A family can pin its own ubatch (Inkling 2 Mini:
 ::                     256 off NVIDIA), since hardware.py sized its context for it.
-::  -t %CORES%         physical cores only, detected at launch. With
+::  -t %CORES%         physical cores only, detected at launch (left
+::                     to llama.cpp without Python). With
 ::                     everything on GPU the CPU just feeds batches, so
 ::                     counting SMT siblings only adds contention.
 ::  --jinja            proper tool-call parsing for agentic use.
@@ -339,7 +338,8 @@ del "%CF_LOG%" >nul 2>&1
 
 set ARGS=--model "%MODEL%"
 set ARGS=%ARGS% --n-gpu-layers 99
-set ARGS=%ARGS% --ctx-size %CTX%
+if "%CTX%"=="0" set ARGS=%ARGS% --fit on
+if not "%CTX%"=="0" set ARGS=%ARGS% --ctx-size %CTX%
 set ARGS=%ARGS% --flash-attn auto
 set ARGS=%ARGS% --cache-type-k q8_0
 set ARGS=%ARGS% --cache-type-v q8_0
@@ -348,7 +348,7 @@ set ARGS=%ARGS% --batch-size 4096
 set "UBATCH=1024"
 if defined V_UBATCH set "UBATCH=%V_UBATCH%"
 set ARGS=%ARGS% --ubatch-size %UBATCH%
-set ARGS=%ARGS% --threads %CORES%
+if not "%CORES%"=="0" set ARGS=%ARGS% --threads %CORES%
 set ARGS=%ARGS% --jinja
 set ARGS=%ARGS% --reasoning-format deepseek
 if not defined V_SAMPLING set "V_SAMPLING=--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"

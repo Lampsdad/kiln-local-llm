@@ -22,7 +22,7 @@ Several constants here are load-bearing and were derived from the
 architecture rather than guessed:
 
 - the `0.85` allocation-slack factor and `34,816` bytes/token in
-  `scripts/windows/probe_hardware.ps1`
+  `scripts/hardware.py`
 - `q8_0` KV cache precision (**not** `q4_0` — see the recurrent-layer note
   in the README)
 - `--parallel 1`, and the 4096/1024 batch sizes

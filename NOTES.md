@@ -17,13 +17,13 @@ The defaults in this repo were developed and validated on:
 | OS | Windows 11 Home |
 
 `scripts/windows/start.bat` no longer hardcodes any of this — it reads
-VRAM and physical core count via `probe_hardware.ps1` at launch. The numbers
+VRAM and physical core count via `scripts/hardware.py` at launch. The numbers
 above are what the hand-loaded 131K context figure was measured against
 (see the formula note below — the probe computes 112K / 114688).
 
 ## Context-sizing formula
 
-`probe_hardware.ps1` computes:
+`scripts/hardware.py` computes, for the 27B:
 
 ```
 free = VRAM - 1536 (driver) - weights - MTP - mmproj
@@ -60,7 +60,7 @@ thirty abliterated Qwen3.8-27B GGUF repos. This one was picked because
 its `UD-*` files are re-ablations of
 `unsloth/Qwen3.8-27B-GGUF` — the exact quants this repo already targeted.
 That makes the two builds directly comparable: same quant names, sizes
-within 3%, so `probe_hardware.ps1` and the README context table need no
+within 3%, so the sizing and the README context table need no
 per-variant special-casing.
 
 **The shared MTP head is an inherited claim, not a measurement.** Both

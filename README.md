@@ -1206,7 +1206,6 @@ NOTES.md               why the tuned constants are what they are
 | `download.bat` | Weights + MTP head + vision projector, for one build. Resumable. |
 | `launch.bat` | Model picker: every build, Qwen, Gemma, Inkling and Qwen4, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. |
-| `probe_hardware.ps1` | Fallback sizer for machines without Python. `hardware.py` is the normal path. |
 | `benchmark.bat` | Quant speed, ubatch sweep, KV precision, throughput vs depth. |
 | `quality.bat` | KL-divergence of each quant against Q8_0. |
 | `cleanup.bat` | Reclaim space from superseded GGUFs. Requires typing `DELETE`. |

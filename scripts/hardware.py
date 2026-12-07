@@ -18,9 +18,8 @@ already a hard dependency -- download.bat and download.sh both refuse
 to run without it -- so this costs no new install.
 
 Callers get KEY=VALUE lines and parse them the same way on both
-platforms. If Python is somehow missing, callers fall back to their
-previous behaviour (Windows: the arithmetic in probe_hardware.ps1;
-Unix: llama.cpp's own --fit on).
+platforms. If Python is somehow missing, callers fall back to
+llama.cpp's own --fit on.
 
 THE ARITHMETIC
 --------------
@@ -965,9 +964,8 @@ TIERS = [
 
 
 def mib(nbytes):
-    """Bytes to MiB, rounded. Matches probe_hardware.ps1's
-    [int](Length/1MB) so the two agree to the byte on files both
-    have measured -- this repo's numbers were validated with that
+    """Bytes to MiB, rounded, as the old PowerShell sizer did with
+    [int](Length/1MB) -- this repo's numbers were validated with that
     rounding and there is no reason to shift them now."""
     return int(round(nbytes / MIB))
 
