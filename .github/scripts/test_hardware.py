@@ -812,6 +812,46 @@ class Build(unittest.TestCase):
         self.assertEqual(hardware.llama_build("/no/such/llama-server"), 0)
 
 
+class Report(unittest.TestCase):
+    """`kiln hardware` is hardware.py --report. Each front door keeps its
+    own wording: kiln.sh skips an empty GPU name and says "off" where
+    kiln.bat leaves the value empty."""
+
+    def report(self, style, vram, color=False):
+        args = mock.Mock(report=style, color=color, vram=0, family=None,
+                         quant=None)
+        out = io.StringIO()
+        with mock.patch.object(hardware, "detect_gpu", return_value=(vram, "", "")), \
+                mock.patch.object(hardware, "detect_cores", return_value=12), \
+                mock.patch.object(hardware, "detect_ram_mib", return_value=65536), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(hardware.cmd_report(args), 0)
+        return out.getvalue()
+
+    def test_unix_wording(self):
+        out = self.report("unix", 8192)
+        self.assertTrue(out.startswith("\n This machine\n " + "-" * 60 + "\n"))
+        self.assertNotIn("  GPU ", out)
+        self.assertIn("  MTP head    off\n", out)
+        self.assertIn("  note        third-party distill, not a Qwen release\n", out)
+        self.assertTrue(out.endswith(" ./kiln.sh get   downloads exactly this\n"
+                                     " Set KILN_MIN_CTX to trade context against "
+                                     "quant quality.\n\n"))
+
+    def test_windows_wording(self):
+        out = self.report("windows", 8192)
+        self.assertTrue(out.startswith(" This machine\n"))
+        self.assertIn("  GPU         \n", out)
+        self.assertIn("  MTP head    \n", out)
+        self.assertIn(" kiln get   downloads exactly this\n", out)
+
+    def test_no_gpu_and_colour(self):
+        self.assertIn("  no fit      no-gpu\n", self.report("unix", 0))
+        out = self.report("windows", 0, color=True)
+        self.assertIn("  \033[91mno fit     \033[0m no-gpu\n", out)
+        self.assertIn("  \033[90mprofile    \033[0m \033[97munder 8 GB\033[0m\n", out)
+
+
 class Qwen4Abliterated(unittest.TestCase):
     """OpenUncensored's own GGUFs: the stock build's launch, head and
     projector, with its own single-file quants."""

@@ -536,49 +536,7 @@ case "$CMD" in
         # the answer to "will it run on my GPU", and it is meant to be
         # pasteable into a hardware report.
         need_py "to size a launch."
-        echo
-        echo " This machine"
-        echo " ------------------------------------------------------------"
-        "$PY" "$ROOT/scripts/hardware.py" --detect | kiln_strip_cr |
-                while IFS='=' read -r k v; do
-            case "$k" in
-                GPU_NAME)   [ -n "$v" ] && printf '  %-11s %s\n' "GPU" "$v" ;;
-                VRAM_MIB)   printf '  %-11s %s MiB\n' "VRAM" "$v" ;;
-                CORES)      printf '  %-11s %s physical\n' "cores" "$v" ;;
-                RAM_MIB)    printf '  %-11s %s MiB\n' "RAM" "$v" ;;
-                TIER_LABEL) printf '  %-11s %s\n' "profile" "$v" ;;
-            esac
-        done
-        echo " ------------------------------------------------------------"
-        echo
-        echo " What it should run"
-        echo " ------------------------------------------------------------"
-        "$PY" "$ROOT/scripts/hardware.py" --recommend | kiln_strip_cr |
-                while IFS='=' read -r k v; do
-            case "$k" in
-                REC_LABEL)    printf '  %-11s %s\n' "model" "$v" ;;
-                REC_QUANT)    printf '  %-11s %s\n' "quant" "$v" ;;
-                REC_CTX)      printf '  %-11s %s tokens\n' "context" "$v" ;;
-                REC_MTP)      printf '  %-11s %s\n' "MTP head" "${v:-off}" ;;
-                REC_MMPROJ)   printf '  %-11s %s\n' "vision" "${v:-off}" ;;
-                REC_TOTAL_GB) printf '  %-11s ~%s GB\n' "download" "$v" ;;
-                REC_THIRD_PARTY)
-                    [ "$v" = 1 ] && printf '  %-11s %s\n' "note" \
-                        "third-party distill, not a Qwen release" ;;
-                REC_BELOW_MIN)
-                    [ "$v" = 1 ] && printf '  %-11s %s\n' "note" \
-                        "below the context kiln aims for; it will still load" ;;
-                REC_BELOW_QUALITY)
-                    [ "$v" = 1 ] && printf '  %-11s %s\n' "note" \
-                        "a low-bit quant, below the quality floor; expect weaker output" ;;
-                REC_REASON)   printf '  %-11s %s\n' "no fit" "$v" ;;
-            esac
-        done
-        echo " ------------------------------------------------------------"
-        echo
-        echo " ./kiln.sh get   downloads exactly this"
-        echo " Set KILN_MIN_CTX to trade context against quant quality."
-        echo
+        "$PY" "$ROOT/scripts/hardware.py" --report unix | kiln_strip_cr
         ;;
     cursor)
         need_py "to edit Cursor's settings."

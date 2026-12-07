@@ -1362,20 +1362,29 @@ def emit(pairs):
         print("%s=%s" % (k, v))
 
 
-def cmd_detect(args):
+def detect_rows():
     vram, name, _ = detect_gpu()
-    emit([
+    return [
         ("PROBED", 1 if vram else 0),
         ("VRAM_MIB", vram),
         ("GPU_NAME", name),
         ("CORES", detect_cores()),
         ("RAM_MIB", detect_ram_mib()),
         ("TIER_LABEL", tier_for(vram)[1]),
-    ])
+    ]
+
+
+def cmd_detect(args):
+    emit(detect_rows())
     return 0
 
 
 def cmd_recommend(args):
+    emit(recommend_rows(args))
+    return 0
+
+
+def recommend_rows(args):
     vram, name = (args.vram, "") if args.vram else detect_gpu()[:2]
     plan = recommend(vram, family=args.family, quant=args.quant)
 
@@ -1394,8 +1403,7 @@ def cmd_recommend(args):
         rows.append(("REC_OK", 0))
         rows.append(("REC_REASON",
                      "no-gpu" if not vram else "does-not-fit"))
-        emit(rows)
-        return 0
+        return rows
 
     fam = MODELS[plan["family"]]
     none = Extra("", "", "", 0)
@@ -1424,7 +1432,75 @@ def cmd_recommend(args):
         ("REC_BELOW_MIN", 1 if plan.get("below_min") else 0),
         ("REC_BELOW_QUALITY", 1 if plan.get("below_quality") else 0),
     ]
-    emit(rows)
+    return rows
+
+
+# `kiln hardware`: (label, label colour, value colour, value) per key,
+# in the order --detect and --recommend print them. The colours are
+# lib_ui.bat's, used with --color; None is uncoloured. A note row
+# shows only when its key is 1.
+REPORT_ROWS = {
+    "GPU_NAME": ("GPU", 90, 97, "%s"),
+    "VRAM_MIB": ("VRAM", 90, None, "%s MiB"),
+    "CORES": ("cores", 90, None, "%s physical"),
+    "RAM_MIB": ("RAM", 90, None, "%s MiB"),
+    "TIER_LABEL": ("profile", 90, 97, "%s"),
+    "REC_LABEL": ("model", 90, 97, "%s"),
+    "REC_QUANT": ("quant", 90, 92, "%s"),
+    "REC_CTX": ("context", 90, None, "%s tokens"),
+    "REC_MTP": ("MTP head", 90, None, "%s"),
+    "REC_MMPROJ": ("vision", 90, None, "%s"),
+    "REC_TOTAL_GB": ("download", 90, None, "~%s GB"),
+    "REC_THIRD_PARTY": ("note", 93, None,
+                        "third-party distill, not a Qwen release"),
+    "REC_BELOW_MIN": ("note", 93, None,
+                      "below the context kiln aims for; it will still load"),
+    "REC_BELOW_QUALITY": ("note", 93, None, "a low-bit quant, below the "
+                          "quality floor; expect weaker output"),
+    "REC_REASON": ("no fit", 91, None, "%s"),
+}
+
+
+def cmd_report(args):
+    """What `kiln hardware` prints: this machine, then what it should
+    run, worded as kiln.sh (unix) or kiln.bat (windows) always has.
+    kiln.sh skips an empty GPU name and says "off" for no MTP head or
+    projector; kiln.bat prints them empty."""
+    win = args.report == "windows"
+
+    def c(code):
+        return "\033[%dm" % code if args.color and code is not None else ""
+
+    rule = " %s%s%s" % (c(90), "-" * 60, c(0))
+    if not win:
+        print()
+    for title, rec, rows in (("This machine", False, detect_rows()),
+                             ("What it should run", True,
+                              recommend_rows(args))):
+        print(" %s%s%s" % (c(97), title, c(0)))
+        print(rule)
+        for k, v in rows:
+            if k not in REPORT_ROWS or k.startswith("REC_") != rec:
+                continue
+            label, lc, vc, fmt = REPORT_ROWS[k]
+            v = str(v)
+            if label == "note":
+                if v != "1":
+                    continue
+            elif not win and k == "GPU_NAME" and not v:
+                continue
+            elif not win and k in ("REC_MTP", "REC_MMPROJ"):
+                v = v or "off"
+            val = fmt % v if "%s" in fmt else fmt
+            print("  %s%-11s%s %s%s%s" % (c(lc), label, c(0), c(vc), val,
+                                         c(0) if vc else ""))
+        print(rule)
+        print()
+    print(" %s%s   downloads exactly this%s"
+          % (c(90), "kiln get" if win else "./kiln.sh get", c(0)))
+    print(" %sSet KILN_MIN_CTX to trade context against quant quality.%s"
+          % (c(90), c(0)))
+    print()
     return 0
 
 
@@ -1761,6 +1837,9 @@ def main():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--detect", action="store_true")
     g.add_argument("--recommend", action="store_true")
+    g.add_argument("--report", choices=["unix", "windows"],
+                   help="kiln hardware's readout, worded for kiln.sh "
+                        "or kiln.bat")
     g.add_argument("--size-model", metavar="PATH")
     g.add_argument("--table", nargs="?", const="qwen",
                    choices=["qwen", "gemma", "inkling", "qwen4"],
@@ -1787,6 +1866,8 @@ def main():
     p.add_argument("--mmproj", default="", help="mmproj path, for --size-model")
     p.add_argument("--models-dir", default=MODELS_DIR,
                    help="where to look, for --pick-on-disk")
+    p.add_argument("--color", action="store_true",
+                   help="ANSI colour, for --report")
     args = p.parse_args()
 
     # A card that is not this one is an NVIDIA card; see set_backend.
@@ -1797,7 +1878,8 @@ def main():
                       ("pick_on_disk", cmd_pick_on_disk),
                       ("build", cmd_build), ("recommend", cmd_recommend),
                       ("table", cmd_table), ("variant", cmd_variant),
-                      ("quants", cmd_quants), ("files", cmd_files)):
+                      ("quants", cmd_quants), ("files", cmd_files),
+                      ("report", cmd_report)):
         if getattr(args, flag):
             return cmd(args)
     return cmd_size_model(args)

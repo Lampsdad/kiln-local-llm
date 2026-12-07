@@ -566,50 +566,10 @@ exit /b 0
 call :banner
 call :need_python "to size a launch."
 if errorlevel 1 exit /b 1
-echo  %C_HL%This machine%C_0%
-call :rule
-for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --detect 2^>nul`) do call :hwrow "%%A" "%%B"
-call :rule
-echo.
-echo  %C_HL%What it should run%C_0%
-call :rule
-for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --recommend 2^>nul`) do call :recrow "%%A" "%%B"
-call :rule
-echo.
-echo  %C_MU%kiln get   downloads exactly this%C_0%
-echo  %C_MU%Set KILN_MIN_CTX to trade context against quant quality.%C_0%
-echo.
-exit /b 0
-
-:: :hwrow <key> <value> -- print the keys worth showing, skip the
-:: plumbing. A whitelist rather than a blacklist so a new field in
-:: hardware.py cannot quietly start printing here.
-:hwrow
-set "K=%~1"
-set "V=%~2"
-if "%K%"=="GPU_NAME"       echo   %C_MU%GPU        %C_0% %C_HL%%V%%C_0%
-if "%K%"=="VRAM_MIB"       echo   %C_MU%VRAM       %C_0% %V% MiB
-if "%K%"=="CORES"          echo   %C_MU%cores      %C_0% %V% physical
-if "%K%"=="RAM_MIB"        echo   %C_MU%RAM        %C_0% %V% MiB
-if "%K%"=="TIER_LABEL"     echo   %C_MU%profile    %C_0% %C_HL%%V%%C_0%
-exit /b 0
-
-:: :recrow <key> <value> -- the recommendation half. Separate from
-:: :hwrow so the second block does not reprint the machine facts
-:: the first block just listed.
-:recrow
-set "K=%~1"
-set "V=%~2"
-if "%K%"=="REC_LABEL"      echo   %C_MU%model      %C_0% %C_HL%%V%%C_0%
-if "%K%"=="REC_QUANT"      echo   %C_MU%quant      %C_0% %C_OK%%V%%C_0%
-if "%K%"=="REC_CTX"        echo   %C_MU%context    %C_0% %V% tokens
-if "%K%"=="REC_MTP"        echo   %C_MU%MTP head   %C_0% %V%
-if "%K%"=="REC_MMPROJ"     echo   %C_MU%vision     %C_0% %V%
-if "%K%"=="REC_TOTAL_GB"   echo   %C_MU%download   %C_0% ~%V% GB
-if "%K%"=="REC_THIRD_PARTY" if "%V%"=="1" echo   %C_WARN%note       %C_0% third-party distill, not a Qwen release
-if "%K%"=="REC_BELOW_MIN"  if "%V%"=="1" echo   %C_WARN%note       %C_0% below the context kiln aims for; it will still load
-if "%K%"=="REC_BELOW_QUALITY" if "%V%"=="1" echo   %C_WARN%note       %C_0% a low-bit quant, below the quality floor; expect weaker output
-if "%K%"=="REC_REASON"     echo   %C_ERR%no fit     %C_0% %V%
+:: hardware.py words it as this file always has; --color for lib_ui's palette.
+set "HW_COLOR="
+if defined ESC set "HW_COLOR=--color"
+%PY_EXE% "%~dp0..\hardware.py" --report windows %HW_COLOR% 2>nul
 exit /b 0
 
 :cmd_cursor
