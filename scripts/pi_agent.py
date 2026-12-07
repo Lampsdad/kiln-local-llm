@@ -133,18 +133,14 @@ EFFORT_LEVELS = {"off": "none", "minimal": None, "low": "low",
 #  What to write
 # ---------------------------------------------------------------
 
-def key_path(side=None):
-    """api_key.txt with forward slashes, which Git Bash reads."""
-    return opencode.key_path(side)
-
-
 def key_command(side=None):
     """The !command pi runs to read api_key.txt.
 
+    The path uses forward slashes, which Git Bash reads.
     Single quotes keep spaces and $ literal in sh and Git Bash alike,
     so the only path that cannot be quoted is one containing a quote.
     """
-    path = key_path(side)
+    path = opencode.key_path(side)
     if "'" in path or not path.isprintable():
         raise Refused("pi cannot be pointed at %s: the path contains a"
                       " character the key command cannot quote. Move the"
@@ -186,7 +182,7 @@ def windows_shell_note(side=None):
     if re.match(r"^[a-z]:\\windows\\(system32|sysnative)\\bash\.exe$",
                 bash.replace("/", "\\").lower()):
         return ("pi would run the key command in WSL's bash (%s), which"
-                " cannot read %s." % (bash, key_path(side)) + fix)
+                " cannot read %s." % (bash, opencode.key_path(side)) + fix)
     return ""
 
 
