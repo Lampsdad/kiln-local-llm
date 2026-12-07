@@ -6,7 +6,7 @@
 ::
 ::  Usage:   call lib_variants.bat <id>
 ::  Sets:    V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
-::           V_THIRD_PARTY V_MTP V_VISION V_PARAMS V_QUANTS
+::           V_THIRD_PARTY V_QUANTS V_SPLIT
 ::           V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
 ::           V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
 ::           V_UBATCH V_NGRAM V_EFFORT
@@ -42,9 +42,6 @@ set "V_PREFIX="
 set "V_ALIAS="
 set "V_UNCENSORED=0"
 set "V_THIRD_PARTY=0"
-set "V_MTP=0"
-set "V_VISION=0"
-set "V_PARAMS="
 set "V_QUANTS="
 set "V_SPLIT="
 set "V_MTP_FILES="
@@ -96,9 +93,6 @@ set "V_REPO=unsloth/Qwen3.8-27B-GGUF"
 set "V_PREFIX=Qwen3.8-27B"
 set "V_ALIAS=qwen3.8-27b"
 set "V_UNCENSORED=0"
-set "V_MTP=1"
-set "V_VISION=1"
-set "V_PARAMS=27B"
 goto :v_quants
 
 :v_ablit
@@ -112,9 +106,6 @@ set "V_REPO=huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF"
 set "V_PREFIX=Huihui-Qwen3.8-27B-abliterated"
 set "V_ALIAS=qwen3.8-27b-abliterated"
 set "V_UNCENSORED=1"
-set "V_MTP=1"
-set "V_VISION=1"
-set "V_PARAMS=27B"
 goto :v_quants
 
 :v_quants

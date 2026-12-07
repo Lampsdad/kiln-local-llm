@@ -86,8 +86,7 @@ exit /b 1
 :: ============================================================
 ::  no arguments: the TUI, same launch as `kiln tui`
 ::  No Python, or not a terminal, cannot run it. Say why and
-::  print the board. Do not fall through into the old menu:
-::  that waits for a key and would hang with stdin closed.
+::  print the board.
 :: ============================================================
 :cmd_default
 call :find_python
@@ -116,12 +115,6 @@ call :banner
 call :gather
 call :board
 exit /b 0
-
-:board_and_menu
-call :banner
-call :gather
-call :board
-goto :menu
 
 :banner
 echo.
@@ -440,43 +433,6 @@ for %%P in (python python3 py) do (
     )
 )
 exit /b 0
-
-
-:: ============================================================
-::  numbered menu. Bare `kiln` no longer lands here.
-:: ============================================================
-:menu
-echo   %C_HL%1%C_0%  start a model       %C_MU%kiln start%C_0%
-echo   %C_HL%2%C_0%  download a model    %C_MU%kiln get%C_0%
-echo   %C_HL%3%C_0%  stop the server     %C_MU%kiln stop%C_0%
-echo   %C_HL%4%C_0%  show the API key    %C_MU%kiln key show%C_0%
-echo   %C_HL%5%C_0%  install or update   %C_MU%kiln setup, kiln update%C_0%
-echo   %C_HL%6%C_0%  what fits this GPU  %C_MU%kiln hardware%C_0%
-echo   %C_HL%7%C_0%  set up OpenCode     %C_MU%kiln opencode%C_0%
-echo   %C_HL%8%C_0%  update kiln itself  %C_MU%kiln self-update%C_0%
-echo   %C_HL%9%C_0%  full-screen app     %C_MU%kiln tui%C_0%
-echo   %C_HL%Q%C_0%  quit
-echo.
-set "SEL="
-set /p "SEL=  choice: "
-if not defined SEL exit /b 0
-if /I "%SEL%"=="Q" exit /b 0
-if "%SEL%"=="1" goto :cmd_start
-if "%SEL%"=="2" goto :cmd_get
-if "%SEL%"=="3" goto :cmd_stop
-if "%SEL%"=="4" goto :menu_key
-if "%SEL%"=="5" goto :cmd_setup
-if "%SEL%"=="6" goto :cmd_hardware
-if "%SEL%"=="7" goto :cmd_opencode
-if "%SEL%"=="8" goto :cmd_self_update
-if "%SEL%"=="9" goto :cmd_tui
-echo  %C_ERR%Not a choice.%C_0%
-echo.
-goto :menu
-
-:menu_key
-set "ARG=show"
-goto :cmd_key
 
 
 :: ============================================================

@@ -5,7 +5,7 @@
 #   VARIANT=ablit ./start_linux.sh
 #
 # Sets: V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
-#       V_THIRD_PARTY V_MTP V_VISION V_PARAMS V_QUANTS
+#       V_THIRD_PARTY V_QUANTS V_SPLIT
 #       V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
 #       V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
 #       V_UBATCH V_NGRAM V_EFFORT
@@ -75,8 +75,7 @@ if [ -z "${VARIANT:-}" ]; then
 fi
 
 V_ID=""; V_LABEL=""; V_REPO=""; V_PREFIX=""; V_ALIAS=""
-V_UNCENSORED=0; V_THIRD_PARTY=0; V_MTP=0; V_VISION=0
-V_PARAMS=""; V_QUANTS=""; V_SPLIT=""
+V_UNCENSORED=0; V_THIRD_PARTY=0; V_QUANTS=""; V_SPLIT=""
 V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SPEC_SAMPLING=""
 V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
 V_UBATCH=""; V_NGRAM=""; V_EFFORT=""
@@ -94,9 +93,6 @@ if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
             V_ALIAS)       V_ALIAS="$_v" ;;
             V_UNCENSORED)  V_UNCENSORED="$_v" ;;
             V_THIRD_PARTY) V_THIRD_PARTY="$_v" ;;
-            V_MTP)         V_MTP="$_v" ;;
-            V_VISION)      V_VISION="$_v" ;;
-            V_PARAMS)      V_PARAMS="$_v" ;;
             V_QUANTS)      V_QUANTS="$_v" ;;
             V_SPLIT)       V_SPLIT="$_v" ;;
             V_MTP_FILES)   V_MTP_FILES="$_v" ;;
@@ -128,7 +124,7 @@ if [ -z "$V_ID" ]; then
             V_REPO="unsloth/Qwen3.8-27B-GGUF"
             V_PREFIX="Qwen3.8-27B"
             V_ALIAS="qwen3.8-27b"
-            V_UNCENSORED=0; V_MTP=1; V_VISION=1; V_PARAMS="27B"
+            V_UNCENSORED=0
             ;;
         ablit|abliterated)
             V_ID="ablit"
@@ -136,7 +132,7 @@ if [ -z "$V_ID" ]; then
             V_REPO="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF"
             V_PREFIX="Huihui-Qwen3.8-27B-abliterated"
             V_ALIAS="qwen3.8-27b-abliterated"
-            V_UNCENSORED=1; V_MTP=1; V_VISION=1; V_PARAMS="27B"
+            V_UNCENSORED=1
             ;;
         *)
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2

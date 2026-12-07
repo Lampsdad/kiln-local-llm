@@ -109,4 +109,3 @@ if ($vramMiB -gt 0 -and $weightsMiB -gt 0) {
 "VRAM_MIB=$vramMiB"
 "CORES=$cores"
 "CTX=$ctx"
-"WEIGHTS_MIB=$weightsMiB"
