@@ -684,19 +684,21 @@ def strip_jsonc(text):
     return _scan(_scan(text, _drop_comment), _drop_trailing_comma)
 
 
-def load_config(path):
+def load_config(path, fresh=None, key=KEY):
     """(config dict, raw text or None when the file does not exist)."""
+    if fresh is None:
+        fresh = {"$schema": SCHEMA}
     if not os.path.isfile(path):
         if os.path.exists(path):
             raise Refused("%s exists but is not a file" % path)
-        return {"$schema": SCHEMA}, None
+        return fresh, None
     try:
         with open(path, encoding="utf-8-sig") as fh:
             raw = fh.read()
     except (OSError, ValueError) as e:
         raise Refused("cannot read %s (%s)" % (path, e)) from None
     if not raw.strip():
-        return {"$schema": SCHEMA}, raw
+        return fresh, raw
     try:
         doc = json.loads(strip_jsonc(raw))
     except ValueError as e:
@@ -704,10 +706,10 @@ def load_config(path):
                       " another file." % (path, e)) from None
     if not isinstance(doc, dict):
         raise Refused("%s does not hold a JSON object" % path)
-    providers = doc.get("provider")
+    providers = doc.get(key)
     if providers is not None and not isinstance(providers, dict):
-        raise Refused("\"provider\" in %s is not an object; kiln will not"
-                      " overwrite it" % path)
+        raise Refused("\"%s\" in %s is not an object; kiln will not"
+                      " overwrite it" % (key, path))
     return doc, raw
 
 

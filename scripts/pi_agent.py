@@ -265,30 +265,7 @@ def load_config(path):
     pi strips comments before parsing, so a file may hold them; they do
     not survive the rewrite, which is what the .kiln.bak is for.
     """
-    fresh = {"$schema": SCHEMA, "providers": {}}
-    if not os.path.isfile(path):
-        if os.path.exists(path):
-            raise Refused("%s exists but is not a file" % path)
-        return fresh, None
-    try:
-        with open(path, encoding="utf-8-sig") as fh:
-            raw = fh.read()
-    except (OSError, ValueError) as e:
-        raise Refused("cannot read %s (%s)" % (path, e)) from None
-    if not raw.strip():
-        return fresh, raw
-    try:
-        doc = json.loads(opencode.strip_jsonc(raw))
-    except ValueError as e:
-        raise Refused("cannot parse %s (%s). Fix it, or point --config at"
-                      " another file." % (path, e)) from None
-    if not isinstance(doc, dict):
-        raise Refused("%s does not hold a JSON object" % path)
-    providers = doc.get("providers")
-    if providers is not None and not isinstance(providers, dict):
-        raise Refused("\"providers\" in %s is not an object; kiln will not"
-                      " overwrite it" % path)
-    return doc, raw
+    return opencode.load_config(path, {"$schema": SCHEMA, KEY: {}}, KEY)
 
 
 def settings_path(path):
