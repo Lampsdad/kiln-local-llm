@@ -1674,6 +1674,16 @@ def cmd_quants(args):
 TABLE_CARDS = [(12288, "12 GB"), (16384, "16 GB"), (24564, "24 GB"),
                (32607, "32 GB"), (49140, "48 GB")]
 
+# The opt-in lines --table prints: the line's name, the families that
+# get a per-quant matrix, and the ones a card is shown running. That is
+# only the families a Gemma user is ever pointed at: E4B is left out
+# there as it is from SIBLINGS.
+LINE_TABLES = {
+    "gemma": ("Gemma 4", GEMMA_ORDER + ["gemma-e4b"], GEMMA_ORDER),
+    "inkling": ("Inkling 2 Mini", INKLING_ORDER, INKLING_ORDER),
+    "qwen4": ("Qwen4-35B-A3B", QWEN4_ORDER, QWEN4_ORDER),
+}
+
 
 def _fmt_ctx(ctx):
     return "%dK" % (ctx // 1024) if ctx else "—"
@@ -1683,12 +1693,8 @@ def cmd_table(args):
     """The README matrix, generated from the same arithmetic the
     launcher uses -- so the docs cannot drift from the code.
     --table gemma, inkling and qwen4 print those sections instead."""
-    if args.table == "gemma":
-        return _gemma_table()
-    if args.table == "inkling":
-        return _line_table(INKLING_ORDER, "Inkling 2 Mini")
-    if args.table == "qwen4":
-        return _line_table(QWEN4_ORDER, "Qwen4-35B-A3B")
+    if args.table in LINE_TABLES:
+        return _line_table(*LINE_TABLES[args.table])
     _matrices(FAMILY_ORDER)
 
     # The matrix above fixes the MTP head at q8_0 and vision at f16.
@@ -1719,18 +1725,10 @@ def cmd_table(args):
     return 0
 
 
-def _gemma_table():
-    _matrices(GEMMA_ORDER + ["gemma-e4b"])
-    # Only the families a Gemma user is ever pointed at: E4B is left
-    # out here as it is from SIBLINGS.
-    return _line_table(GEMMA_ORDER, "Gemma 4", matrices=False)
-
-
-def _line_table(order, name, matrices=True):
+def _line_table(name, matrix_ids, order):
     """An opt-in line's per-quant matrices, then what each card runs
     if you ask for that line."""
-    if matrices:
-        _matrices(order)
+    _matrices(matrix_ids)
     print("\n**What each card runs, if you ask for %s**\n" % name)
     print("| Card | Model | Quant | MTP | Vision | Context |")
     print("|---|---|---|---|---|---|")
@@ -1754,8 +1752,6 @@ def _line_table(order, name, matrices=True):
 
 
 def _matrices(fam_ids):
-    cards = TABLE_CARDS
-    fmt = _fmt_ctx
     for fam_id in fam_ids:
         fam = MODELS[fam_id]
         # The best head and projector: listed first in every family.
@@ -1768,15 +1764,15 @@ def _matrices(fam_ids):
             extra.append("vision %s" % mm[0])
         note = (" (with %s)" % " + ".join(extra)) if extra else " (text-only)"
         print("\n**%s**%s\n" % (fam["label"], note))
-        print("| Quant | " + " | ".join(c[1] for c in cards) + " |")
-        print("|---|" + "---|" * len(cards))
+        print("| Quant | " + " | ".join(c[1] for c in TABLE_CARDS) + " |")
+        print("|---|" + "---|" * len(TABLE_CARDS))
         for quant, qbytes in fam["quants"]:
             cells = []
-            for vram, _ in cards:
+            for vram, _ in TABLE_CARDS:
                 ctx = fam_context(fam, vram, gpu_mib(fam, quant, qbytes),
                                   mib(mtp[1].bytes) if mtp else 0,
                                   mib(mm[1].bytes) if mm else 0)
-                cells.append(fmt(ctx))
+                cells.append(_fmt_ctx(ctx))
             print("| `%s` | %s |" % (quant, " | ".join(cells)))
 
 
