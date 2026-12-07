@@ -47,6 +47,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--fit on` and leaves the thread count to llama.cpp, instead of
   running a PowerShell copy of the 27B arithmetic. With Python nothing
   changes.
+- **`kiln bench`, `kiln quality` and `kiln clean` need Python.** Their
+  steps moved into `scripts/tools.py`, one copy for both platforms.
+  Without Python they now stop and say so, as `kiln hardware` does. With
+  Python their output and the files they write are unchanged.
 - `kiln opencode` and `kiln pi` make the model being served the default.
   `kiln pi --remove` takes a kiln default out of pi's `settings.json`
   rather than asking you to change it.
