@@ -1075,11 +1075,11 @@ def detect_cores():
         except OSError:
             pass
     elif os.name == "nt":
-        out = _run(["powershell", "-NoProfile", "-Command",
-                    "(Get-CimInstance Win32_Processor |"
-                    " Measure-Object -Property NumberOfCores -Sum).Sum"])
-        if out and out.strip().isdigit():
-            return int(out.strip())
+        # Asked of kernel32 directly. Get-CimInstance through PowerShell
+        # gave the same number but took 1.3 s, on every start and status.
+        cores = _windows_cores()
+        if cores:
+            return cores
 
     # Fall back to half the logical count rather than the whole of it.
     logical = os.cpu_count() or 2
@@ -1100,11 +1100,78 @@ def detect_ram_mib():
         except OSError:
             pass
     elif os.name == "nt":
-        out = _run(["powershell", "-NoProfile", "-Command",
-                    "(Get-CimInstance Win32_ComputerSystem)"
-                    ".TotalPhysicalMemory"])
-        if out and out.strip().isdigit():
-            return mib(int(out.strip()))
+        total = _windows_ram_bytes()
+        if total:
+            return mib(total)
+    return 0
+
+
+def _windows_cores():
+    """Physical cores from GetLogicalProcessorInformationEx, or 0 when
+    it will not say. It returns one record per core across every
+    processor group, so a machine past 64 logical processors counts in
+    full."""
+    try:
+        import ctypes
+        import struct
+        from ctypes import wintypes
+        # A handle of our own: argtypes set on the shared ctypes.windll
+        # one would change the call for everything else in the process.
+        kernel32 = ctypes.WinDLL("kernel32")
+        info = kernel32.GetLogicalProcessorInformationEx
+        info.argtypes = [ctypes.c_int, ctypes.c_void_p,
+                         ctypes.POINTER(wintypes.DWORD)]
+        info.restype = wintypes.BOOL
+        core = 0   # RelationProcessorCore
+        size = wintypes.DWORD(0)
+        # Without a buffer the call fails, but it says how big one to pass.
+        info(core, None, ctypes.byref(size))
+        if not size.value:
+            return 0
+        buf = ctypes.create_string_buffer(size.value)
+        if not info(core, buf, ctypes.byref(size)):
+            return 0
+        # The records vary in length. Each starts with two DWORDs, its
+        # relationship and its own size, which is the step to the next.
+        raw, count, off = buf.raw[:size.value], 0, 0
+        while off + 8 <= len(raw):
+            relation, step = struct.unpack_from("<II", raw, off)
+            if not step:
+                break
+            if relation == core:
+                count += 1
+            off += step
+        return count
+    except Exception:  # noqa: BLE001 -- the caller falls back to an estimate
+        return 0
+
+
+def _windows_ram_bytes():
+    """Total physical memory from GlobalMemoryStatusEx, or 0 when it will
+    not say. The same figure as Win32_ComputerSystem.TotalPhysicalMemory."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD),
+                        ("dwMemoryLoad", wintypes.DWORD),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        status = MemoryStatusEx()
+        # The call refuses a structure whose length is not filled in.
+        status.dwLength = ctypes.sizeof(status)
+        kernel32 = ctypes.WinDLL("kernel32")
+        if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.ullTotalPhys
+    except Exception:  # noqa: BLE001 -- 0 is "no idea", which callers handle
+        pass
     return 0
 
 

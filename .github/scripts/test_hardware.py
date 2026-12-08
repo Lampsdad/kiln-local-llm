@@ -882,6 +882,50 @@ class Mac(unittest.TestCase):
                          (8192, "Intel Mac (CPU only, no Metal)", "cpu"))
 
 
+class Windows(unittest.TestCase):
+    """Cores and RAM on Windows come from kernel32 through ctypes. They used
+    to come from PowerShell, which took 1.3 s on every start and status, so
+    nothing here may start a process."""
+
+    @staticmethod
+    def no_shell(*args, **kwargs):
+        raise AssertionError("started a process: %r" % (args,))
+
+    @unittest.skipUnless(os.name == "nt", "asks kernel32")
+    def test_counts_without_a_process(self):
+        with mock.patch.object(hardware, "_run", self.no_shell), \
+                mock.patch.object(hardware.subprocess, "Popen", self.no_shell):
+            # The helpers themselves, not the fallback: on a machine with
+            # two threads per core the estimate is the same number.
+            cores = hardware._windows_cores()
+            ram = hardware._windows_ram_bytes()
+            self.assertEqual(hardware.detect_cores(), cores)
+            self.assertEqual(hardware.detect_ram_mib(), hardware.mib(ram))
+        self.assertTrue(1 <= cores <= os.cpu_count(), cores)
+        self.assertGreater(ram, 0)
+
+    def test_falls_back_without_a_process(self):
+        # Windows faked, so this runs everywhere. Only the two detect calls
+        # sit inside it, because the os.name patch is process-wide.
+        with mock.patch.object(hardware, "_windows_cores", return_value=0), \
+                mock.patch.object(hardware, "_windows_ram_bytes", return_value=0), \
+                mock.patch.object(hardware, "_run", self.no_shell), \
+                mock.patch.object(hardware.subprocess, "Popen", self.no_shell), \
+                mock.patch.object(hardware.sys, "platform", "win32"), \
+                mock.patch.object(hardware.os, "name", "nt"):
+            cores = hardware.detect_cores()
+            ram = hardware.detect_ram_mib()
+        self.assertEqual(cores, max(1, (os.cpu_count() or 2) // 2))
+        self.assertEqual(ram, 0)
+
+    def test_helpers_never_raise(self):
+        # No kernel32 here, as on Linux and macOS, where WinDLL is missing.
+        with mock.patch("ctypes.WinDLL", create=True,
+                        side_effect=OSError("no kernel32")):
+            self.assertEqual(hardware._windows_cores(), 0)
+            self.assertEqual(hardware._windows_ram_bytes(), 0)
+
+
 class Build(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "a shell script stands in for the binary")
     def test_both_version_formats(self):
