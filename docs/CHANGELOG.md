@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-07
+
 ### Added
 
 - **Delete a model from disk: `kiln rm VARIANT`, or `D` in `kiln tui`.**
@@ -74,6 +76,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Starting a model notices sooner that it is ready.** On macOS and
+  Linux the start checks every half second instead of every 5 s, and a
+  check that hangs gives up after 2 s and tries again; with a test
+  server that began answering at 6.4 s, "Server is ready." came at
+  6.6 s instead of 10 s. On Windows it checks every second instead of every 5 s, and no
+  longer sleeps 2 s after stopping the old server, since stopping the
+  tunnel now waits for it to exit. The Windows progress line names the
+  stage the load is in (the model, the MTP head, the vision projector)
+  instead of one stage throughout. `kiln bench` and `kiln quality` no
+  longer sleep 3 s after a stop that already waits.
+- **Windows counts CPU cores and RAM without starting PowerShell.**
+  `hardware.py --recommend` and `--size-model`, which `kiln status`,
+  the model picker, `kiln get`, `kiln hardware` and every start run,
+  dropped from about 1.5 s to 0.15 s on the test machine.
+- **Setup in a Windows checkout from WSL recommends a clone inside
+  WSL** first, since a Linux build there reads its models from the
+  Windows drive many times slower.
 - **Qwen4-35B-A3B is kiln's pick on NVIDIA cards with 32 GB and up.**
   `kiln hardware`, a bare `kiln get`, the picker's default and the
   status board now recommend it there: `Q4_K` with its MTP head and
@@ -156,6 +175,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **On Windows, reading the server's status no longer takes 16 s while
+  nothing runs on its port.** kiln asked 127.0.0.1 and then every
+  address of the machine's name, and Windows takes 2 s to refuse each.
+  It now checks first whether anything listens on 127.0.0.1: 16.5 s to
+  0.75 s per status read on the test machine, so `kiln tui` no longer
+  sits on "Reading this machine..." with its keys off, and `kiln
+  opencode` finds no server in 0.3 s instead of 16 s.
+- **`kiln tui` no longer fills server.log with "Invalid API Key".** Each
+  status read asked llama-server for its model list without the key
+  first, and current builds log that refusal as a warning: one every
+  3 s, about 1,200 an hour. Once llama-server has asked for the key at
+  an address, kiln now sends it first there; over five reads of a live
+  server, one warning instead of five. The check for another program on
+  127.0.0.1 also stopped sending a keyless /health, which builds that
+  guard /health logged the same way.
+- **`kiln bench` no longer stops your server when it cannot run.** It
+  checks for Qwen3.8-27B weights first and, if there are none, says to
+  run `kiln get base` (a bare `kiln get` fetches Qwen4 on 32 GB cards);
+  any quant `get base` downloads for your card now works. The Windows
+  report shows your own GPU instead of a fixed RTX 5090 line, and the
+  advice after a run points at `kiln start base --no-mtp` and `kiln
+  quality`.
+- **`kiln update` on Windows no longer reinstalls a build it already
+  has.** When `llama-bin` is on the newest llama.cpp build and its CUDA
+  DLLs are all there, it says so and skips the download. If one is
+  missing it still reinstalls, so `kiln update` still repairs a damaged
+  install.
+- **`kiln cursor` from WSL works when your Windows user name has
+  letters outside ASCII.** It stopped with "codec can't decode", and
+  `kiln tui` said Cursor was not installed. It now reads `%APPDATA%` as
+  UTF-16.
+- **`start-cloudflared-once.sh` brings up the cluster tunnel again.** It
+  exited silently before cloudflared printed its address, could print
+  an earlier tunnel's URL, and started a second tunnel when one was up
+  without a saved URL. It now waits for the new tunnel's URL, reuses a
+  running tunnel, and says when cloudflared is missing or the tunnel
+  fails.
+- **Help and messages point at commands that exist.** Help lists
+  `self-update --release` on both platforms, and a Windows download
+  ends by suggesting `kiln start` rather than `launch.bat`.
 - **`kiln get` on Windows no longer says "No GPU detected" on a GPU it
   detected.** The tier line was cut at its `)` (`32 GB (RTX 5090`) and
   the no-GPU warning printed after it, because a `)` in the label closed
@@ -697,6 +756,7 @@ place across every platform.
 - **2026-04-24** — Initial local model setup, Windows start scripts, and
   Cursor instructions.
 
+[1.4.1]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.1
 [1.4.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.2.0

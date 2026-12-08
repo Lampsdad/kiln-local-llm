@@ -53,7 +53,7 @@ looks like this:
 
 ```text
  ------------------------------------------------------------
-  kiln           v1.4.0
+  kiln           v1.4.1
   llama.cpp      installed  build 13019
   MTP support    available
   cloudflared    installed
