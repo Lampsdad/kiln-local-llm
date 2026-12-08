@@ -100,11 +100,11 @@ benchmark measured them on this machine, and when. A model it has not
 measured says so. The first time you start a model from the app that
 nothing has measured on this machine, it asks whether to benchmark it
 first. Yes measures that model alone (a few minutes), then starts it.
-It asks once per model. When the terminal has no room for the panel,
-the Models border carries a one-line version instead. The panel shows
-whenever Activity still keeps 6 rows under it: from about 36 rows at
-80 columns, depending on width and on what the panels above say. It
-never shows under 32 rows.
+It asks once per model. The panel keeps its place in a short
+terminal: Activity gives up rows first, then the Models list, down to
+one row. The list scrolls and keeps the chosen model in view. The
+panel stays on screen down to 24 rows; under 28, the bottom of
+Activity can run off it.
 
 A model you start from it keeps serving after you quit. It opens no
 network port, so it works over SSH too.

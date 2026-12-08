@@ -62,13 +62,18 @@ POLL_JOB = 0.4
 OFFER_BENCH = True
 STATE_FILE = os.path.join(control.ROOT, ".kiln", "tui.json")
 
-# Rows Activity keeps under the Estimated speed panel, as #activity's
-# min-height says. With fewer to spare, the panel's gist goes on the
-# Models panel's bottom border instead. Judged from the laid-out
-# screen: what the panels above take depends on the width and on what
-# they say, so no one terminal height is right (40 hid it at 36-39
-# rows that had room).
-ACTIVITY_ROWS = 6
+# The Models list's height: MODELS_ROWS (as #models' max-height) when
+# the terminal has room, down to MODELS_MIN, one model row, when it has
+# not; the list scrolls. A short terminal takes its rows from Activity
+# first, down to Activity's min-height, then from Models. Estimated
+# speed always keeps its place.
+MODELS_ROWS = 9
+MODELS_MIN = 4
+
+# Seconds after the terminal is resized to size the Models list again.
+# Textual lays the screen out after a short wait of its own, and the
+# app's resize handler runs before that, when every size is the old one.
+RESIZE_SETTLE = 0.1
 
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
@@ -144,11 +149,10 @@ def measured(m, s):
 
 def speed_view(m, s):
     """The Estimated speed panel for one model row: its title, what the
-    model measured on this machine or how to measure it, when it was
-    measured (the bottom border, which costs no row), and the one line
-    a short terminal shows instead."""
+    model measured on this machine or how to measure it, and when it was
+    measured (the bottom border, which costs no row)."""
     if not m:
-        return "Estimated speed", "", "", ""
+        return "Estimated speed", "", ""
     title = "Estimated speed  ·  " + m["label"]
     found = measured(m, s)
     if found:
@@ -172,33 +176,38 @@ def speed_view(m, s):
             meta += " on llama.cpp b%s" % then
         if then and now and str(then) != str(now):
             meta += ", now b%s" % now
-        brief = "Estimated speed: %.0f t/s generating%s" % (
-            found[0]["gen_tps"], ", MTP on" if found[0].get("mtp") else "")
-        return title, "\n".join(lines), meta + "  ·  b re-measures", brief
+        return title, "\n".join(lines), meta + "  ·  b re-measures"
     if not m["quant"]:
         return title, ("Not downloaded. Once it is (d), b measures how "
-                       "fast it runs here."), "", ""
+                       "fast it runs here."), ""
     n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
     if n:
         return title, ("Not measured here yet. b times it with real "
                        "requests, about %d min."
-                       % bench.estimate_minutes(n, "quick")), "", \
-            "Estimated speed: not measured here, b times it"
+                       % bench.estimate_minutes(n, "quick")), ""
     if not s["llama"]["installed"]:
         return title, ("Not measured. Install llama.cpp (i), then b "
-                       "measures it."), "", ""
-    return title, "Not measured: it needs a newer llama.cpp first.", "", ""
+                       "measures it."), ""
+    return title, "Not measured: it needs a newer llama.cpp first.", ""
 
 
 class Activity(Vertical):
-    """The Activity panel. It is resized, after layout, whenever the
-    terminal is or a panel above it changes height: the moment to ask
-    whether Estimated speed fits. The app's own resize comes before the
-    screen is laid out again, so the sizes it could read are the old
-    ones."""
+    """The Activity panel. Textual resizes it, after layout, when a
+    panel above it changes height: the moment to size the Models list
+    again. A terminal resize that leaves it at its min-height does not,
+    so the app's resize handler asks too (RESIZE_SETTLE)."""
 
     def on_resize(self, event):
-        self.app.fit_speed()
+        self.app.fit_models()
+
+
+class ModelTable(DataTable):
+    """The Models list, which keeps the chosen model in view when a
+    short terminal makes it smaller."""
+
+    def on_resize(self, event):
+        if self.row_count:
+            self.move_cursor(row=self.cursor_row)
 
 
 def log_view(**kw):
@@ -830,7 +839,9 @@ class KilnApp(App):
     TITLE = "kiln"
     # Classes on every screen, for the CSS below and NARROW in code.
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (NARROW, "-wide")]
-    VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
+    # Gaps between panels from 34 rows: with them, 32 and 33 ran a row
+    # or two off the bottom on wide terminals.
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (34, "-tall")]
     CSS = """
     /* The panels' frame. First, so that a rule below can change it. */
     #server, #machine, #models, #speed, #activity, #bench-pick, #bench-out,
@@ -952,7 +963,7 @@ class KilnApp(App):
         self.partial = ""
         self.job_seen_running = False
         self.narrow = False
-        self._speed_brief = ""
+        self._models_rows = MODELS_ROWS
         self._jobs_stopped = False
         self._jobs_lock = threading.Lock()
         self._close_hook = None
@@ -963,7 +974,7 @@ class KilnApp(App):
         with Horizontal(id="top"):
             yield Static(plain("Reading this machine..."), id="server")
             yield Static(id="machine")
-        yield DataTable(id="models", cursor_type="row")
+        yield ModelTable(id="models", cursor_type="row")
         yield Static(id="speed")
         with Activity(id="activity"):
             yield log_view(id="log", max_lines=5000)
@@ -976,8 +987,6 @@ class KilnApp(App):
         self.query_one("#server").border_title = "Server"
         self.query_one("#machine").border_title = "This machine"
         self.query_one("#models").border_title = "Models"
-        # Hidden until the first look at the laid-out screen says it fits.
-        self.query_one("#speed").display = False
         self.query_one("#speed").border_title = "Estimated speed"
         self.query_one("#activity").border_title = "Activity"
         self.narrow = self.size.width < NARROW
@@ -1067,6 +1076,8 @@ class KilnApp(App):
         self.show_server(s)
         self.show_machine(s)
         self.refresh_bindings()
+        # Whatever changed above may change what Models can have.
+        self.call_after_refresh(self.fit_models)
 
     def show_next(self, s):
         box = self.query_one("#next", Static)
@@ -1152,46 +1163,35 @@ class KilnApp(App):
             table.move_cursor(row=self.row_ids.index(target))
 
     def show_speed(self, s):
-        title, text, when, self._speed_brief = speed_view(self.selected(), s)
+        title, text, when = speed_view(self.selected(), s)
         box = self.query_one("#speed", Static)
         box.border_title = Text(title)
         box.border_subtitle = when
         box.update(plain(text))
-        # Another text may fit where this one did not, or not fit where
-        # it did. A change that moves Activity fits it again from there.
-        self.call_after_refresh(self.fit_speed)
 
-    def fit_speed(self):
-        """Show Estimated speed where Activity keeps ACTIVITY_ROWS under
-        it, and its gist on the Models border where it would not. The
-        same answer whether the panel is showing or not, so it never
-        flips back on the next look."""
+    def fit_models(self):
+        """Size the Models list to what the terminal can spare, so that
+        Estimated speed and Activity keep their rows. Activity gives up
+        its rows first, down to its min-height, then Models, down to
+        MODELS_MIN. Whatever the list's height when it is asked, the
+        answer is the same, so it settles in one step."""
         try:
-            box = self.query_one("#speed", Static)
-            models = self.query_one("#models")
+            table = self.query_one("#models", DataTable)
             act = self.query_one("#activity")
         except NoMatches:   # quitting
             return
-        if box.display:
-            height = box.outer_size.height
-        else:
-            gutter = box.styles.gutter
-            height = box.get_content_height(
-                self.size, self.size,
-                models.outer_size.width - gutter.width) + gutter.height
-        # Its margin above it; there is none below.
-        need = height + box.styles.margin.top
-        # What Activity would have without the panel, less whatever
-        # already runs off the bottom of the screen.
-        spare = (act.outer_size.height + (need if box.display else 0)
-                 - box.screen.max_scroll_y)
-        # Not on a short screen, which has given up the gaps between
-        # panels to fit what it must: there, it would come and go as
-        # the terminal grew a row.
-        roomy = (not box.screen.has_class("-short")
-                 and spare - need >= ACTIVITY_ROWS)
-        box.display = roomy
-        models.border_subtitle = "" if roomy else self._speed_brief
+        if not act.outer_size.height:
+            return          # not laid out yet
+        floor = act.styles.min_height
+        # Rows Activity has above its floor, less any that run off the
+        # bottom of the screen: what Models may take, or must give back.
+        spare = (act.outer_size.height - int(floor.value if floor else 0)
+                 - act.screen.max_scroll_y)
+        rows = max(MODELS_MIN,
+                   min(MODELS_ROWS, table.outer_size.height + spare))
+        if rows != self._models_rows:
+            self._models_rows = rows
+            table.styles.max_height = rows
 
     def show_server(self, s):
         srv = s["server"]
@@ -1317,6 +1317,7 @@ class KilnApp(App):
             if self.status:
                 self.show_models(self.status, False)
                 self.show_server(self.status)
+        self.set_timer(RESIZE_SETTLE, self.fit_models)
 
     def on_data_table_row_highlighted(self, event):
         if self.status and event.data_table.id == "models":

@@ -501,61 +501,58 @@ class App(unittest.TestCase):
             self.assertIn("Not downloaded", self.speed_text(app)[1])
         self.drive(go)
 
-    def test_a_short_terminal_gets_the_gist_on_the_models_border(self):
-        # 26 rows leave Activity none to spare for the panel.
-        self.bench.load = lambda: self.SPEEDS
+    def test_estimated_speed_keeps_its_place_as_the_terminal_shrinks(self):
+        # Reported twice: in a short terminal the panel folded into the
+        # Models border (WSL, models on disk) or vanished (Windows, none
+        # downloaded). One app, resized a row at a time as a window is
+        # dragged, both ways. Activity gives up rows first, then Models;
+        # the panel never does, and the chosen model stays in view.
+        ui = self.tui_app
 
-        async def go(app, pilot):
-            self.assertFalse(app.query_one("#speed").display)
-            self.assertEqual(str(app.query_one("#models").border_subtitle),
-                             "Estimated speed: 117 t/s generating, MTP on")
-            await pilot.resize_terminal(120, 40)
-            await pilot.pause(0.1)
-            self.assertTrue(app.query_one("#speed").display)
-            self.assertFalse(app.query_one("#models").border_subtitle)
-        self.drive(go, size=(120, 26))
+        def status(on_disk):
+            st = canned_status()
+            fill = {} if on_disk else {
+                "quant": "", "disk": None,
+                "get": {"quant": "Q4_K", "ctx": 131072, "gb": 21.4}}
+            st["models"] = [dict(st["models"][0], id="m%d" % i,
+                                 group="g%d" % (i // 2), **fill)
+                            for i in range(12)]
+            st["start_default"] = "m0"
+            return st
 
-    def test_estimated_speed_shows_wherever_activity_keeps_its_rows(self):
-        # 39 rows, 80 columns, twelve models: room to spare under
-        # Activity, but a fixed 40-row rule hid the panel.
-        st = canned_status()
-        st["models"] = [dict(st["models"][0], id="m%d" % i,
-                             group="g%d" % (i // 2)) for i in range(12)]
-        rows = self.tui_app.ACTIVITY_ROWS
-
-        async def go(app, pilot):
+        def check(app, width, height):
             box = app.query_one("#speed")
+            table = app.query_one("#models")
             act = app.query_one("#activity")
-            self.assertTrue(box.display)
-            for height in range(28, 44):
-                with self.subTest(height=height):
-                    await pilot.resize_terminal(80, height)
-                    await pilot.pause(0.15)
-                    if app.screen.has_class("-short"):
-                        # Never under 32 rows, so it does not come and go
-                        # as the terminal grows a row.
-                        self.assertFalse(box.display)
-                        continue
-                    if box.display:
-                        self.assertGreaterEqual(act.outer_size.height, rows)
-                        self.assertEqual(app.screen.max_scroll_y, 0)
-                        continue
-                    # Hidden only where showing it would squeeze Activity
-                    # or push something off the screen. Shown by hand,
-                    # with the fitting held off while it is looked at.
-                    scrolled = app.screen.max_scroll_y
-                    with mock.patch.object(app, "fit_speed", lambda: None):
-                        box.display = True
-                        await pilot.pause(0.15)
-                        squeezed = (act.outer_size.height < rows or
-                                    app.screen.max_scroll_y > scrolled)
-                        box.display = False
-                        await pilot.pause(0.15)
-                    self.assertTrue(squeezed)
-                    app.show_speed(app.status)
-                    await pilot.pause(0.15)
-                    self.assertFalse(box.display)
-        self.drive(go, FakeControl(st), size=(80, 39))
+            where = "%dx%d" % (width, height)
+            self.assertTrue(box.display, where)
+            self.assertGreaterEqual(box.outer_size.height, 3, where)
+            # Above the footer, whole.
+            self.assertLessEqual(box.region.bottom, height - 1, where)
+            self.assertGreaterEqual(table.outer_size.height, ui.MODELS_MIN,
+                                    where)
+            if height >= 28:
+                self.assertEqual(app.screen.max_scroll_y, 0, where)
+            # Models is full size unless Activity is down to its floor.
+            floor = int(act.styles.min_height.value)
+            if act.outer_size.height > floor:
+                self.assertEqual(table.outer_size.height, ui.MODELS_ROWS,
+                                 where)
+            seen = table.scrollable_content_region.height - 1
+            self.assertTrue(table.scroll_y <= table.cursor_row
+                            < table.scroll_y + max(seen, 1), where)
+
+        for on_disk in (True, False):
+            async def go(app, pilot):
+                await pilot.press(*["down"] * 10)
+                for width in (80, 120):
+                    for height in (list(range(40, 23, -1))
+                                   + [30, 36, 40]):
+                        await pilot.resize_terminal(width, height)
+                        await pilot.pause(0.2)
+                        check(app, width, height)
+            with self.subTest(on_disk=on_disk):
+                self.drive(go, FakeControl(status(on_disk)), size=(80, 40))
 
     def test_estimated_speed_says_when_llama_cpp_has_moved_on(self):
         st = canned_status()
