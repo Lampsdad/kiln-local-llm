@@ -15,7 +15,7 @@
 ::  Deliberately has NO setlocal -- the caller wants these
 ::  variables back.
 ::
-::  The registry data now lives in scripts\hardware.py, which is
+::  The registry data now lives in kiln\core\hardware.py, which is
 ::  also what sizes the launch. One file knows the repos, the
 ::  quant ladders and the byte counts, so the sizing arithmetic
 ::  and the download menu cannot disagree about what exists.
@@ -56,7 +56,7 @@ set "V_UBATCH="
 set "V_EFFORT="
 
 :: ---- registry lookup ---------------------------------------
-:: %~dp0..\hardware.py -- scripts\windows\ -> scripts\
+:: %~dp0..\..\kiln\__main__.py -- scripts\windows\ -> the root
 :: Two cmd.exe traps are load-bearing here, and both fail SILENTLY
 :: -- no error, no output, V_ID simply unset, which is
 :: indistinguishable from "unknown variant":
@@ -73,7 +73,7 @@ set "V_EFFORT="
 ::      because lib_python.bat only ever yields a bare name.
 call "%~dp0lib_python.bat"
 if not defined PY_EXE goto :fallback
-for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant "%~1" 2^>nul`) do set "%%A=%%B"
+for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant "%~1" 2^>nul`) do set "%%A=%%B"
 if defined V_ID exit /b 0
 
 :fallback

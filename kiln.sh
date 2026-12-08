@@ -113,14 +113,14 @@ is_variant() {
         ""|-*)            return 1 ;;
         base|ablit|9b|4b) return 0 ;;
     esac
-    [ -n "$PY" ] && "$PY" "$ROOT/scripts/hardware.py" --variant "$1" >/dev/null 2>&1
+    [ -n "$PY" ] && "$PY" "$ROOT/kiln/__main__.py" hardware --variant "$1" >/dev/null 2>&1
 }
 
 # The oldest llama.cpp build a family runs on, or 0 when Python cannot
 # say.
 min_build_of() {
     [ -n "$PY" ] || { echo 0; return; }
-    "$PY" "$ROOT/scripts/hardware.py" --variant "$1" 2>/dev/null |
+    "$PY" "$ROOT/kiln/__main__.py" hardware --variant "$1" 2>/dev/null |
         kiln_strip_cr | sed -n 's/^V_MIN_BUILD=//p' | head -1
 }
 
@@ -153,7 +153,7 @@ status() {
     local KILN_VERSION="" KILN_UPDATE=""
     if [ -n "$PY" ]; then
         kiln_read_kv KILN_VERSION KILN_UPDATE \
-            < <("$PY" "$ROOT/scripts/selfupdate.py" --notice 2>/dev/null || true)
+            < <("$PY" "$ROOT/kiln/__main__.py" selfupdate --notice 2>/dev/null || true)
     fi
     if [ -n "$KILN_UPDATE" ]; then
         printf '  %-14s %s\n' "kiln" "${KILN_VERSION:-unknown}  $KILN_UPDATE available  ./kiln.sh self-update"
@@ -164,7 +164,7 @@ status() {
     local build=0
     if [ -x "$bin" ]; then
         if [ -n "$PY" ]; then
-            build="$("$PY" "$ROOT/scripts/hardware.py" --build "$bin" 2>/dev/null |
+            build="$("$PY" "$ROOT/kiln/__main__.py" hardware --build "$bin" 2>/dev/null |
                      kiln_strip_cr | sed -n 's/^BUILD=//p' | head -1)"
         fi
         if [ "${build:-0}" -gt 0 ]; then
@@ -209,7 +209,7 @@ status() {
     local TIER_LABEL="" REC_FAMILY="" REC_QUANT="" REC_CTX=0
     if [ -n "$PY" ]; then
         kiln_read_kv TIER_LABEL REC_FAMILY REC_QUANT REC_CTX \
-            < <("$PY" "$ROOT/scripts/hardware.py" --recommend 2>/dev/null || true)
+            < <("$PY" "$ROOT/kiln/__main__.py" hardware --recommend 2>/dev/null || true)
     fi
     if [ -n "$TIER_LABEL" ] && [ -n "$REC_QUANT" ]; then
         printf '  %-14s %s\n' "profile" "$TIER_LABEL  runs $REC_FAMILY $REC_QUANT at $((REC_CTX / 1024))K ctx"
@@ -363,7 +363,7 @@ open_tui() {
         status
         return 0
     fi
-    exec "$PY" "$ROOT/scripts/tui.py"
+    exec "$PY" "$ROOT/kiln/__main__.py" tui
 }
 
 usage() {
@@ -478,7 +478,7 @@ case "$CMD" in
     rm|remove|delete)
         need_py "to delete a model."
         shift
-        exec "$PY" "$ROOT/scripts/tools.py" rm unix "$@"
+        exec "$PY" "$ROOT/kiln/__main__.py" tools rm unix "$@"
         ;;
     stop)
         # Only kiln's own server and tunnel, on the port the start script
@@ -547,7 +547,7 @@ case "$CMD" in
         # the answer to "will it run on my GPU", and it is meant to be
         # pasteable into a hardware report.
         need_py "to size a launch."
-        "$PY" "$ROOT/scripts/hardware.py" --report unix | kiln_strip_cr
+        "$PY" "$ROOT/kiln/__main__.py" hardware --report unix | kiln_strip_cr
         ;;
     cursor)
         need_py "to edit Cursor's settings."
@@ -555,7 +555,7 @@ case "$CMD" in
         # shellcheck source=scripts/unix/lib_api_key.sh
         . "$UNIX/lib_api_key.sh"
         shift
-        exec "$PY" "$ROOT/scripts/cursor.py" "$@"
+        exec "$PY" "$ROOT/kiln/__main__.py" cursor "$@"
         ;;
     opencode)
         need_py "to write the OpenCode config."
@@ -564,7 +564,7 @@ case "$CMD" in
         # shellcheck source=scripts/unix/lib_api_key.sh
         . "$UNIX/lib_api_key.sh"
         shift
-        exec "$PY" "$ROOT/scripts/opencode.py" "$@"
+        exec "$PY" "$ROOT/kiln/__main__.py" opencode "$@"
         ;;
     pi)
         need_py "to write pi's models.json."
@@ -573,19 +573,19 @@ case "$CMD" in
         # shellcheck source=scripts/unix/lib_api_key.sh
         . "$UNIX/lib_api_key.sh"
         shift
-        exec "$PY" "$ROOT/scripts/pi_agent.py" "$@"
+        exec "$PY" "$ROOT/kiln/__main__.py" pi_agent "$@"
         ;;
     self-update)
         need_py "to update itself. Or by hand: git pull"
         # exec, so bash is not left reading a kiln.sh the update has
         # just replaced.
         shift
-        exec "$PY" "$ROOT/scripts/selfupdate.py" "$@"
+        exec "$PY" "$ROOT/kiln/__main__.py" selfupdate "$@"
         ;;
     tui)
         need_py "for the TUI."
         shift
-        exec "$PY" "$ROOT/scripts/tui.py" "$@"
+        exec "$PY" "$ROOT/kiln/__main__.py" tui "$@"
         ;;
     bench)    exec "$UNIX/benchmark.sh" ;;
     quality)  exec "$UNIX/quality.sh" ;;

@@ -7,7 +7,7 @@ call "%~dp0lib_ui.bat"
 ::  Qwen3.8-27B on RTX 5090 (32 GB) -- tuned launch
 ::
 ::  Takes the variant to run as argument 1 ("base", "ablit", or
-::  any family in scripts\hardware.py); launch.bat is the picker
+::  any family in kiln\core\hardware.py); launch.bat is the picker
 ::  that supplies it. Everything that differs by family -- files,
 ::  sizing, sampling, draft length -- comes from the registry
 ::  through lib_variants.bat, so the rest of this is the same for
@@ -191,7 +191,7 @@ set REC_CTX=0
 
 call "%~dp0lib_python.bat"
 set "HW_KEYS="
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do (set "%%A=%%B"& set "HW_KEYS=1")
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do (set "%%A=%%B"& set "HW_KEYS=1")
 :: No Python, or hardware.py printed nothing (it failed): llama.cpp
 :: sizes the window, where probe_hardware.ps1 used to step in.
 if not defined HW_KEYS goto :sized
@@ -569,7 +569,7 @@ exit /b 0
 :: no-Python fallback.
 set "WANT="
 call "%~dp0lib_python.bat"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --pick-on-disk 2^>nul`) do if "%%A"=="VARIANT" set "WANT=%%B"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --pick-on-disk 2^>nul`) do if "%%A"=="VARIANT" set "WANT=%%B"
 if defined WANT exit /b 0
 set "WANT=base"
 if exist "models\Qwen3.8-27B-*.gguf" exit /b 0
@@ -591,7 +591,7 @@ exit /b 0
 :check_build
 set "BUILD=0"
 call "%~dp0lib_python.bat"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
 if "%BUILD%"=="0" (
     echo  [WARN] could not read the llama.cpp build. %V_LABEL% needs
     echo         b%V_MIN_BUILD% or newer.
@@ -613,13 +613,13 @@ exit /b 0
 :cursor_follow
 if not exist ".kiln\cursor.json" exit /b 0
 call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --follow "%~1"
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor --follow "%~1"
 exit /b 0
 
 :cursor_unfollow
 if not exist ".kiln\cursor.json" exit /b 0
 call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor --unfollow
 exit /b 0
 
 :: Once the server answers: every OpenCode and pi config kiln opencode or
@@ -628,7 +628,7 @@ exit /b 0
 :clients_follow
 if defined KILN_NO_CLIENTS exit /b 0
 call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\clients.py"
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" clients
 exit /b 0
 
 :: ------------------------------------------------------------

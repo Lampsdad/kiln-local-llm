@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for kiln tui: scripts/tui.py (the bootstrap) and
-scripts/tui_app.py (the Textual app).
+"""Tests for kiln tui: kiln/features/tui.py (the bootstrap) and
+kiln/features/tui_app.py (the Textual app).
 
 The bootstrap tests run anywhere. The app tests need Textual and are
 skipped without it; CI installs it.
@@ -27,10 +27,10 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import control  # noqa: E402
-import tui  # noqa: E402
+from kiln.core import control  # noqa: E402
+from kiln.features import tui  # noqa: E402
 
 try:
     import textual  # noqa: F401
@@ -269,7 +269,9 @@ HANGUP_HARNESS = """
 import os
 import sys
 sys.path[:0] = %r
-import control, test_tui, tui_app
+from kiln.core import control
+import test_tui
+from kiln.features import tui_app
 
 def say(text):
     os.write(1, (text + "\\n").encode())
@@ -301,8 +303,8 @@ say("exited")
 @unittest.skipUnless(HAVE_TEXTUAL, "Textual is not installed")
 class App(unittest.TestCase):
     def setUp(self):
-        import bench
-        import tui_app
+        from kiln.features import bench
+        from kiln.features import tui_app
         self.bench = bench
         self.tui_app = tui_app
         self.saved = (bench.load, bench.choose, bench.Runner)
@@ -969,7 +971,7 @@ class App(unittest.TestCase):
         # cancel the download, which runs in its own session and would
         # otherwise go on unseen, and then leave cleanly.
         here = os.path.dirname(os.path.abspath(__file__))
-        harness = HANGUP_HARNESS % ([here, os.path.join(ROOT, "scripts")],)
+        harness = HANGUP_HARNESS % ([here, ROOT],)
         for sig in (signal.SIGHUP, signal.SIGTERM):
             with self.subTest(signal=sig.name):
                 proc = subprocess.Popen(

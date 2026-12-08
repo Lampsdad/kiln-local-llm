@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/cursor.py, behind `kiln cursor`, which points
+"""Tests for kiln/features/cursor.py, behind `kiln cursor`, which points
 Cursor at kiln's tunnel and keeps it there as the tunnel changes.
 
 What is worth pinning down is what it gives back. Your own base URL and
@@ -24,10 +24,10 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import cursor  # noqa: E402
-import opencode  # noqa: E402
+from kiln.features import cursor  # noqa: E402
+from kiln.features import opencode  # noqa: E402
 
 TUNNEL = "https://first-quick-tunnel.trycloudflare.com/v1"
 NEXT = "https://second-quick-tunnel.trycloudflare.com/v1"
@@ -563,7 +563,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("kiln_cursor_follow", text)
         self.assertIn("kiln_cursor_unfollow", text)
         self.assertIn("kiln_cursor_unfollow", self.read("kiln.sh"))
-        self.assertIn('scripts/cursor.py" "$@"', self.read("kiln.sh"))
+        self.assertIn('kiln/__main__.py" cursor "$@"', self.read("kiln.sh"))
 
     def test_windows_start_and_stop(self):
         start = self.read("scripts", "windows", "start.bat")
@@ -571,11 +571,11 @@ class Wiring(unittest.TestCase):
         self.assertIn("call :cursor_unfollow", start)
         kiln = self.read("scripts", "windows", "kiln.bat")
         self.assertIn('goto :cmd_cursor', kiln)
-        self.assertIn('cursor.py" --unfollow', kiln)
+        self.assertIn('kiln\\__main__.py" cursor --unfollow', kiln)
 
     def test_the_tunnel_service_goes_through_cursor_py(self):
         text = self.read("scripts", "unix", "cursor_tunnel.sh")
-        self.assertIn("scripts/cursor.py", text)
+        self.assertIn('kiln/__main__.py" cursor)', text)
         self.assertNotIn("cursor_sync", text)
 
     @unittest.skipIf(os.name == "nt", "lib_tunnel.sh is the Unix half")

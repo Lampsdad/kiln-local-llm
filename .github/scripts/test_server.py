@@ -33,9 +33,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 UNIX_DIR = os.path.join(ROOT, "scripts", "unix")
 LIB = os.path.join(UNIX_DIR, "lib_server.sh")
 SELECT = os.path.join(UNIX_DIR, "lib_select.sh")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import control  # noqa: E402
+from kiln.core import control  # noqa: E402
 
 LOOP = "while :; do sleep 1; done"
 
@@ -605,6 +605,7 @@ class StatusBoard(unittest.TestCase):
         root = tmp.name
         shutil.copy(os.path.join(ROOT, "kiln.sh"), root)
         shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(root, "scripts"))
+        shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(root, "kiln"))
         os.makedirs(os.path.join(root, "models"))
         for f in files:
             open(os.path.join(root, "models", f), "w").close()

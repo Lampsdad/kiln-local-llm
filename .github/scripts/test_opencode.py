@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/opencode.py, the `kiln opencode` backend.
+"""Tests for kiln/features/opencode.py, the `kiln opencode` backend.
 
 It edits a config file other tools depend on, so the failure modes are
 the part worth pinning: never overwrite a file it cannot parse, never
@@ -25,9 +25,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import opencode  # noqa: E402
+from kiln.features import opencode  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 

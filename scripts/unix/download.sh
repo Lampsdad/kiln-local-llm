@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download model weights, sized to the machine present. The steps are
-# in scripts/download.py.
+# in kiln/core/download.py.
 #
 #    QUANT=Q8_0 ./kiln.sh get           # override the quant
 #    VARIANT=ablit ./kiln.sh get        # override the model
@@ -20,4 +20,4 @@ if [ -z "$KILN_PY" ]; then
     exit 1
 fi
 export V_ID V_LABEL V_REPO V_PREFIX V_QUANTS V_SPLIT V_THIRD_PARTY
-exec "$KILN_PY" scripts/download.py unix
+exec "$KILN_PY" kiln/__main__.py download unix

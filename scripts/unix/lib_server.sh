@@ -139,5 +139,5 @@ kiln_tunnel_failed() {
 # caller: the server is up whatever the clients make of it.
 kiln_clients_follow() {
     [ -z "${KILN_NO_CLIENTS:-}" ] && [ -n "${KILN_PY:-}" ] || return 0
-    "$KILN_PY" scripts/clients.py || true
+    "$KILN_PY" kiln/__main__.py clients || true
 }

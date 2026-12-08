@@ -9,7 +9,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-CURSOR=(python3 "$ROOT/scripts/cursor.py")
+CURSOR=(python3 "$ROOT/kiln/__main__.py" cursor)
 LOG="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/qwen-cursor-tunnel.log"
 # Fedora setup drops cloudflared in /usr/local/bin; the WSL/Debian
 # installer uses ~/.local/bin. Prefer PATH, then those two locations.

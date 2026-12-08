@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/clients.py, which kiln start runs once the server
+"""Tests for kiln/features/clients.py, which kiln start runs once the server
 answers, to start OpenCode and pi on the model it serves.
 
 What is worth pinning: only a config kiln was asked to manage is
@@ -27,11 +27,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import bench  # noqa: E402
-import clients  # noqa: E402
-import opencode  # noqa: E402
+from kiln.features import bench  # noqa: E402
+from kiln.features import clients  # noqa: E402
+from kiln.features import opencode  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 ALIAS = "qwen3.8-27b"
@@ -302,7 +302,7 @@ class Wiring(unittest.TestCase):
         call = text.index("call :clients_follow")
         self.assertLess(text.index(":ready"), call)
         self.assertLess(call, text.index("if defined KILN_NO_TUNNEL"))
-        self.assertIn('"%~dp0..\\clients.py"', text)
+        self.assertIn('"%~dp0..\\..\\kiln\\__main__.py" clients', text)
         self.assertIn("if defined KILN_NO_CLIENTS exit /b 0", text)
 
     def test_the_benchmark_turns_it_off(self):
@@ -315,7 +315,7 @@ class Wiring(unittest.TestCase):
             marker = os.path.join(tmp, "ran")
             fake = os.path.join(tmp, "py")
             with open(fake, "w") as fh:
-                fh.write('#!/bin/sh\necho "$1" > %s\nexit 3\n' % marker)
+                fh.write('#!/bin/sh\necho "$1 $2" > %s\nexit 3\n' % marker)
             os.chmod(fake, 0o755)
             script = ('. "$1"; KILN_PY="$2"; kiln_clients_follow; '
                       'echo done')
@@ -332,7 +332,7 @@ class Wiring(unittest.TestCase):
             # A failure in it never fails the start.
             self.assertEqual(r.stdout.strip(), "done", r.stderr)
             with open(marker) as fh:
-                self.assertEqual(fh.read().strip(), "scripts/clients.py")
+                self.assertEqual(fh.read().strip(), "kiln/__main__.py clients")
 
 
 if __name__ == "__main__":

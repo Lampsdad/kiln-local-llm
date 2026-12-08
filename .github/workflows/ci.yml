@@ -99,7 +99,7 @@ jobs:
         if: matrix.python != '3.8'
         shell: bash
         run: |
-          req=$(python -c "import sys; sys.path.insert(0, 'scripts'); import tui; print(tui.REQUIREMENT)")
+          req=$(python -c "import sys; sys.path.insert(0, '.'); from kiln.features import tui; print(tui.REQUIREMENT)")
           python -m pip install "$req"
 
       # Every script must still compile under this Python. On 3.8 this is

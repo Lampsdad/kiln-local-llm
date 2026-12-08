@@ -36,14 +36,12 @@ from textual.widgets import (Button, DataTable, Footer, Header, Label,
                              ProgressBar, RichLog, SelectionList, Static)
 from textual.widgets.selection_list import Selection
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
-import bench  # noqa: E402
-import control  # noqa: E402
-import opencode  # noqa: E402
+from kiln.features import bench  # noqa: E402
+from kiln.core import control  # noqa: E402
+from kiln.features import opencode  # noqa: E402
 # Windows and figures read as they do in the benchmark's report.
-from bench import _num, kctx  # noqa: E402
+from kiln.features.bench import _num, kctx  # noqa: E402
 
 KILN_THEME = Theme(
     name="kiln",

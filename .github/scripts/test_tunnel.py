@@ -29,9 +29,9 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIB = os.path.join(ROOT, "scripts", "unix", "lib_tunnel.sh")
 TUNNEL_PS1 = os.path.join(ROOT, "scripts", "windows", "kiln_tunnel.ps1")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import control  # noqa: E402
+from kiln.core import control  # noqa: E402
 
 
 @unittest.skipIf(sys.platform == "win32", "lib_tunnel.sh is the Unix half")

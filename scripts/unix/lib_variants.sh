@@ -11,7 +11,7 @@
 #       V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
 #       V_UBATCH V_EFFORT
 #
-# The registry itself lives in scripts/hardware.py, which is also
+# The registry itself lives in kiln/core/hardware.py, which is also
 # what sizes the launch -- one file knows what a variant IS, so
 # adding a family does not mean editing four scripts and hoping they
 # agree. This asks it and parses KEY=VALUE.
@@ -43,7 +43,7 @@ if [ -z "${VARIANT:-}" ]; then
     case "${KILN_PICK:-}" in
         hw)
             if [ -n "$_kiln_py" ]; then
-                VARIANT="$("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
+                VARIANT="$("$_kiln_py" "$_kiln_root/kiln/__main__.py" hardware \
                     --recommend 2>/dev/null | kiln_strip_cr |
                     sed -n 's/^REC_FAMILY=//p' | head -1)"
             fi
@@ -54,7 +54,7 @@ if [ -z "${VARIANT:-}" ]; then
             # DISK_ORDER in hardware.py; the list below is the
             # no-Python fallback.
             if [ -n "$_kiln_py" ]; then
-                VARIANT="$("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
+                VARIANT="$("$_kiln_py" "$_kiln_root/kiln/__main__.py" hardware \
                     --pick-on-disk 2>/dev/null | kiln_strip_cr |
                     sed -n 's/^VARIANT=//p' | head -1)"
             else
@@ -81,13 +81,13 @@ V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SPEC_SAMPLING=""
 V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
 V_UBATCH=""; V_EFFORT=""
 
-if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
+if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/kiln/__main__.py" ]; then
     # Only the keys named here are read (kiln_read_kv, lib_python.sh).
     kiln_read_kv V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED \
         V_THIRD_PARTY V_QUANTS V_SPLIT V_MTP_FILES V_MMPROJ_FILES V_SPEC_N \
         V_SPEC_SAMPLING V_SPEC_SAMPLING_N V_SAMPLING V_REASONING \
         V_MIN_BUILD V_UBATCH V_EFFORT \
-        < <("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
+        < <("$_kiln_py" "$_kiln_root/kiln/__main__.py" hardware \
                 --variant "${VARIANT:-base}" 2>/dev/null)
 fi
 

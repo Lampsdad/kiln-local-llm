@@ -49,14 +49,14 @@ import tempfile
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
 # Importing hardware.py would otherwise leave __pycache__ in the checkout.
 sys.dont_write_bytecode = True
-import hardware  # noqa: E402  (the registry and the sizing arithmetic)
-import opencode  # noqa: E402  (what is on disk, and what answers on the port)
-import pi_agent  # noqa: E402  (whether pi is wired to kiln)
+# hardware: the registry and the sizing arithmetic. opencode: what is on
+# disk, and what answers on the port. pi_agent: whether pi is wired to kiln.
+from kiln.core import hardware  # noqa: E402
+from kiln.core.paths import ENTRY, ROOT  # noqa: E402
+from kiln.features import opencode  # noqa: E402
+from kiln.features import pi_agent  # noqa: E402
 
 WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
@@ -157,8 +157,8 @@ def kiln_facts():
     """The checkout's version, and the newer release if there is one.
     Run as its own process, as the board does, so its once-a-day cache
     and KILN_NO_UPDATE_CHECK behave exactly as they do there."""
-    proc = _run([sys.executable, os.path.join(HERE, "selfupdate.py"),
-                 "--notice"], timeout=30)
+    proc = _run([sys.executable, ENTRY, "selfupdate", "--notice"],
+                timeout=30)
     pairs = dict(line.split("=", 1) for line in _output(proc).splitlines()
                  if "=" in line)
     return {"version": pairs.get("KILN_VERSION", ""),
@@ -220,7 +220,8 @@ def slow_facts(plat):
 def cursor_installed():
     """True when Cursor has run on this machine (from WSL: on Windows)."""
     try:
-        import cursor  # noqa: PLC0415 -- only the board needs it
+        # Imported here: only the board needs it.
+        from kiln.features import cursor  # noqa: PLC0415
         return bool(cursor.find_db())
     except Exception:  # noqa: BLE001 -- unknown is "not here"
         return False
@@ -347,7 +348,8 @@ def processes(plat, port):
         if exe not in out:
             return False
         proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
-                     "Bypass", "-File", os.path.join(HERE, "windows", script),
+                     "Bypass", "-File",
+                     os.path.join(ROOT, "scripts", "windows", script),
                      "-Port", str(port)])
         return proc is not None and proc.returncode == 0
     return (ours('"llama-server.exe"', "kiln_server.ps1"),

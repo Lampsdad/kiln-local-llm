@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/hardware.py, the model registry and the sizing
+"""Tests for kiln/core/hardware.py, the model registry and the sizing
 arithmetic every launch goes through.
 
 What is worth pinning down is what the scripts trust it for: that two
@@ -23,13 +23,13 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 # hardware.py picks the backend at import, from nvidia-smi on PATH, and
 # the CI runners have none. Pin it, so every machine tests the same
 # numbers; OffCuda below tests the other side.
 os.environ["KILN_BACKEND"] = "cuda"
-import hardware  # noqa: E402
+from kiln.core import hardware  # noqa: E402
 
 M = hardware.MODELS
 CARD_32 = 32607
@@ -944,14 +944,13 @@ class Build(unittest.TestCase):
         self.assertEqual(hardware.llama_build("/no/such/llama-server"), 0)
 
     def test_get_stops_before_downloading_what_the_build_cannot_run(self):
-        import download
+        from kiln.core import download
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "llama-bin"))
             name = "llama-server.exe" if os.name == "nt" else "llama-server"
             answers = {"--variant": {"V_MIN_BUILD": "13005"},
                        "--build": {"BUILD": "12973"}}
-            with mock.patch.object(download, "HW",
-                                   os.path.join(tmp, "scripts", "hardware.py")), \
+            with mock.patch.object(download, "ROOT", tmp), \
                     mock.patch.object(download, "kv",
                                       lambda *a: dict(answers[a[0]])), \
                     contextlib.redirect_stdout(io.StringIO()) as out:

@@ -206,6 +206,8 @@ class KilnKey(unittest.TestCase):
         shutil.copy(KILN, self.dir)
         shutil.copytree(os.path.join(ROOT, "scripts"),
                         os.path.join(self.dir, "scripts"))
+        shutil.copytree(os.path.join(ROOT, "kiln"),
+                        os.path.join(self.dir, "kiln"))
         self.home = os.path.join(self.tmp.name, "home")
         os.makedirs(self.home)
         self.key_file = os.path.join(self.dir, "api_key.txt")

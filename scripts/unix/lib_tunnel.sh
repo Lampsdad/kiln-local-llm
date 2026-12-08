@@ -48,10 +48,10 @@ kiln_stop_tunnel() {
 #    kiln_cursor_unfollow     turn Cursor's override off again
 kiln_cursor_follow() {
     [ -f .kiln/cursor.json ] && [ -n "${KILN_PY:-}" ] && [ -n "$1" ] || return 0
-    "$KILN_PY" scripts/cursor.py --follow "$1" || true
+    "$KILN_PY" kiln/__main__.py cursor --follow "$1" || true
 }
 
 kiln_cursor_unfollow() {
     [ -f .kiln/cursor.json ] && [ -n "${KILN_PY:-}" ] || return 0
-    "$KILN_PY" scripts/cursor.py --unfollow || true
+    "$KILN_PY" kiln/__main__.py cursor --unfollow || true
 }

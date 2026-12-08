@@ -15,7 +15,7 @@ case "$PLATFORM" in
 esac
 
 # VARIANT=base (stock), VARIANT=ablit (abliterated), or any other
-# family in scripts/hardware.py (9b, gemma-26b, ...).
+# family in kiln/core/hardware.py (9b, gemma-26b, ...).
 # With no VARIANT set, resolve it from what is on disk -- see the
 # KILN_PICK block in lib_variants.sh.
 KILN_PICK=disk . "$SCRIPT_DIR/lib_variants.sh"
@@ -89,7 +89,7 @@ if [ "$PLATFORM" = mac ]; then
 fi
 echo "Starting llama-server..."
 # FIT_ARGS is either an explicit --ctx-size computed by
-# scripts/hardware.py for the GPU present, or --fit on when there
+# kiln/core/hardware.py for the GPU present, or --fit on when there
 # was nothing to compute from. On Apple Silicon the computed number
 # budgets ~75% of unified memory, which is roughly what Metal's
 # recommendedMaxWorkingSetSize hands a single process -- --fit

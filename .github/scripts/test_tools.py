@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/tools.py, the steps of kiln bench, quality and clean.
+"""Tests for kiln/core/tools.py, the steps of kiln bench, quality and clean.
 
 Each platform's results file is written as its script wrote it: on
 Windows every line cmd echoed ends in a space and CRLF. clean deletes
@@ -15,9 +15,9 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import tools  # noqa: E402
+from kiln.core import tools  # noqa: E402
 
 
 class Sandbox(unittest.TestCase):
@@ -281,7 +281,7 @@ class Serving(unittest.TestCase):
     FAM = {"label": "Qwen3.8-27B", "alias": "qwen3.8-27b"}
 
     def why(self, state, alias=""):
-        import control
+        from kiln.core import control
         facts = {"state": state, "alias": alias}
         with mock.patch.object(control, "server_facts",
                                lambda *a: facts):

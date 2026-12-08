@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/pi_agent.py, the `kiln pi` backend.
+"""Tests for kiln/features/pi_agent.py, the `kiln pi` backend.
 
 pi rejects all of models.json when any part breaks its schema, so a bad
 kiln block would take the user's other providers down too. Everything
@@ -32,10 +32,10 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import opencode  # noqa: E402
-import pi_agent  # noqa: E402
+from kiln.features import opencode  # noqa: E402
+from kiln.features import pi_agent  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 

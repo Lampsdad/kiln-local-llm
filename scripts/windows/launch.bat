@@ -29,7 +29,7 @@ cd /d "%~dp0..\.."
 ::  projector.
 ::
 ::  Variant definitions live in lib_variants.bat, which reads them
-::  from scripts\hardware.py.
+::  from kiln\core\hardware.py.
 :: ============================================================
 
 set "PICK=%~1"
@@ -41,7 +41,7 @@ if defined PICK goto :resolve
 set "REC_FAMILY="
 set "TIER_LABEL="
 call "%~dp0lib_python.bat"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --recommend 2^>nul`) do set "%%A=%%B"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --recommend 2^>nul`) do set "%%A=%%B"
 
 call :probe qwen4-35b HAVE_Q4
 call :probe qwen4-35b-ablit HAVE_Q4A

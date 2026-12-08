@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/control.py, which kiln tui and the benchmark use to
+"""Tests for kiln/core/control.py, which kiln tui and the benchmark use to
 read state and run kiln verbs.
 
 What is worth pinning down is what it will run: nothing outside the
@@ -21,12 +21,12 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 # hardware.py sizes Inkling by backend, picked at import from nvidia-smi
 # on PATH. Pin it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
-import control  # noqa: E402
+from kiln.core import control  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 
@@ -105,7 +105,7 @@ class Ports(unittest.TestCase):
         # kiln opencode and kiln pi write this port into their configs.
         # start_linux.sh once served on 8081 and every WSL and Linux
         # client config pointed at nothing.
-        import opencode
+        from kiln.features import opencode
         for plat in ("windows", "mac", "fedora", "linux"):
             with self.subTest(plat):
                 self.assertEqual(control.server_port(plat), opencode.PORT)

@@ -26,9 +26,9 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVER = os.path.join(ROOT, "scripts", "windows", "kiln_server.ps1")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import control  # noqa: E402
+from kiln.core import control  # noqa: E402
 
 
 def read(*parts):
@@ -85,7 +85,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("timed out after 6 minutes", loop)
 
     def test_tui_asks_the_script(self):
-        self.assertIn('"kiln_server.ps1"', read("scripts", "control.py"))
+        self.assertIn('"kiln_server.ps1"', read("kiln", "core", "control.py"))
 
 
 # What a load writes before "listening on http", one line per stage change,

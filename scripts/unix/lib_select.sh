@@ -37,7 +37,7 @@ _sel_root="$(cd "$_sel_dir/../.." && pwd)"
 # KILN_PY, not `command -v python3` -- see lib_python.sh for why.
 . "$_sel_dir/lib_python.sh"
 _sel_py="$KILN_PY"
-_sel_hw="$_sel_root/scripts/hardware.py"
+_sel_entry="$_sel_root/kiln/__main__.py"
 
 MODEL=""
 MTP=""
@@ -111,9 +111,9 @@ REC_QUANT=""
 REC_CTX=0
 TIER_LABEL=""
 
-if [ -n "$_sel_py" ] && [ -f "$_sel_hw" ] && [ -f "$MODEL" ]; then
+if [ -n "$_sel_py" ] && [ -f "$_sel_entry" ] && [ -f "$MODEL" ]; then
     kiln_read_kv CTX TIER_LABEL REC_SAME REC_FAMILY REC_QUANT REC_CTX \
-        < <("$_sel_py" "$_sel_hw" --size-model "$MODEL" \
+        < <("$_sel_py" "$_sel_entry" hardware --size-model "$MODEL" \
                 --mtp "$MTP" --mmproj "$MMPROJ" 2>/dev/null || true)
 fi
 
@@ -173,7 +173,7 @@ kiln_model_args() {
     EXTRA=()
     if [ "${V_MIN_BUILD:-0}" -gt 0 ]; then
         if [ -n "$KILN_PY" ]; then
-            build="$("$KILN_PY" "$_sel_hw" --build "$bin" 2>/dev/null |
+            build="$("$KILN_PY" "$_sel_entry" hardware --build "$bin" 2>/dev/null |
                      kiln_strip_cr | sed -n 's/^BUILD=//p' | head -1)"
         fi
         if [ "${build:-0}" -gt 0 ] && [ "$build" -lt "$V_MIN_BUILD" ]; then

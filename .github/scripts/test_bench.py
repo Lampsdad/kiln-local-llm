@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/bench.py, the benchmark behind kiln tui.
+"""Tests for kiln/features/bench.py, the benchmark behind kiln tui.
 
 The run itself is what is worth pinning down: every setup is started
 through `kiln start` with the tunnel switched off, the previous server
@@ -21,11 +21,11 @@ import threading
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import bench  # noqa: E402
-import control  # noqa: E402
-import opencode  # noqa: E402
+from kiln.features import bench  # noqa: E402
+from kiln.core import control  # noqa: E402
+from kiln.features import opencode  # noqa: E402
 
 
 def model(fam, quant="UD-Q5_K_XL", head=True, ctx=114688, ctx_no_mtp=204800):

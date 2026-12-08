@@ -184,7 +184,7 @@ call "%~dp0lib_python.bat"
 :: 10901, ...)". The findstr fallback below handles only the first.
 :: Outside the block: a backquoted for/f inside one can misparse.
 set "BUILD=0"
-if exist "%BINARY%" if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
+if exist "%BINARY%" if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
 if exist "%BINARY%" (
     set "ST_BIN=1"
     set "ST_BUILD=!BUILD!"
@@ -230,7 +230,7 @@ set "REC_FAMILY="
 set "REC_QUANT="
 set "REC_CTX=0"
 set "TIER_LABEL="
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --recommend 2^>nul`) do set "%%A=%%B"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --recommend 2^>nul`) do set "%%A=%%B"
 if defined TIER_LABEL (
     if defined REC_QUANT (
         set /a TIER_KCTX=!REC_CTX!/1024
@@ -254,7 +254,7 @@ if defined TIER_LABEL (
 set "KILN_VERSION="
 set "KILN_UPDATE="
 set "ST_KILN_S=%C_MU%unknown%C_0%"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\selfupdate.py" --notice 2^>nul`) do set "%%A=%%B"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" selfupdate --notice 2^>nul`) do set "%%A=%%B"
 if defined KILN_VERSION set "ST_KILN_S=%C_HL%!KILN_VERSION!%C_0%"
 if defined KILN_UPDATE set "ST_KILN_S=!ST_KILN_S!  %C_WARN%!KILN_UPDATE! available%C_0%  %C_MU%kiln self-update%C_0%"
 
@@ -393,11 +393,11 @@ if not defined ST_NEXT if not defined Q_BASE if not defined Q_ABL if not defined
 :: than their minimum. Newest minimum first: Qwen4, Inkling, Gemma.
 set "V_MIN_BUILD=0"
 set "NEED_LABEL="
-if defined ST_Q4_ON if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
+if defined ST_Q4_ON if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if defined ST_Q4_ON set "NEED_LABEL=Qwen4-35B-A3B"
-if not defined NEED_LABEL if defined ST_INK_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant inkling-mini 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
+if not defined NEED_LABEL if defined ST_INK_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant inkling-mini 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if not defined NEED_LABEL if defined ST_INK_S set "NEED_LABEL=Inkling 2 Mini"
-if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
+if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if not defined NEED_LABEL if defined ST_GEMMA_S set "NEED_LABEL=Gemma 4"
 if not defined ST_NEXT if not "%BUILD%"=="0" if %BUILD% LSS %V_MIN_BUILD% set "ST_NEXT=%C_AC%kiln update%C_0%   %NEED_LABEL% needs llama.cpp b%V_MIN_BUILD% or newer"
 if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    start a model"
@@ -492,7 +492,7 @@ exit /b %errorlevel%
 :cmd_rm
 call :need_python "to delete a model."
 if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\tools.py" rm windows %2 %3
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" tools rm windows %2 %3
 exit /b %errorlevel%
 
 :cmd_stop
@@ -516,7 +516,7 @@ if "%HIT%"=="1" (
 :: the next start, if kiln cursor set it up.
 if not exist ".kiln\cursor.json" goto :stop_done
 call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor --unfollow
 :stop_done
 echo.
 exit /b 0
@@ -597,7 +597,7 @@ if errorlevel 1 exit /b 1
 :: hardware.py words it as this file always has; --color for lib_ui's palette.
 set "HW_COLOR="
 if defined ESC set "HW_COLOR=--color"
-%PY_EXE% "%~dp0..\hardware.py" --report windows %HW_COLOR% 2>nul
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --report windows %HW_COLOR% 2>nul
 exit /b 0
 
 :cmd_cursor
@@ -607,7 +607,7 @@ if errorlevel 1 exit /b 1
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
 :: Raw positional args, as in :cmd_opencode below.
-%PY_EXE% "%~dp0..\cursor.py" %2 %3 %4 %5
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor %2 %3 %4 %5
 exit /b %errorlevel%
 
 :cmd_opencode
@@ -619,7 +619,7 @@ call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
 :: Raw positional args rather than ARG/ARG2: those had their quotes
 :: stripped, and a --config path with spaces needs them.
-%PY_EXE% "%~dp0..\opencode.py" %2 %3 %4 %5
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" opencode %2 %3 %4 %5
 exit /b %errorlevel%
 
 :cmd_pi
@@ -630,7 +630,7 @@ if errorlevel 1 exit /b 1
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
 :: Raw positional args, as in :cmd_opencode above.
-%PY_EXE% "%~dp0..\pi_agent.py" %2 %3 %4 %5
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" pi_agent %2 %3 %4 %5
 exit /b %errorlevel%
 
 :cmd_self_update
@@ -644,7 +644,7 @@ if errorlevel 1 exit /b 1
 :: as the update so it is parsed before the file changes, and it
 :: uses delayed expansion so it returns Python's exit code, not the
 :: one from before Python ran.
-%PY_EXE% "%~dp0..\selfupdate.py" %2 %3 & exit /b !errorlevel!
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" selfupdate %2 %3 & exit /b !errorlevel!
 
 :cmd_tui
 call :need_python "for the TUI." "Install Python 3.9+ from https://python.org"
@@ -653,7 +653,7 @@ if errorlevel 1 exit /b 1
 :: keeps serving afterwards -- every verb runs detached. U in it runs
 :: kiln self-update, which can rewrite this file, so the exit shares
 :: the line for the same reason as in :cmd_self_update above.
-%PY_EXE% "%~dp0..\tui.py" %2 %3 %4 %5 & exit /b !errorlevel!
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" tui %2 %3 %4 %5 & exit /b !errorlevel!
 
 :cmd_bench
 call "%~dp0benchmark.bat"
