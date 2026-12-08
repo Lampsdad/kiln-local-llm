@@ -10,6 +10,7 @@ and pause where they always did. check runs only the tests made before
 the server is stopped. kiln.sh and kiln.bat run rm themselves.
 """
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -26,9 +27,10 @@ READ_BENCH_UNIX = """\
  READING THESE RESULTS
   pp = prefill tok/s   tg = generation tok/s
 
- Section B: if pp keeps climbing through ub=2048, raise
-  --ubatch-size in the start script. If it plateaus or OOMs
-  at 2048, keep 1024.
+ Section B: kiln starts Qwen3.8-27B at ub=1024 and sizes
+  its context for that. If pp keeps climbing through
+  ub=2048, this card would prefill faster with a larger
+  ubatch. If it plateaus or OOMs at 2048, 1024 is right.
 
  Section C: q8_0 normally costs only a few percent vs f16
   while halving KV memory. If the gap is large, switch back
@@ -36,17 +38,18 @@ READ_BENCH_UNIX = """\
 
  MTP speedup is NOT measured here -- llama-bench has no
   speculative-decoding path. Measure it live:
-    1. start the server, note tg in server.log
-    2. delete the MTP GGUF, restart, compare
+    1. ./kiln.sh start base, note tg in server.log
+    2. ./kiln.sh start base --no-mtp, compare
 ============================================================"""
 READ_BENCH_WINDOWS = """\
 ============================================================
  READING THESE RESULTS
   pp = prefill tok/s   tg = generation tok/s
 
- Section B: if pp keeps climbing through ub=2048, raise
-  --ubatch-size in scripts\\windows\\start.bat. If it plateaus or
-  OOMs at 2048, keep 1024.
+ Section B: kiln starts Qwen3.8-27B at ub=1024 and sizes
+  its context for that. If pp keeps climbing through
+  ub=2048, this card would prefill faster with a larger
+  ubatch. If it plateaus or OOMs at 2048, 1024 is right.
 
  Section C: q8_0 normally costs only a few percent vs f16
   while halving KV memory. If the gap is large, switch back
@@ -54,8 +57,8 @@ READ_BENCH_WINDOWS = """\
 
  MTP speedup is NOT measured here -- llama-bench has no
   speculative-decoding path. Measure it live:
-    1. kiln start, note tg in server.log
-    2. comment out the --spec-type block, restart, compare
+    1. kiln start base, note tg in server.log
+    2. kiln start base --no-mtp, compare
 ============================================================"""
 READ_QUALITY = """
 ============================================================
@@ -170,31 +173,62 @@ def found_tool(tool, win):
 # A. quant comparison, B. ubatch sweep, C. KV precision, D. depth.
 # llama-bench does not exercise speculative decoding, so MTP gains do
 # not appear here.
+def ladder():
+    """Every quant of the stock 27B, largest first, as the registry has them."""
+    import hardware
+    return [q for q, _ in hardware.MODELS["base"]["quants"]]
+
+
+def bench_quant(win):
+    """The quant B-D run on: the 32 GB card's pick and its neighbours
+    first, as always, then any other quant of the 27B. kiln get base
+    sizes the quant to the card (UD-IQ4_XS on 24 GB, UD-IQ2_S on
+    16 GB), so whatever it downloaded is enough to run on."""
+    fix, have = paths(win)
+    order = ["UD-Q5_K_XL", "UD-Q4_K_XL", "UD-Q6_K_XL", "Q8_0"]
+    order += [q for q in ladder() if q not in order]
+    return next((q for q in order if have(fix(QWEN % q))), "")
+
+
+def no_weights(win):
+    # Named outright: since Qwen4 became the 32 GB pick, a bare kiln get
+    # downloads a model this cannot measure.
+    kiln = "kiln" if win else "./kiln.sh"
+    say(RULE, " No Qwen3.8-27B weights in models.", "",
+        " kiln bench measures Qwen3.8-27B, in whichever quant is on",
+        " disk. Download the one sized to this GPU with:", "",
+        "   %s get base" % kiln, "", " then run %s bench again." % kiln, RULE)
+
+
 def bench(win, check):
     tool = r"llama-bin\llama-bench.exe" if win else "./llama-bin/llama-bench"
-    if check:
-        return 0 if found_tool(tool, win) else 1
-    fix, have = paths(win)
-    model = next((fix(QWEN % q) for q in ("UD-Q5_K_XL", "UD-Q4_K_XL", "UD-Q6_K_XL", "Q8_0")
-                  if have(fix(QWEN % q))), "")
-    if not model:
-        print("ERROR: no Qwen3.8-27B weights found. Run: %s" % ("kiln get" if win else "./kiln.sh get"))
+    quant = bench_quant(win)
+    # Both checked before the server is stopped, so a run that cannot
+    # start leaves it serving.
+    if check and not found_tool(tool, win):
         return 1
+    if not quant:
+        no_weights(win)
+        return 1
+    if check:
+        return 0
+    fix, have = paths(win)
+    model = fix(QWEN % quant)
 
     rep = Report("benchmark_results.txt", win)
     rep.put(RULE, " Qwen3.8-27B benchmark")
     rep.date()
+    # This machine's own: users paste the report into hardware issues.
+    rep.put(" Host: %s %s" % (platform.system(), platform.machine()))
+    if shutil.which("nvidia-smi"):
+        gpu = captured(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
+        rep.put(" GPU: " + gpu.split(b"\n")[0].decode(errors="replace").strip())
     if win:
-        rep.put(" GPU: RTX 5090 32GB | CPU: Ryzen 9 9900X3D 12C/24T")
         out = captured([r"llama-bin\llama-server.exe", "--version"], stderr=subprocess.STDOUT)
         for line in out.decode(errors="replace").replace("\r", "").split("\n"):
             if "build" in line and not line.startswith(";"):
                 rep.put(" llama.cpp: " + line)
     else:
-        rep.put(" Host: %s %s" % (os.uname().sysname, os.uname().machine))
-        if shutil.which("nvidia-smi"):
-            gpu = captured(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
-            rep.put(" GPU: " + gpu.split(b"\n")[0].decode(errors="replace"))
         out = captured(["./llama-bin/llama-server", "--version"], stderr=subprocess.STDOUT)
         rep.raw(b"".join(line + b"\n" for line in out.split(b"\n") if b"build" in line.lower()))
     rep.put(" Primary model: " + model, RULE, "")
@@ -202,8 +236,11 @@ def bench(win, check):
     flags = ["-ngl", "99", "-fa", "1"]
     print("[A/4] Quant comparison...")
     rep.put("--- A. QUANT COMPARISON (pp512 / tg128, q8_0 KV) ---")
-    for q in ("UD-IQ3_XXS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "Q8_0"):
-        if have(fix(QWEN % q)):
+    # Smallest first. The quant B-D run on joins the usual five, so a
+    # 24 or 16 GB card's report compares it too.
+    compared = ("UD-IQ3_XXS", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "Q8_0", quant)
+    for q in reversed(ladder()):
+        if q in compared and have(fix(QWEN % q)):
             print("  - " + name(QWEN % q))
             rep.run([tool, "-m", fix(QWEN % q)] + flags +
                     ["-ctk", "q8_0", "-ctv", "q8_0", "-p", "512", "-n", "128", "-r", "3"])
@@ -218,8 +255,8 @@ def bench(win, check):
 
     print("[C/4] KV cache precision...")
     rep.put("--- C. KV PRECISION (speed cost of f16 vs q8_0 vs q4_0) ---",
-            "  Quality is measured separately by %s." %
-            (r"scripts\windows\quality.bat" if win else "scripts/unix/quality.sh"))
+            "  Quality is measured separately by %s quality." %
+            ("kiln" if win else "./kiln.sh"))
     for kv in ("f16", "q8_0", "q4_0"):
         print("  - KV " + kv)
         rep.put("  [KV=%s]" % kv)
@@ -257,14 +294,15 @@ def quality(win, check):
             return 1
         if not have(ref):
             say(RULE, " Missing reference model: " + ref, "",
-                " KL-divergence needs a near-lossless baseline to compare")
+                " kiln quality scores each Qwen3.8-27B quant against its",
+                " Q8_0, a near-lossless baseline.")
             if win:
-                say(" against. Download Q8_0 (29 GB): run kiln get base and",
-                    " pick Q8_0 from its quant menu, then re-run this script.", RULE)
+                say(" Download it (29 GB): run kiln get base and pick Q8_0",
+                    " from its quant menu, then run kiln quality again.", RULE)
             else:
-                say(" against. Download Q8_0 (29 GB) with:", "",
+                say(" Download it (29 GB) with:", "",
                     "   VARIANT=base QUANT=Q8_0 ./kiln.sh get", "",
-                    " then re-run this script.", RULE)
+                    " then run ./kiln.sh quality again.", RULE)
             return 1
         return 0
 

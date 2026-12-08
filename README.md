@@ -196,7 +196,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Stop the server and the tunnel | `kiln stop` | `./kiln.sh stop` |
 | Print the API key | `kiln key show` | `./kiln.sh key show` |
 | Connect Cursor, OpenCode or pi | `kiln cursor`, `kiln opencode`, `kiln pi` | `./kiln.sh cursor`, `./kiln.sh opencode`, `./kiln.sh pi` |
-| Quant speed and throughput sweep | `kiln bench` | `./kiln.sh bench` |
+| Qwen3.8-27B quant speed and throughput sweep | `kiln bench` | `./kiln.sh bench` |
 | KL-divergence of each Qwen3.8-27B quant vs Q8_0 | `kiln quality` | `./kiln.sh quality` |
 | Reclaim disk from superseded GGUFs | `kiln clean` | `./kiln.sh clean` |
 | Update kiln itself | `kiln self-update` | `./kiln.sh self-update` |
