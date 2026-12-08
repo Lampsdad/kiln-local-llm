@@ -175,17 +175,25 @@ class Remove(Sandbox):
         self.assertEqual(rc, 0, out)
         self.assertIn("Nothing to delete", out)
 
-    def test_a_file_that_cannot_be_deleted_fails_the_verb(self):
+    def test_a_part_1_that_will_not_go_keeps_the_rest(self):
+        parts = ["Qwen4-35B-A3B-Q4_K-%05d-of-00003.gguf" % i
+                 for i in (1, 2, 3)]
+        for name in parts:
+            with open(os.path.join("models", name), "wb") as fh:
+                fh.write(b"x")
         real = os.remove
 
         def locked(path):
-            if path.endswith(self.BASE):
+            if path.endswith(parts[0]):
                 raise PermissionError(13, "in use")
             real(path)
         with mock.patch.object(tools.os, "remove", locked):
-            rc, out = self.quiet(tools.rm, True, ["base", "--yes"])
+            rc, out = self.quiet(tools.rm, True, ["qwen4-35b", "--yes"])
         self.assertEqual(rc, 1, out)
-        self.assertIn("[FAIL] %s: in use" % self.BASE, out)
+        self.assertIn("[FAIL] %s: in use" % parts[0], out)
+        # Still a model that starts, not two parts of one.
+        for name in parts:
+            self.assertIn(name, self.left())
 
 
 class Serving(unittest.TestCase):

@@ -48,7 +48,9 @@ VARIANT=base QUANT=UD-Q4_K_XL ./kiln.sh get
 On Windows, `kiln get base` asks for the quant instead.
 
 `kiln rm VARIANT` deletes a model's files from `models/`: every quant
-of it there, including the parts of a download that stopped partway.
+of it there, including the finished parts of a split quant whose
+download stopped. Unfinished bytes stay in `models/.cache`, so
+`kiln get` can still resume.
 It also deletes the model's MTP head and vision projector, unless
 another model on disk uses the same file (the stock and abliterated
 builds share theirs). It lists the files and asks first; `--yes` skips

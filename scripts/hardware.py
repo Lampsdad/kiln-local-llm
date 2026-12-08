@@ -1694,8 +1694,8 @@ def removable(fam_id, models_dir=MODELS_DIR):
     in models_dir.
 
     names: every part of every quant of it there is, complete or not,
-    part 1 of each first, so a delete that fails partway never leaves a
-    quant the start scripts would pick up. Then each MTP head and
+    part 1 of each first: kiln rm stops at the first file that will not
+    go, so a model that still starts keeps every part. Then each MTP head and
     projector it lists, unless another family that lists the same file
     still has a quant on disk. kept: those, as (name, that family).
 

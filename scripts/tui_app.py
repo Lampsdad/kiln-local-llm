@@ -1085,8 +1085,9 @@ class KilnApp(App):
                 if m["has_mtp_head"] and m["ctx_no_mtp"]:
                     ctx += " / %s without MTP" % kctx(m["ctx_no_mtp"])
             else:
-                # Files but no quant to start: a download that stopped
-                # partway, which D clears.
+                # Files but no quant to start: a split quant that
+                # stopped between parts, or a head or projector left
+                # without its weights. D clears them.
                 disk = "partial" if m.get("disk") else "no"
                 if m["get"]:
                     ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]),

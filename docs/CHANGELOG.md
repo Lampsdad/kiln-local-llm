@@ -10,15 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Delete a model from disk: `kiln rm VARIANT`, or `D` in `kiln tui`.**
   It deletes every quant of that model in `models/`, including the
-  parts of an interrupted download, and its MTP head and vision
-  projector unless another model on disk shares them. It lists the
+  finished parts of a split quant whose download stopped, and its MTP
+  head and vision projector unless another model on disk shares them.
+  A download's unfinished bytes stay in `models/.cache`, so `kiln get`
+  still resumes it. It lists the
   files and asks first (`--yes` skips that), and refuses while the
   server is serving or loading that model. It prints the free space
   before and after rather than promising it, since a hard-linked copy
   frees nothing. In the app, `D` (or Del) takes `d`'s place on the
   footer once a model is on disk, and its dialog defaults to Cancel. A
-  download that stopped partway shows as `partial` under On disk, and
-  `D` clears it. `remove` and `delete` work as names for the verb too.
+  model with files but nothing that starts (a split quant stopped
+  between parts, or a head left without its weights) shows as
+  `partial` under On disk, and `D` clears it. `remove` and `delete` work as names for the verb too.
 - **Estimated speed in `kiln tui`.** A panel under Models gives the
   highlighted model's writing and prefill speed on this machine, MTP
   on and off, from the benchmark, with the date and llama.cpp build it

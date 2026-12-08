@@ -529,22 +529,24 @@ def rm(win, args):
             say("", " Cancelled. Nothing was deleted.")
             return 0
     print()
-    failed = 0
+    failed = ""
     for n, path in zip(names, paths):
         try:
             os.remove(path)
         except FileNotFoundError:
             pass
         except OSError as e:
-            failed += 1
+            # Stopped here: past a part 1 that would not go, deleting its
+            # other parts would only break a model that still starts.
+            failed = n
             print(" [FAIL] %s: %s" % (n, e.strerror or e))
-            continue
+            break
         print(" [deleted] " + n)
     say("", " Free space here: %s GB  (was %s GB)" % (free_gb("models"),
                                                     before))
     if failed:
-        say(" %d file%s could not be deleted. Is something using it?"
-            % (failed, "" if failed == 1 else "s"))
+        say(" Stopped at %s, and left the rest. Is something using it?"
+            % failed)
         return 1
     say(" To get it back: %s get %s" % (kiln, fam_id))
     return 0
