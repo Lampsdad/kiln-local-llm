@@ -66,7 +66,6 @@ else
     echo "Stopping any existing instances..."
     kiln_stop_server "$PORT" || true
     kiln_stop_tunnel "$PORT" || true
-    sleep 1
 fi
 
 # ── start llama-server ───────────────────────────────────────
@@ -127,19 +126,12 @@ trap 'kiln_shutdown "$SERVER_PID" "$CF_PID"' INT TERM
 
 # ── wait for server to be ready (health poll) ────────────────
 echo "Waiting for server to load ($LOAD_TIME)..."
-# The key goes to curl through a config on stdin rather than -H:
-# argv is world-readable in /proc, and slurm-llama.sh runs this same
-# poll on a shared cluster node. printf is a shell builtin, so the
-# key never reaches another process's command line.
-until printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
-        | curl -sf -K - "http://localhost:$PORT/health" >/dev/null 2>&1; do
-    sleep 5
-    # abort if server process died
-    if ! kill -0 $SERVER_PID 2>/dev/null; then
-        echo "ERROR: llama-server exited unexpectedly. Check $LOG for details."
-        exit 1
-    fi
-done
+# Checks every half second, with the key kept off curl's command line,
+# for as long as the load takes -- see lib_server.sh.
+if ! kiln_wait_healthy "$PORT" "$SERVER_PID"; then
+    echo "ERROR: llama-server exited unexpectedly. Check $LOG for details."
+    exit 1
+fi
 echo "Server is ready."
 # A reason left by the last start that had no tunnel; this one may.
 rm -f "$KILN_TUNNEL_ERROR"
@@ -170,14 +162,14 @@ if [ -n "${KILN_NO_TUNNEL:-}" ] || ! command -v cloudflared &>/dev/null; then
 fi
 
 if [ "$PLATFORM" = linux ]; then
-    echo "Starting Cloudflare tunnel (skip if already running — see start-cloudflared-once.sh)..."
+    echo "Starting Cloudflare tunnel..."
     if [ -n "$(kiln_tunnel_pids "$PORT")" ]; then
         echo "cloudflared already running; URL unchanged."
         if [ -f "./cloudflared.url" ]; then cat "./cloudflared.url"; fi
         CF_PID=""
     else
-        # 127.0.0.1, not localhost: start-cloudflared-once.sh matches on
-        # that literal string. (lib_tunnel.sh accepts either.)
+        # kiln_tunnel_pids (lib_tunnel.sh) finds the tunnel on the next
+        # start whether it was given 127.0.0.1 or localhost.
         cloudflared tunnel --url "http://127.0.0.1:$PORT" >"$CF_LOG" 2>&1 &
         CF_PID=$!
         TUNNEL_URL="$(kiln_wait_tunnel_url "$CF_LOG" "$CF_PID")"

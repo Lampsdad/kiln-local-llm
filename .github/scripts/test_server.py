@@ -22,6 +22,7 @@ import os
 import random
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,31 @@ sys.dont_write_bytecode = True
 import control  # noqa: E402
 
 LOOP = "while :; do sleep 1; done"
+
+# A llama-server for the readiness wait, run as `python -c STUB PORT DELAY
+# KEY`: DELAY s in, as the model finishes loading, it listens on 127.0.0.1
+# only and answers /health only to KEY. With KEY "hang" it takes the
+# connection and never answers.
+STUB = r'''
+import socket, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port, delay, key = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
+time.sleep(delay)
+if key == "hang":
+    s = socket.socket()
+    s.bind(("127.0.0.1", port))
+    s.listen(8)
+    time.sleep(300)
+class Health(BaseHTTPRequestHandler):
+    def do_GET(self):
+        ok = (self.path == "/health"
+              and self.headers.get("Authorization") == "Bearer " + key)
+        self.send_response(200 if ok else 401)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+HTTPServer(("127.0.0.1", port), Health).serve_forever()
+'''
 
 
 class Sandbox(unittest.TestCase):
@@ -159,6 +185,72 @@ class OnlyOurs(Sandbox):
         self.server("kiln", "--model", "m.gguf", "--port", str(self.port))
         time.sleep(0.3)
         self.assertTrue(control.processes("linux", self.port)[0])
+
+
+@unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
+class Readiness(Sandbox):
+    """kiln_wait_healthy is start.sh's wait for the model to load. A load
+    here listens 6.4 s in, and a check every 5 s said ready at 10 s."""
+    KEY = "not-a-real-key"
+
+    def stub(self, name, delay, key=KEY):
+        return self.spawn(name, sys.executable, "-c", STUB, str(self.port), str(delay), key)
+
+    def wait(self, pid):
+        started = time.time()
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; API_KEY="$4"; '
+                            'kiln_wait_healthy "$2" "$3"; echo ready',
+                            "-", LIB, str(self.port), str(pid), self.KEY],
+                           capture_output=True, text=True, timeout=30)
+        return r, time.time() - started
+
+    def dead(self):
+        # Reaped, so kill -0 sees no process, as start.sh does once its own
+        # server has exited.
+        p = subprocess.Popen(["true"])
+        p.wait()
+        return p.pid
+
+    def test_ready_soon_after_the_server_answers(self):
+        # The stub answers only to the key, so this also shows the key
+        # reaches the server.
+        server = self.stub("server", 1.0)
+        r, took = self.wait(server.pid)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ready"), r.stderr)
+        # A 5 s tick could not say so before 5 s.
+        self.assertLess(took, 4)
+
+    def test_a_server_that_died_ends_the_wait(self):
+        r, took = self.wait(self.dead())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("ready", r.stdout)
+        self.assertLess(took, 5)
+
+    def test_a_hung_connection_does_not_hold_the_wait(self):
+        # Something takes the connection and never answers, and the server
+        # has died: each try gives up, so the wait still sees the death.
+        self.stub("hung", 0, key="hang")
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        r, took = self.wait(self.dead())
+        self.assertNotEqual(r.returncode, 0)
+        # At least one try was cut off; without the cap curl waits forever.
+        self.assertGreater(took, 1.5)
+        self.assertLess(took, 10)
+
+    def test_the_key_stays_off_curls_command_line(self):
+        # argv is world-readable in /proc: the key goes to curl on stdin.
+        with open(LIB, encoding="utf-8") as fh:
+            curl = [line for line in fh
+                    if line.lstrip().startswith(("curl ", "| curl "))]
+        self.assertTrue(curl)
+        for line in curl:
+            self.assertIn("-K -", line)
+            self.assertNotIn("-H", line)
 
 
 @unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
@@ -314,7 +406,7 @@ class StartScripts(unittest.TestCase):
             with self.subTest(f):
                 traps = [i for i, line in enumerate(lines) if line.startswith("trap ")]
                 launch = lines.index('"$BINARY" \\')
-                poll = next(i for i, line in enumerate(lines) if line.startswith("until printf"))
+                poll = next(i for i, line in enumerate(lines) if "kiln_wait_healthy" in line)
                 self.assertEqual(len(traps), 1)
                 # Single quotes, so the PIDs are read when Ctrl+C arrives.
                 self.assertEqual(lines[traps[0]],
