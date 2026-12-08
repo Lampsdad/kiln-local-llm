@@ -16,8 +16,9 @@ and the thing the choice between setups mostly turns on. So this
 measures what Cursor actually gets instead. Each setup is started with
 `kiln start`, exactly as you would start it -- the same script, flags
 and context sizing -- except that KILN_NO_TUNNEL keeps the Cloudflare
-tunnel off, so benchmarking never opens a public URL. Then real
-requests are timed against it:
+tunnel off, so benchmarking never opens a public URL, and
+KILN_NO_CLIENTS leaves OpenCode and pi on the model they were on. Then
+real requests are timed against it:
 
   load        seconds from `kiln start` to the server answering
   context     the window the server actually opened, from /props
@@ -132,20 +133,12 @@ class Setup:
 
     @property
     def title(self):
-        return "%s %s, %s" % (self.label, self.quant,
-                              "MTP" if self.mtp else "no MTP")
+        # Worded as the report words a result: label, quant and mtp.
+        return setup_title(vars(self))
 
     @property
     def args(self):
         return ["start", self.variant] + (["--no-mtp"] if self.no_mtp else [])
-
-    @property
-    def request(self):
-        """What control.Control.run takes to start this for real."""
-        req = {"action": "start", "variant": self.variant}
-        if self.no_mtp:
-            req["no_mtp"] = True
-        return req
 
 
 def setups(status):
@@ -157,7 +150,7 @@ def setups(status):
     mtp_ok = status["llama"]["mtp"]
     by_id = {m["id"]: m for m in status["models"]}
     out = []
-    for fam_id in control.START_ORDER:
+    for fam_id in hardware.DISK_ORDER:
         m = by_id.get(fam_id)
         if not m or not m["quant"] or control.too_old(status["llama"], m):
             continue
@@ -296,6 +289,10 @@ def median(xs):
 #  A run
 # ---------------------------------------------------------------
 
+# How each setup is started: no tunnel, and no client moved onto it.
+BENCH_ENV = {"KILN_NO_TUNNEL": "1", "KILN_NO_CLIENTS": "1"}
+
+
 class Runner:
     """Measures each setup in turn. Blocking: run it in a thread, and
     hear about progress through emit(kind, *details):
@@ -404,7 +401,7 @@ class Runner:
             started = time.time()
             self._offset = 0
             self._job = self.ctl.spawn("start", "Benchmark: " + setup.title,
-                                       setup.args, {"KILN_NO_TUNNEL": "1"})
+                                       setup.args, BENCH_ENV)
             self._wait_ready(started)
             result["load_s"] = round(time.time() - started, 1)
             # Read now, not when the run began: on a machine that has
@@ -624,12 +621,47 @@ def write(doc):
     os.replace(tmp, RESULTS_FILE)
 
 
+# What the file keeps of a result for kiln tui's Estimated speed panel.
+KEPT = ("variant", "quant", "mtp", "no_mtp", "ctx", "gen_tps",
+        "prefill_tps", "deep_gen_tps", "accept_pct")
+
+
+def _stamped(results, when, build):
+    return {r["id"]: dict({k: r.get(k) for k in KEPT}, when=when,
+                          llama_build=build)
+            for r in results if r.get("gen_tps") and not r.get("error")}
+
+
+def speeds(doc):
+    """The latest clean measurement of each setup, by setup id, with the
+    date and llama.cpp build it was taken on. A file from before these
+    were kept gives its one run's results."""
+    if not doc:
+        return {}
+    if isinstance(doc.get("speeds"), dict):
+        return doc["speeds"]
+    return _stamped(doc.get("results") or [], doc.get("when"),
+                    (doc.get("machine") or {}).get("llama_build"))
+
+
 def document(results, depth):
     """The file's contents for a run. Built before anything is written,
     so the results survive when writing them fails."""
     old = load() or {}
-    return {"version": 1, "when": time.strftime("%Y-%m-%d %H:%M"),
-            "depth": depth, "machine": machine(), "results": results,
+    when = time.strftime("%Y-%m-%d %H:%M")
+    here = machine()
+    # A run replaces `results`, which the verdict compares within one
+    # run. Speeds measured earlier on this GPU stay for the setups it
+    # did not measure; a setup that now fails loses its old numbers.
+    kept = {}
+    if (old.get("machine") or {}).get("gpu") == here.get("gpu"):
+        kept = dict(speeds(old))
+    for r in results:
+        kept.pop(r["id"], None)
+    kept.update(_stamped(results, when, here.get("llama_build")))
+    return {"version": 1, "when": when,
+            "depth": depth, "machine": here, "results": results,
+            "speeds": kept,
             # A choice survives a re-run as long as that setup still
             # measured cleanly.
             "chosen": old.get("chosen") if any(
@@ -637,16 +669,10 @@ def document(results, depth):
                 and not r.get("error") for r in results) else None}
 
 
-def save(results, depth, ctl=None):
-    doc = document(results, depth)
-    write(doc)
-    return doc
-
-
 def record(results, depth):
-    """save, but a file that cannot be written (locked, read-only, full
-    disk) is reported in the document's save_error, not raised: the
-    minutes already measured are still shown."""
+    """Save a run's results. A file that cannot be written (locked,
+    read-only, full disk) is reported in the document's save_error, not
+    raised: the minutes already measured are still shown."""
     doc = document(results, depth)
     try:
         write(doc)

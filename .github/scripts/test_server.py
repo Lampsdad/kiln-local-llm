@@ -22,6 +22,7 @@ import os
 import random
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,37 @@ sys.dont_write_bytecode = True
 import control  # noqa: E402
 
 LOOP = "while :; do sleep 1; done"
+
+# A llama-server for the readiness wait, run as `python -c STUB PORT DELAY
+# KEY`: DELAY s in, as the model finishes loading, it listens on 127.0.0.1
+# only and answers /health only to KEY. With KEY "hang" it takes the
+# connection and never answers.
+STUB = r'''
+import socket, socketserver, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+port, delay, key = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
+time.sleep(delay)
+if key == "hang":
+    s = socket.socket()
+    s.bind(("127.0.0.1", port))
+    s.listen(8)
+    time.sleep(300)
+class Health(BaseHTTPRequestHandler):
+    def do_GET(self):
+        ok = (self.path == "/health"
+              and self.headers.get("Authorization") == "Bearer " + key)
+        self.send_response(200 if ok else 401)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+class Server(HTTPServer):
+    # HTTPServer's own bind looks 127.0.0.1 up in DNS before it listens,
+    # which on macOS runners took longer than the test's whole wait.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", port
+Server(("127.0.0.1", port), Health).serve_forever()
+'''
 
 
 class Sandbox(unittest.TestCase):
@@ -107,7 +139,7 @@ class Sandbox(unittest.TestCase):
 class OnlyOurs(Sandbox):
     def start_everything(self):
         p = self.port
-        # kiln's, as start_linux.sh and friends launch it.
+        # kiln's, as start.sh launches it.
         self.server("kiln", "--model", "m.gguf", "--port", str(p), "--host", "0.0.0.0")
         # Not kiln's: the next port, a longer port that starts with kiln's,
         # and a process that only mentions kiln's command line in its args.
@@ -159,6 +191,72 @@ class OnlyOurs(Sandbox):
         self.server("kiln", "--model", "m.gguf", "--port", str(self.port))
         time.sleep(0.3)
         self.assertTrue(control.processes("linux", self.port)[0])
+
+
+@unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
+class Readiness(Sandbox):
+    """kiln_wait_healthy is start.sh's wait for the model to load. A load
+    here listens 6.4 s in, and a check every 5 s said ready at 10 s."""
+    KEY = "not-a-real-key"
+
+    def stub(self, name, delay, key=KEY):
+        return self.spawn(name, sys.executable, "-c", STUB, str(self.port), str(delay), key)
+
+    def wait(self, pid):
+        started = time.time()
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; API_KEY="$4"; '
+                            'kiln_wait_healthy "$2" "$3"; echo ready',
+                            "-", LIB, str(self.port), str(pid), self.KEY],
+                           capture_output=True, text=True, timeout=30)
+        return r, time.time() - started
+
+    def dead(self):
+        # Reaped, so kill -0 sees no process, as start.sh does once its own
+        # server has exited.
+        p = subprocess.Popen(["true"])
+        p.wait()
+        return p.pid
+
+    def test_ready_soon_after_the_server_answers(self):
+        # The stub answers only to the key, so this also shows the key
+        # reaches the server.
+        server = self.stub("server", 1.0)
+        r, took = self.wait(server.pid)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ready"), r.stderr)
+        # A 5 s tick could not say so before 5 s.
+        self.assertLess(took, 4)
+
+    def test_a_server_that_died_ends_the_wait(self):
+        r, took = self.wait(self.dead())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("ready", r.stdout)
+        self.assertLess(took, 5)
+
+    def test_a_hung_connection_does_not_hold_the_wait(self):
+        # Something takes the connection and never answers, and the server
+        # has died: each try gives up, so the wait still sees the death.
+        self.stub("hung", 0, key="hang")
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        r, took = self.wait(self.dead())
+        self.assertNotEqual(r.returncode, 0)
+        # At least one try was cut off; without the cap curl waits forever.
+        self.assertGreater(took, 1.5)
+        self.assertLess(took, 10)
+
+    def test_the_key_stays_off_curls_command_line(self):
+        # argv is world-readable in /proc: the key goes to curl on stdin.
+        with open(LIB, encoding="utf-8") as fh:
+            curl = [line for line in fh
+                    if line.lstrip().startswith(("curl ", "| curl "))]
+        self.assertTrue(curl)
+        for line in curl:
+            self.assertIn("-K -", line)
+            self.assertNotIn("-H", line)
 
 
 @unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
@@ -225,7 +323,7 @@ class ShutdownHandler(Sandbox):
         tunnel.wait(timeout=5)
 
     def test_a_reused_tunnel_is_left_running(self):
-        # start_linux.sh leaves a tunnel that was already up, and sets
+        # start.sh on Linux leaves a tunnel that was already up, and sets
         # CF_PID empty for it.
         server = self.spawn("server", "sleep", "300")
         tunnel = self.spawn("tunnel", "sleep", "300")
@@ -236,8 +334,52 @@ class ShutdownHandler(Sandbox):
         self.assertIsNone(tunnel.poll())
 
 
+@unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
+class TunnelRefused(Sandbox):
+    """Cloudflare answers a burst of quick-tunnel requests with HTTP 429. A
+    simulated user hit it on four starts out of five and was told only to
+    check cloudflared.log."""
+
+    def failed(self, log_text):
+        log = os.path.join(self.tmp, "cf.log")
+        with open(log, "w") as fh:
+            fh.write(log_text)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'kiln_tunnel_failed "$2" 8080', "-", LIB, log],
+                           cwd=self.tmp, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(self.tmp, ".kiln", "tunnel-error")) as fh:
+            return r.stdout, fh.read()
+
+    def test_a_429_is_named_and_kept_for_the_board(self):
+        out, kept = self.failed(
+            "INF Requesting new quick Tunnel on trycloudflare.com...\n"
+            "quick tunnel provisioning failed with status 429: [10000] "
+            "Tunnelstore request failed\n")
+        self.assertIn("HTTP 429", out)
+        self.assertIn("kiln start", out)
+        self.assertIn("localhost:8080", out)
+        self.assertIn("HTTP 429", kept)
+
+    def test_anything_else_quotes_cloudflared(self):
+        # "429" inside an id is not a refusal.
+        out, kept = self.failed("connector id 74291ab\nERR failed to dial\n")
+        self.assertNotIn("HTTP 429", out)
+        self.assertIn("failed to dial", kept)
+
+    def test_ctrl_c_turns_cursor_following_off(self):
+        server = self.spawn("server", "sleep", "300")
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'kiln_cursor_unfollow() { echo UNFOLLOWED; }; '
+                            'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("UNFOLLOWED", r.stdout)
+
+
 class StartScripts(unittest.TestCase):
-    SCRIPTS = ("start_linux.sh", "start_mac.sh", "start_fedora.sh")
+    SCRIPTS = ("start.sh",)
 
     def read(self, path):
         with open(os.path.join(ROOT, path), encoding="utf-8") as fh:
@@ -250,7 +392,12 @@ class StartScripts(unittest.TestCase):
                 self.assertNotIn("sleep 12", text)
                 self.assertNotIn("grep -o 'https", text)
                 self.assertIn("kiln_wait_tunnel_url", text)
-                self.assertIn("WARNING: the tunnel URL has not appeared", text)
+                # A start without a URL says why, and each start clears
+                # the last one's reason before trying.
+                self.assertIn('kiln_tunnel_failed "$CF_LOG" "$PORT"', text)
+                self.assertIn('rm -f "$KILN_TUNNEL_ERROR"', text)
+                self.assertLess(text.index('rm -f "$KILN_TUNNEL_ERROR"'),
+                                text.index("KILN_NO_TUNNEL"))
 
     def test_stops_its_own_server_by_port(self):
         for f in self.SCRIPTS:
@@ -265,7 +412,7 @@ class StartScripts(unittest.TestCase):
             with self.subTest(f):
                 traps = [i for i, line in enumerate(lines) if line.startswith("trap ")]
                 launch = lines.index('"$BINARY" \\')
-                poll = next(i for i, line in enumerate(lines) if line.startswith("until printf"))
+                poll = next(i for i, line in enumerate(lines) if "kiln_wait_healthy" in line)
                 self.assertEqual(len(traps), 1)
                 # Single quotes, so the PIDs are read when Ctrl+C arrives.
                 self.assertEqual(lines[traps[0]],
@@ -274,6 +421,12 @@ class StartScripts(unittest.TestCase):
                 self.assertLess(traps[0], poll)
                 # The trap reads CF_PID before any tunnel exists.
                 self.assertLess(lines.index('CF_PID=""'), launch)
+
+    def test_each_platform_runs_the_one_script(self):
+        for plat in ("linux", "fedora", "mac"):
+            with self.subTest(plat):
+                self.assertIn('/start.sh" %s' % plat,
+                              self.read(os.path.join("scripts", "unix", "start_%s.sh" % plat)))
 
     def test_no_install_script_advice(self):
         # The front door is kiln; the install scripts are not run by hand.
@@ -310,7 +463,7 @@ class MtpProbe(Sandbox):
             with self.subTest(f):
                 self.assertNotIn("--help 2>&1 | grep", text)
 
-    def probe(self, help_text, ngram="", **variant):
+    def probe(self, help_text, **variant):
         with open(os.path.join(self.tmp, "help.txt"), "w") as fh:
             fh.write(help_text)
         binary = self.script("bin", 'cat "%s"' % os.path.join(self.tmp, "help.txt"))
@@ -318,8 +471,8 @@ class MtpProbe(Sandbox):
         open(os.path.join(self.tmp, "models", "mtp.gguf"), "w").close()
         env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
                     "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
-                    "V_QUANTS": "", "V_MTP_FILES": "" if ngram else "mtp.gguf",
-                    "V_MMPROJ_FILES": "", "V_NGRAM": ngram}, **variant)
+                    "V_QUANTS": "", "V_MTP_FILES": "mtp.gguf",
+                    "V_MMPROJ_FILES": ""}, **variant)
         cmd = 'set -euo pipefail; . "$1"; kiln_model_args "$2"; printf "%s\\n" "${EXTRA[*]}"'
         return subprocess.run(["bash", "-c", cmd, "-", SELECT, binary], cwd=self.tmp,
                               env=env, capture_output=True, text=True, timeout=60)
@@ -369,22 +522,6 @@ class MtpProbe(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("MTP speculative decoding: unavailable", r.stdout)
 
-    def test_a_family_without_a_head_gets_ngram(self):
-        r = self.probe("usage: llama-server [options]\n"
-                       "  --spec-type none,draft-mtp,ngram-simple,ngram-mod\n"
-                       + "  --flag  padding\n" * 4000, ngram="ngram-mod")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("N-gram speculative decoding: enabled (ngram-mod)", r.stdout)
-        self.assertIn("--spec-type ngram-mod", r.stdout)
-        self.assertNotIn("draft-mtp --spec-draft-model", r.stdout)
-
-    def test_a_build_without_ngram_goes_without(self):
-        r = self.probe("usage: llama-server [options]\n  --spec-type none,draft-mtp\n",
-                       ngram="ngram-mod")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("N-gram speculative decoding: unavailable", r.stdout)
-        self.assertNotIn("--spec-type", r.stdout.splitlines()[-1])
-
     def test_missing_weights_name_a_quant_the_family_has(self):
         # Inkling has no UD-Q5_K_XL, so the "not found" path must not
         # name one.
@@ -421,6 +558,20 @@ class MtpProbe(Sandbox):
         self.assertEqual(out.splitlines()[-1],
                          "./models/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
 
+    def test_stock_inkling_never_loads_the_abliterated_file(self):
+        # Inkling-2-Mini- is a prefix of the abliterated names.
+        os.makedirs(os.path.join(self.tmp, "models"))
+        open(os.path.join(self.tmp, "models",
+                          "Inkling-2-Mini-abliterated-Q8_0.gguf"), "w").close()
+        out = self.select(V_PREFIX="Inkling-2-Mini", V_ID="inkling-mini",
+                          V_QUANTS="Q8_0 IQ4_NL")
+        self.assertEqual(out.splitlines()[-1], "./models/Inkling-2-Mini-IQ4_NL.gguf")
+        out = self.select(V_PREFIX="Inkling-2-Mini-abliterated",
+                          V_ID="inkling-mini-ablit",
+                          V_QUANTS="Q8_0 IQ4_NL")
+        self.assertEqual(out.splitlines()[-1],
+                         "./models/Inkling-2-Mini-abliterated-Q8_0.gguf")
+
     def test_an_abliterated_build_says_so_at_start(self):
         # start.bat has always printed this; the Unix start scripts now do.
         warn = "This build has had its refusal behaviour ablated."
@@ -428,6 +579,10 @@ class MtpProbe(Sandbox):
                                         V_ID="qwen4-35b-ablit", V_UNCENSORED="1"))
         self.assertNotIn(warn, self.select(V_PREFIX="Qwen4-35B-A3B",
                                            V_ID="qwen4-35b", V_UNCENSORED="0"))
+        self.assertIn(warn, self.select(V_PREFIX="Inkling-2-Mini-abliterated",
+                                        V_ID="inkling-mini-ablit", V_UNCENSORED="1"))
+        self.assertNotIn(warn, self.select(V_PREFIX="Inkling-2-Mini",
+                                           V_ID="inkling-mini", V_UNCENSORED="0"))
 
     def test_slurm_passes_one_ubatch(self):
         # llama.cpp warns when --ubatch-size comes twice, and lib_select.sh
@@ -449,9 +604,7 @@ class StatusBoard(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = tmp.name
         shutil.copy(os.path.join(ROOT, "kiln.sh"), root)
-        for d in ("scripts", "assets"):
-            if os.path.isdir(os.path.join(ROOT, d)):
-                shutil.copytree(os.path.join(ROOT, d), os.path.join(root, d))
+        shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(root, "scripts"))
         os.makedirs(os.path.join(root, "models"))
         for f in files:
             open(os.path.join(root, "models", f), "w").close()
@@ -461,11 +614,11 @@ class StatusBoard(unittest.TestCase):
                            cwd=root, env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
-        # (label, weights) for each weights row.
-        rows = [line.split("  ") for line in r.stdout.splitlines()
-                if ".gguf" in line]
-        return [(parts[0].strip(), "  ".join(parts[1:]).strip())
-                for parts in ([p for p in row if p.strip()] for row in rows)]
+        # (label, weights) for each weights row. A row is printed as
+        # '  %-14s %s', and a 14-character label such as "Inkling 2 Mini"
+        # leaves one space before the weights, so cut by column.
+        return [(line[2:16].strip(), line[17:].strip())
+                for line in r.stdout.splitlines() if ".gguf" in line]
 
     def test_abliterated_qwen4_is_not_listed_as_stock(self):
         # Qwen4-35B-A3B-* also matches the abliterated files.
@@ -476,6 +629,16 @@ class StatusBoard(unittest.TestCase):
         self.assertEqual(self.board(*parts, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
                          [("Qwen4-35B-A3B", "Qwen4-35B-A3B-Q4_K.gguf (3 parts)"),
                           ("abliterated", "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")])
+
+    def test_abliterated_inkling_is_not_listed_as_stock(self):
+        # Inkling-2-Mini-* also matches the abliterated files.
+        self.assertEqual(self.board("Inkling-2-Mini-abliterated-IQ4_NL.gguf",
+                                    "mmproj-Inkling-2-Mini-BF16.gguf"),
+                         [("abliterated", "Inkling-2-Mini-abliterated-IQ4_NL.gguf")])
+        self.assertEqual(self.board("Inkling-2-Mini-IQ4_NL.gguf",
+                                    "Inkling-2-Mini-abliterated-Q8_0.gguf"),
+                         [("Inkling 2 Mini", "Inkling-2-Mini-IQ4_NL.gguf"),
+                          ("abliterated", "Inkling-2-Mini-abliterated-Q8_0.gguf")])
 
 
 if __name__ == "__main__":

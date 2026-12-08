@@ -6,14 +6,15 @@ cd /d "%~dp0..\.."
 ::  Model picker.
 ::
 ::    launch.bat            interactive menu
-::    launch.bat base       stock Qwen3.8-27B, no prompt
+::    launch.bat qwen4-35b  Qwen4-35B-A3B, no prompt (and
+::                          qwen4-35b-ablit, its abliterated build)
+::    launch.bat base       stock Qwen3.8-27B
 ::    launch.bat ablit      abliterated build, no prompt
 ::    launch.bat 9b         Qwen3.8-9B distill
 ::    launch.bat 4b         Qwen3.8-4B distill
 ::    launch.bat gemma-26b  Gemma 4 26B-A4B (and gemma-31b,
 ::                          gemma-12b, gemma-e4b)
-::    launch.bat inkling-mini  Inkling 2 Mini
-::    launch.bat qwen4-35b  Qwen4-35B-A3B (and qwen4-35b-ablit,
+::    launch.bat inkling-mini  Inkling 2 Mini (and inkling-mini-ablit,
 ::                          its abliterated build)
 ::
 ::  All builds use the same port, and start.bat kills any running
@@ -23,8 +24,9 @@ cd /d "%~dp0..\.."
 ::
 ::  The two 27B builds share the MTP head and vision projector;
 ::  the distills have neither. Each Gemma 4 build has its own.
-::  Inkling 2 Mini has its own projector and no MTP head. The two
-::  Qwen4 builds share Qwen4's own MTP heads and projector.
+::  The two Inkling 2 Mini builds share a projector and have no MTP
+::  head. The two Qwen4 builds share Qwen4's own MTP heads and
+::  projector.
 ::
 ::  Variant definitions live in lib_variants.bat, which reads them
 ::  from scripts\hardware.py.
@@ -38,9 +40,11 @@ if defined PICK goto :resolve
 :: is not left comparing their card against a table in the README.
 set "REC_FAMILY="
 set "TIER_LABEL="
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --recommend 2^>nul`) do set "%%A=%%B"
 
+call :probe qwen4-35b HAVE_Q4
+call :probe qwen4-35b-ablit HAVE_Q4A
 call :probe base  HAVE_BASE
 call :probe ablit HAVE_ABL
 call :probe 9b    HAVE_9B
@@ -50,8 +54,7 @@ call :probe gemma-26b HAVE_G26
 call :probe gemma-12b HAVE_G12
 call :probe gemma-e4b HAVE_GE4
 call :probe inkling-mini HAVE_INK
-call :probe qwen4-35b HAVE_Q4
-call :probe qwen4-35b-ablit HAVE_Q4A
+call :probe inkling-mini-ablit HAVE_INKA
 
 :: The MTP head and the vision projector serve both 27B variants,
 :: so whichever you fetch first pays for them and the second is
@@ -60,48 +63,68 @@ call :probe qwen4-35b-ablit HAVE_Q4A
 set "SHARED= + ~4 GB shared MTP/vision"
 if exist "models\mtp-Qwen3.8-27B-*.gguf" if exist "models\mmproj-*.gguf" set "SHARED="
 
-if defined HAVE_BASE (set "S1=installed: !HAVE_BASE!") else (set "S1=not downloaded, ~20 GB!SHARED!")
-if defined HAVE_ABL  (set "S2=installed: !HAVE_ABL!")  else (set "S2=not downloaded, ~21 GB!SHARED!")
-if defined HAVE_9B   (set "S3=installed: !HAVE_9B!")   else (set "S3=not downloaded, ~6-10 GB")
-if defined HAVE_4B   (set "S4=installed: !HAVE_4B!")   else (set "S4=not downloaded, ~3-5 GB")
-if defined HAVE_G31  (set "S5=installed: !HAVE_G31!")  else (set "S5=not downloaded, ~11-35 GB")
-if defined HAVE_G26  (set "S6=installed: !HAVE_G26!")  else (set "S6=not downloaded, ~10-28 GB")
-if defined HAVE_G12  (set "S7=installed: !HAVE_G12!")  else (set "S7=not downloaded, ~4-14 GB")
-if defined HAVE_GE4  (set "S8=installed: !HAVE_GE4!")  else (set "S8=not downloaded, ~4-9 GB")
-if defined HAVE_INK  (set "S9=installed: !HAVE_INK!")  else (set "S9=not downloaded, ~18-29 GB")
-if defined HAVE_Q4   (set "S10=installed: !HAVE_Q4!")  else (set "S10=not downloaded, ~36-52 GB")
-if defined HAVE_Q4A  (set "S11=installed: !HAVE_Q4A!") else (set "S11=not downloaded, ~39-62 GB")
+if defined HAVE_Q4   (set "S1=installed: !HAVE_Q4!")   else (set "S1=not downloaded, ~36-52 GB")
+if defined HAVE_Q4A  (set "S2=installed: !HAVE_Q4A!")  else (set "S2=not downloaded, ~39-62 GB")
+if defined HAVE_BASE (set "S3=installed: !HAVE_BASE!") else (set "S3=not downloaded, ~20 GB!SHARED!")
+if defined HAVE_ABL  (set "S4=installed: !HAVE_ABL!")  else (set "S4=not downloaded, ~21 GB!SHARED!")
+if defined HAVE_9B   (set "S5=installed: !HAVE_9B!")   else (set "S5=not downloaded, ~6-10 GB")
+if defined HAVE_4B   (set "S6=installed: !HAVE_4B!")   else (set "S6=not downloaded, ~3-5 GB")
+if defined HAVE_G31  (set "S7=installed: !HAVE_G31!")  else (set "S7=not downloaded, ~11-35 GB")
+if defined HAVE_G26  (set "S8=installed: !HAVE_G26!")  else (set "S8=not downloaded, ~10-28 GB")
+if defined HAVE_G12  (set "S9=installed: !HAVE_G12!")  else (set "S9=not downloaded, ~4-14 GB")
+if defined HAVE_GE4  (set "S10=installed: !HAVE_GE4!") else (set "S10=not downloaded, ~4-9 GB")
+if defined HAVE_INK  (set "S11=installed: !HAVE_INK!") else (set "S11=not downloaded, ~18-29 GB")
+if defined HAVE_INKA (set "S12=installed: !HAVE_INKA!") else (set "S12=not downloaded, ~18-29 GB")
 
-set "M1= " & set "M2= " & set "M3= " & set "M4= "
-if "%REC_FAMILY%"=="base"  set "M1=*"
-if "%REC_FAMILY%"=="ablit" set "M2=*"
-if "%REC_FAMILY%"=="9b"    set "M3=*"
-if "%REC_FAMILY%"=="4b"    set "M4=*"
+set "M1= " & set "M2= " & set "M3= " & set "M4= " & set "M5= " & set "M6= "
+if "%REC_FAMILY%"=="qwen4-35b" set "M1=*"
+if "%REC_FAMILY%"=="base"  set "M3=*"
+if "%REC_FAMILY%"=="ablit" set "M4=*"
+if "%REC_FAMILY%"=="9b"    set "M5=*"
+if "%REC_FAMILY%"=="4b"    set "M6=*"
 
 echo ============================================================
 echo  Which model do you want to serve?
 if defined TIER_LABEL echo  This machine: %TIER_LABEL%
 echo ============================================================
 echo.
-echo  %M1% [1] Qwen3.8-27B
+echo     Qwen4 -- Qwen's newest, released 2026-12-03. Both builds
+echo     have an MTP head and vision, and need llama.cpp b13005 or
+echo     newer.
+echo.
+echo  %M1% [1] Qwen4-35B-A3B
 echo        %S1%
+echo        mixture of experts, 3B active; 32 GB and up
+echo        Cursor model name: qwen4-35b-a3b
+echo.
+echo  %M2% [2] Qwen4-35B-A3B abliterated
+echo        %S2%
+echo        OpenUncensored's ablation, with refusals removed and no
+echo        safety evaluation
+echo        Cursor model name: qwen4-35b-a3b-abliterated
+echo.
+echo     Qwen3.8 -- a dense 27B, and two small distills for smaller
+echo     cards.
+echo.
+echo  %M3% [3] Qwen3.8-27B
+echo        %S3%
 echo        stock Qwen release; refusal behaviour intact
 echo        Cursor model name: qwen3.8-27b
 echo.
-echo  %M2% [2] Qwen3.8-27B abliterated
-echo        %S2%
+echo  %M4% [4] Qwen3.8-27B abliterated
+echo        %S4%
 echo        huihui-ai ablation of the same unsloth quants, with
 echo        refusals removed and no safety evaluation
 echo        Cursor model name: qwen3.8-27b-abliterated
 echo.
-echo  %M3% [3] Qwen3.8-9B distill
-echo        %S3%
+echo  %M5% [5] Qwen3.8-9B distill
+echo        %S5%
 echo        third-party distillation of Qwen3.8-2.4T into the
 echo        Qwen3.5-9B architecture; text-only, no MTP
 echo        Cursor model name: qwen3.8-9b
 echo.
-echo  %M4% [4] Qwen3.8-4B distill
-echo        %S4%
+echo  %M6% [6] Qwen3.8-4B distill
+echo        %S6%
 echo        the same, at 4B; for 8 GB cards
 echo        Cursor model name: qwen3.8-4b
 echo.
@@ -109,23 +132,23 @@ echo     Gemma 4 -- Google's open models. kiln never picks these on
 echo     its own; each has its own MTP head and vision projector and
 echo     needs llama.cpp b11059 or newer.
 echo.
-echo    [5] Gemma 4 31B
-echo        %S5%
+echo    [7] Gemma 4 31B
+echo        %S7%
 echo        dense; the quality pick for 32 GB and up
 echo        Cursor model name: gemma-4-31b
 echo.
-echo    [6] Gemma 4 26B-A4B
-echo        %S6%
-echo        mixture of experts, 4B active; fast, fits 24 GB
+echo    [8] Gemma 4 26B-A4B
+echo        %S8%
+echo        mixture of experts, 3.8B active; fast, fits 24 GB
 echo        Cursor model name: gemma-4-26b-a4b
 echo.
-echo    [7] Gemma 4 12B
-echo        %S7%
+echo    [9] Gemma 4 12B
+echo        %S9%
 echo        dense; for 12-16 GB cards
 echo        Cursor model name: gemma-4-12b
 echo.
-echo    [8] Gemma 4 E4B
-echo        %S8%
+echo   [10] Gemma 4 E4B
+echo        %S10%
 echo        small and quick, but weak at tool calls
 echo        Cursor model name: gemma-4-e4b
 echo.
@@ -133,54 +156,40 @@ echo     Inkling 2 Mini -- Thinking Machines' open model, new on
 echo     2026-11-20. Also never picked on its own; it has vision, no
 echo     MTP head, and needs llama.cpp b12942 or newer.
 echo.
-echo    [9] Inkling 2 Mini
-echo        %S9%
+echo   [11] Inkling 2 Mini
+echo        %S11%
 echo        mixture of experts, 3.4B active; 24 GB and up
 echo        Cursor model name: inkling-2-mini
 echo.
-echo     Qwen4 -- Qwen's next architecture, new on 2026-12-03. Also
-echo     never picked on its own. Both builds have an MTP head and
-echo     vision, and need llama.cpp b13005 or newer.
-echo.
-echo   [10] Qwen4-35B-A3B
-echo        %S10%
-echo        mixture of experts, 3B active; 32 GB and up
-echo        Cursor model name: qwen4-35b-a3b
-echo.
-echo   [11] Qwen4-35B-A3B abliterated
-echo        %S11%
-echo        OpenUncensored's ablation, with refusals removed and no
-echo        safety evaluation
-echo        Cursor model name: qwen4-35b-a3b-abliterated
+echo   [12] Inkling 2 Mini abliterated
+echo        %S12%
+echo        mrfakename's ablation of the same ggml-org quants, with
+echo        refusals removed and no safety evaluation
+echo        Cursor model name: inkling-2-mini-abliterated
 echo.
 echo    [Q] quit
 echo.
 if defined REC_FAMILY echo    * = fits this machine best
 echo.
 
-if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not defined HAVE_4B if not defined HAVE_G31 if not defined HAVE_G26 if not defined HAVE_G12 if not defined HAVE_GE4 if not defined HAVE_INK if not defined HAVE_Q4 if not defined HAVE_Q4A (
+if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not defined HAVE_4B if not defined HAVE_G31 if not defined HAVE_G26 if not defined HAVE_G12 if not defined HAVE_GE4 if not defined HAVE_INK if not defined HAVE_INKA if not defined HAVE_Q4 if not defined HAVE_Q4A (
     echo  Nothing downloaded yet -- picking one will fetch it.
     echo.
 )
 
 set "SEL="
-set /p SEL="Enter choice [1-11, Q] (default=recommended): "
+set /p SEL="Enter choice [1-12, Q] (default=recommended): "
 if not defined SEL (
     set "PICK=%REC_FAMILY%"
     if not defined PICK set "PICK=base"
 )
 if /I "!SEL!"=="Q" exit /b 0
-if "!SEL!"=="1" set "PICK=base"
-if "!SEL!"=="2" set "PICK=ablit"
-if "!SEL!"=="3" set "PICK=9b"
-if "!SEL!"=="4" set "PICK=4b"
-if "!SEL!"=="5" set "PICK=gemma-31b"
-if "!SEL!"=="6" set "PICK=gemma-26b"
-if "!SEL!"=="7" set "PICK=gemma-12b"
-if "!SEL!"=="8" set "PICK=gemma-e4b"
-if "!SEL!"=="9" set "PICK=inkling-mini"
-if "!SEL!"=="10" set "PICK=qwen4-35b"
-if "!SEL!"=="11" set "PICK=qwen4-35b-ablit"
+:: Menu order: the Nth name is choice N.
+set "N=0"
+for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit) do (
+    set /a N+=1
+    if "!SEL!"=="!N!" set "PICK=%%P"
+)
 if not defined PICK (
     echo.
     echo  Not a choice. Try again.
@@ -244,21 +253,4 @@ for %%Q in (%V_QUANTS%) do (
     )
 )
 endlocal & set "%~2=%FOUND%"
-exit /b 0
-
-:: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-::
-:: %PY_EXE% must be used UNQUOTED inside a for/f backquote: cmd
-:: re-parses that command line, and a quoted program name followed
-:: by further quoted arguments breaks the re-parse silently.
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
 exit /b 0

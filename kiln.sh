@@ -7,6 +7,7 @@
 #    ./kiln.sh setup          llama.cpp + cloudflared + models/
 #    ./kiln.sh hardware       what this GPU can run
 #    ./kiln.sh get [VARIANT|both]
+#    ./kiln.sh rm VARIANT     delete a model's files
 #    ./kiln.sh start [VARIANT] [--no-mtp]
 #    ./kiln.sh stop           stop server and tunnel
 #    ./kiln.sh key [show|rotate|set KEY]
@@ -55,8 +56,8 @@ cd "$ROOT"
 case "$(uname -s)" in
     Darwin) PLATFORM=mac ;;
     Linux)
-        # Fedora/RHEL need dnf and a different CUDA package path,
-        # which install_fedora.sh handles.
+        # Fedora/RHEL need a different CUDA package path and put
+        # cloudflared elsewhere, which install.sh handles.
         if [ -r /etc/os-release ] &&
            grep -qiE '^(ID|ID_LIKE)=.*(fedora|rhel|centos)' /etc/os-release; then
             PLATFORM=fedora
@@ -70,8 +71,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-INSTALL="$UNIX/install_${PLATFORM}.sh"
-START="$UNIX/start_${PLATFORM}.sh"
+START="$UNIX/start.sh"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -94,10 +94,17 @@ PY="$KILN_PY"
 # shellcheck source=scripts/unix/lib_server.sh
 . "$UNIX/lib_server.sh"
 
-# Every family the registry knows. Qwen3.8 is what kiln picks for
-# you; Gemma 4, Inkling 2 Mini and Qwen4 run when named, or when one
-# of them is all that is on disk.
-VARIANTS="base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, qwen4-35b, qwen4-35b-ablit"
+# need_py WHY: a verb that only Python can do stops here without it.
+need_py() {
+    [ -n "$PY" ] && return 0
+    echo "kiln: needs python3 $1" >&2
+    exit 1
+}
+
+# Every family the registry knows, in its order. kiln picks Qwen4 or
+# Qwen3.8 for you; Gemma 4 and Inkling 2 Mini run when named, or when
+# one of them is all that is on disk.
+VARIANTS="qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -136,27 +143,22 @@ weights_label() {
 status() {
     local bin="./llama-bin/llama-server" bin_help=""
     printf '\n'
-    sed 's/^/  /' "$ROOT/assets/banner.txt" 2>/dev/null || true
+    sed 's/^/  /' "$ROOT/scripts/banner.txt" 2>/dev/null || true
     printf '\n'
     printf ' %s\n' '------------------------------------------------------------'
 
     # kiln itself: the version, and whether GitHub has a newer one.
     # selfupdate.py asks at most once a day and gives up after a few
     # seconds offline, so this is free on almost every render.
-    local kv="" ku=""
+    local KILN_VERSION="" KILN_UPDATE=""
     if [ -n "$PY" ]; then
-        while IFS='=' read -r k v; do
-            case "$k" in
-                KILN_VERSION) kv="$v" ;;
-                KILN_UPDATE)  ku="$v" ;;
-            esac
-        done < <("$PY" "$ROOT/scripts/selfupdate.py" --notice 2>/dev/null \
-                     | kiln_strip_cr || true)
+        kiln_read_kv KILN_VERSION KILN_UPDATE \
+            < <("$PY" "$ROOT/scripts/selfupdate.py" --notice 2>/dev/null || true)
     fi
-    if [ -n "$ku" ]; then
-        printf '  %-14s %s\n' "kiln" "${kv:-unknown}  $ku available  ./kiln.sh self-update"
+    if [ -n "$KILN_UPDATE" ]; then
+        printf '  %-14s %s\n' "kiln" "${KILN_VERSION:-unknown}  $KILN_UPDATE available  ./kiln.sh self-update"
     else
-        printf '  %-14s %s\n' "kiln" "${kv:-unknown}"
+        printf '  %-14s %s\n' "kiln" "${KILN_VERSION:-unknown}"
     fi
 
     local build=0
@@ -204,26 +206,33 @@ status() {
     # What this card can actually run -- answers "will it run on my
     # GPU" on the board itself, rather than sending the reader to a
     # table to match their card by name.
-    local tier="" rq="" rf="" rc=0
+    local TIER_LABEL="" REC_FAMILY="" REC_QUANT="" REC_CTX=0
     if [ -n "$PY" ]; then
-        while IFS='=' read -r k v; do
-            case "$k" in
-                TIER_LABEL) tier="$v" ;;
-                REC_FAMILY) rf="$v" ;;
-                REC_QUANT)  rq="$v" ;;
-                REC_CTX)    rc="$v" ;;
-            esac
-        done < <("$PY" "$ROOT/scripts/hardware.py" --recommend 2>/dev/null \
-                     | kiln_strip_cr || true)
+        kiln_read_kv TIER_LABEL REC_FAMILY REC_QUANT REC_CTX \
+            < <("$PY" "$ROOT/scripts/hardware.py" --recommend 2>/dev/null || true)
     fi
-    if [ -n "$tier" ] && [ -n "$rq" ]; then
-        printf '  %-14s %s\n' "profile" "$tier  runs $rf $rq at $((rc / 1024))K ctx"
-    elif [ -n "$tier" ]; then
-        printf '  %-14s %s\n' "profile" "$tier  nothing here fits"
+    if [ -n "$TIER_LABEL" ] && [ -n "$REC_QUANT" ]; then
+        printf '  %-14s %s\n' "profile" "$TIER_LABEL  runs $REC_FAMILY $REC_QUANT at $((REC_CTX / 1024))K ctx"
+    elif [ -n "$TIER_LABEL" ]; then
+        printf '  %-14s %s\n' "profile" "$TIER_LABEL  nothing here fits"
     fi
 
     printf ' %s\n' '------------------------------------------------------------'
     local found=0 f n
+    # Qwen4 first, as in every list. Its heads and projector are
+    # mtp-Qwen4-* and mmproj-Qwen4-*, and Qwen3.8's never start Qwen4.
+    # The abliterated files start Qwen4-35B-A3B- too, so the stock
+    # glob skips them and they get their own row.
+    local qwen4=0
+    for f in ./models/Qwen4-35B-A3B-*.gguf; do
+        case "$f" in */Qwen4-35B-A3B-Uncensored-*) continue ;; esac
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$n"; found=1; qwen4=1
+    done
+    for f in ./models/Qwen4-35B-A3B-Uncensored-*.gguf; do
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' " abliterated" "$n"; found=1; qwen4=1
+    done
     for f in ./models/Qwen3.8-27B-*.gguf; do
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
         printf '  %-14s %s\n' "Qwen3.8-27B" "$n"; found=1
@@ -249,24 +258,17 @@ status() {
         printf '  %-14s %s\n' "Gemma 4" "$n"; found=1; gemma=1
     done
     # Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*.
+    # The abliterated files start Inkling-2-Mini- too, so the stock
+    # glob skips them and they get their own row.
     local inkling=0
     for f in ./models/Inkling-2-Mini-*.gguf; do
+        case "$f" in */Inkling-2-Mini-abliterated-*) continue ;; esac
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
         printf '  %-14s %s\n' "Inkling 2 Mini" "$n"; found=1; inkling=1
     done
-    # Qwen4 likewise. Its heads and projector are mtp-Qwen4-* and
-    # mmproj-Qwen4-*, and Qwen3.8's files never start with Qwen4.
-    # The abliterated files start Qwen4-35B-A3B- too, so the stock
-    # glob skips them and they get their own row.
-    local qwen4=0
-    for f in ./models/Qwen4-35B-A3B-*.gguf; do
-        case "$f" in */Qwen4-35B-A3B-Uncensored-*) continue ;; esac
+    for f in ./models/Inkling-2-Mini-abliterated-*.gguf; do
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
-        printf '  %-14s %s\n' "Qwen4-35B-A3B" "$n"; found=1; qwen4=1
-    done
-    for f in ./models/Qwen4-35B-A3B-Uncensored-*.gguf; do
-        [ -e "$f" ] && n="$(weights_label "$f")" || continue
-        printf '  %-14s %s\n' " abliterated" "$n"; found=1; qwen4=1
+        printf '  %-14s %s\n' " abliterated" "$n"; found=1; inkling=1
     done
     [ "$found" = 0 ] && printf '  %-14s %s\n' "weights" "none         ./kiln.sh get"
 
@@ -312,12 +314,38 @@ status() {
         echo " Next:  mv llama-bin llama-bin-backup && ./kiln.sh setup"
         echo "        ${gname} needs llama.cpp b${gmin} or newer; this is b${build}."
     elif [ -z "$running" ]; then
-                                 echo " Next:  ./kiln.sh start    serve a model to Cursor"
+                                 echo " Next:  ./kiln.sh start    start a model"
+    elif unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
+    elif unwired pi;        then echo " Next:  ./kiln.sh pi       connect pi (installed here)"
+    elif [ -f .kiln/cursor.json ] && [ -f .kiln/tunnel-error ]; then
+        # The start's tunnel failed (Cloudflare 429, say): Cursor points
+        # nowhere until a start gets one.
+        echo " Server is up, but there is no tunnel for Cursor: $(cut -c1-120 .kiln/tunnel-error)"
+        echo " Next:  ./kiln.sh start    restart to try for a tunnel"
     elif [ -f .kiln/cursor.json ]; then
                                  echo " Server is up. Cursor follows its tunnel."
     else                         echo " Next:  ./kiln.sh cursor   connect Cursor to the server"
     fi
     printf '\n'
+}
+
+# unwired TOOL: TOOL (opencode or pi) is on PATH and its config has no
+# kiln provider, the way kiln opencode and kiln pi write one. A grep,
+# not a parse: the board only suggests, and those commands check.
+unwired() {
+    local cfg
+    command -v "$1" >/dev/null 2>&1 || return 1
+    case "$1" in
+        opencode)
+            local d="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+            cfg="$d/opencode.json"
+            for f in "$d/opencode.jsonc" "$d/opencode.json" "$d/config.json"; do
+                if [ -f "$f" ]; then cfg="$f"; break; fi
+            done ;;
+        pi) cfg="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json" ;;
+        *)  return 1 ;;
+    esac
+    ! grep -q '"kiln"[[:space:]]*:' "$cfg" 2>/dev/null
 }
 
 # No arguments open the TUI. A missing Python, or a non-terminal,
@@ -350,6 +378,10 @@ usage() {
    get [VARIANT|both]
                      download weights; no argument takes the build
                      this GPU is sized for
+   rm VARIANT [--yes]
+                     delete a model's files from models/, after asking
+                     (--yes does not ask); a head or projector another
+                     model on disk uses is kept
    start [VARIANT] [--no-mtp]
                      serve a model to Cursor; --no-mtp trades the
                      MTP draft head for a larger context window
@@ -359,13 +391,15 @@ usage() {
    cursor            point Cursor at the model and keep it there across
                      restarts (--off to undo, --status, --print,
                      --url URL for a tunnel of your own)
-   opencode          list the local models in OpenCode on this machine
-                     (--print to preview, --remove to undo,
-                     --url URL to pin the server address)
-   pi                list the local models in pi on this machine
-                     (the same --print, --remove and --url)
+   opencode          list the local models in OpenCode on this machine,
+                     and on Windows too from WSL; each start then moves
+                     it to the model served (--print to preview,
+                     --remove to undo, --url URL to pin the address)
+   pi                the same for pi (the same --print, --remove and
+                     --url)
    self-update       update kiln itself to the newest release
                      (--main to follow every change on main,
+                     --release to go back to releases,
                      --check to only report what is available)
    tui               full-screen app, with an interactive benchmark
                      (the default: kiln with no command does this)
@@ -382,16 +416,17 @@ usage() {
  prints a short reason and then the status board.
 
  Variants:
+   qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
+   qwen4-35b-ablit        stock or abliterated. kiln's pick on NVIDIA
+                          cards of 32 GB and up. Needs llama.cpp b13005+.
    base ablit 9b 4b       Qwen3.8: 27B, 27B abliterated, 9B and 4B
-                          distills. kiln picks from these for you.
+                          distills. kiln's pick on smaller cards, and
+                          on Macs and other non-NVIDIA GPUs.
    gemma-31b gemma-26b    Gemma 4: 31B dense, 26B-A4B MoE, 12B and
    gemma-12b gemma-e4b    E4B. Opt-in. Needs llama.cpp b11059+.
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
-                          and up on NVIDIA, 32 GB elsewhere. Opt-in.
-                          Needs llama.cpp b12942+.
-   qwen4-35b              Qwen4-35B-A3B: MoE, 3B active, MTP, vision,
-   qwen4-35b-ablit        32 GB and up, stock or abliterated. Opt-in.
-                          Needs llama.cpp b13005+.
+   inkling-mini-ablit     and up on NVIDIA, 32 GB elsewhere, stock or
+                          abliterated. Opt-in. Needs llama.cpp b12942+.
 
 USAGE
 }
@@ -402,7 +437,7 @@ ARG="${2:-}"
 case "$CMD" in
     "")         open_tui ;;
     status)     status ;;
-    setup)      exec "$INSTALL" ;;
+    setup)      exec "$UNIX/install.sh" "$PLATFORM" ;;
     get)
         case "$ARG" in
             both)
@@ -437,8 +472,13 @@ case "$CMD" in
                 exit 1
             fi
         done
-        if [ -n "$WANT" ]; then exec env VARIANT="$WANT" "$START"; fi
-        exec "$START"
+        if [ -n "$WANT" ]; then exec env VARIANT="$WANT" "$START" "$PLATFORM"; fi
+        exec "$START" "$PLATFORM"
+        ;;
+    rm|remove|delete)
+        need_py "to delete a model."
+        shift
+        exec "$PY" "$ROOT/scripts/tools.py" rm unix "$@"
         ;;
     stop)
         # Only kiln's own server and tunnel, on the port the start script
@@ -506,59 +546,11 @@ case "$CMD" in
         # Its own command rather than more rows on the board: this is
         # the answer to "will it run on my GPU", and it is meant to be
         # pasteable into a hardware report.
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to size a launch." >&2
-            exit 1
-        fi
-        echo
-        echo " This machine"
-        echo " ------------------------------------------------------------"
-        "$PY" "$ROOT/scripts/hardware.py" --detect | kiln_strip_cr |
-                while IFS='=' read -r k v; do
-            case "$k" in
-                GPU_NAME)   [ -n "$v" ] && printf '  %-11s %s\n' "GPU" "$v" ;;
-                VRAM_MIB)   printf '  %-11s %s MiB\n' "VRAM" "$v" ;;
-                CORES)      printf '  %-11s %s physical\n' "cores" "$v" ;;
-                RAM_MIB)    printf '  %-11s %s MiB\n' "RAM" "$v" ;;
-                TIER_LABEL) printf '  %-11s %s\n' "profile" "$v" ;;
-            esac
-        done
-        echo " ------------------------------------------------------------"
-        echo
-        echo " What it should run"
-        echo " ------------------------------------------------------------"
-        "$PY" "$ROOT/scripts/hardware.py" --recommend | kiln_strip_cr |
-                while IFS='=' read -r k v; do
-            case "$k" in
-                REC_LABEL)    printf '  %-11s %s\n' "model" "$v" ;;
-                REC_QUANT)    printf '  %-11s %s\n' "quant" "$v" ;;
-                REC_CTX)      printf '  %-11s %s tokens\n' "context" "$v" ;;
-                REC_MTP)      printf '  %-11s %s\n' "MTP head" "${v:-off}" ;;
-                REC_MMPROJ)   printf '  %-11s %s\n' "vision" "${v:-off}" ;;
-                REC_TOTAL_GB) printf '  %-11s ~%s GB\n' "download" "$v" ;;
-                REC_THIRD_PARTY)
-                    [ "$v" = 1 ] && printf '  %-11s %s\n' "note" \
-                        "third-party distill, not a Qwen release" ;;
-                REC_BELOW_MIN)
-                    [ "$v" = 1 ] && printf '  %-11s %s\n' "note" \
-                        "below the context kiln aims for; it will still load" ;;
-                REC_BELOW_QUALITY)
-                    [ "$v" = 1 ] && printf '  %-11s %s\n' "note" \
-                        "a low-bit quant, below the quality floor; expect weaker output" ;;
-                REC_REASON)   printf '  %-11s %s\n' "no fit" "$v" ;;
-            esac
-        done
-        echo " ------------------------------------------------------------"
-        echo
-        echo " ./kiln.sh get   downloads exactly this"
-        echo " Set KILN_MIN_CTX to trade context against quant quality."
-        echo
+        need_py "to size a launch."
+        "$PY" "$ROOT/scripts/hardware.py" --report unix | kiln_strip_cr
         ;;
     cursor)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to edit Cursor's settings." >&2
-            exit 1
-        fi
+        need_py "to edit Cursor's settings."
         # The key to paste into Cursor has to exist first.
         # shellcheck source=scripts/unix/lib_api_key.sh
         . "$UNIX/lib_api_key.sh"
@@ -566,10 +558,7 @@ case "$CMD" in
         exec "$PY" "$ROOT/scripts/cursor.py" "$@"
         ;;
     opencode)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to write the OpenCode config." >&2
-            exit 1
-        fi
+        need_py "to write the OpenCode config."
         # The config references api_key.txt rather than copying it,
         # and OpenCode will not start if that file is missing.
         # shellcheck source=scripts/unix/lib_api_key.sh
@@ -578,10 +567,7 @@ case "$CMD" in
         exec "$PY" "$ROOT/scripts/opencode.py" "$@"
         ;;
     pi)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to write pi's models.json." >&2
-            exit 1
-        fi
+        need_py "to write pi's models.json."
         # pi reads api_key.txt on its first request to the server, so
         # make sure there is one to read.
         # shellcheck source=scripts/unix/lib_api_key.sh
@@ -590,20 +576,14 @@ case "$CMD" in
         exec "$PY" "$ROOT/scripts/pi_agent.py" "$@"
         ;;
     self-update)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 to update itself. Or by hand: git pull" >&2
-            exit 1
-        fi
+        need_py "to update itself. Or by hand: git pull"
         # exec, so bash is not left reading a kiln.sh the update has
         # just replaced.
         shift
         exec "$PY" "$ROOT/scripts/selfupdate.py" "$@"
         ;;
     tui)
-        if [ -z "$PY" ]; then
-            echo "kiln: needs python3 for the TUI." >&2
-            exit 1
-        fi
+        need_py "for the TUI."
         shift
         exec "$PY" "$ROOT/scripts/tui.py" "$@"
         ;;

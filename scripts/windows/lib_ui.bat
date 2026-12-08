@@ -32,32 +32,26 @@ if not defined ESC goto :plain
 
 set "C_0=%ESC%[0m"
 set "C_B=%ESC%[1m"
-set "C_D=%ESC%[2m"
 set "C_OK=%ESC%[92m"
 set "C_WARN=%ESC%[93m"
 set "C_ERR=%ESC%[91m"
 set "C_AC=%ESC%[96m"
 set "C_HL=%ESC%[97m"
 set "C_MU=%ESC%[90m"
-set "C_INV=%ESC%[7m"
 :: Line control for the in-place progress indicators.
 set "C_CLR=%ESC%[2K"
 set "C_HOME=%ESC%[1G"
-set "C_UP=%ESC%[1A"
 exit /b 0
 
 :plain
 set "C_0="
 set "C_B="
-set "C_D="
 set "C_OK="
 set "C_WARN="
 set "C_ERR="
 set "C_AC="
 set "C_HL="
 set "C_MU="
-set "C_INV="
 set "C_CLR="
 set "C_HOME="
-set "C_UP="
 exit /b 0

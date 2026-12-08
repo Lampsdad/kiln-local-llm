@@ -8,11 +8,12 @@ Python, on the drive the checkout is on, with decimal numbers. And when
 no quant in the download menu is recommended, the default is the
 smallest file, not the largest.
 
-The static checks read the .bat files and run anywhere. The rest run the
-real batch lines under cmd.exe, so they need Windows and its Python and
-are skipped elsewhere.
+The static checks read the .bat files, and the download checks run
+download.py; both run anywhere. The rest run batch lines under cmd.exe,
+so they need Windows and are skipped elsewhere.
 """
-import ctypes
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -20,11 +21,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WIN = os.path.join(ROOT, "scripts", "windows")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.dont_write_bytecode = True
+import download  # noqa: E402
 import hardware  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
@@ -73,14 +76,6 @@ def path_interpolations(name):
                 yield number, var
 
 
-def short_path(path):
-    """The 8.3 form of a path. The download script runs its Python
-    unquoted, so a space in the interpreter's path would split it."""
-    buf = ctypes.create_unicode_buffer(32768)
-    n = ctypes.windll.kernel32.GetShortPathNameW(path, buf, len(buf))
-    return buf.value if n else path
-
-
 class StaticChecks(unittest.TestCase):
     def test_no_path_inside_a_single_quoted_powershell_string(self):
         found = []
@@ -97,9 +92,6 @@ class StaticChecks(unittest.TestCase):
         for name in ("download.bat", "cleanup.bat", "kiln.bat"):
             self.assertEqual(code_lines_with(name, "Get-PSDrive C"), [], name)
 
-    def test_no_menu_falls_back_to_the_first_quant(self):
-        self.assertEqual(code_lines_with("download.bat", 'set "CHOICE=1"'), [])
-
     def test_last_quant_row_is_the_smallest_in_every_family(self):
         # download.bat's default when nothing is marked is the last row.
         for fam_id, fam in hardware.MODELS.items():
@@ -107,57 +99,35 @@ class StaticChecks(unittest.TestCase):
             self.assertEqual(sizes[-1], min(sizes), fam_id)
 
 
-@unittest.skipUnless(WINDOWS, "runs the batch lines under cmd.exe")
-class Behaviour(unittest.TestCase):
+class Download(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
-        self.py = short_path(sys.executable)
 
-    def run_cmd_lines(self, lines, stdin=b"", cwd=None):
-        """Run lines as a CRLF .cmd file under cmd.exe. Returns (exit code, output)."""
-        fd, path = tempfile.mkstemp(suffix=".cmd", dir=self.dir)
-        with os.fdopen(fd, "w", encoding="ascii", newline="\r\n") as fh:
-            fh.write("\n".join(lines) + "\n")
-        r = subprocess.run(["cmd.exe", "/d", "/c", path], cwd=cwd or self.dir,
-                           input=stdin, capture_output=True, timeout=300)
-        return r.returncode, r.stdout.decode("utf-8", errors="replace")
+    def quiet(self, fn, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = fn(*args)
+        return got, out.getvalue()
 
-    def test_free_space_check_exit_codes_and_drive(self):
-        lines = code_lines_with("download.bat", "shutil.disk_usage")
-        self.assertEqual(len(lines), 1, "download.bat needs one Python free-space check")
-        drive = os.path.splitdrive(self.dir)[0]
-        for total, want in (("1.0", 0), ("999999.0", 1)):
-            code, out = self.run_cmd_lines([
-                "@echo off",
-                'set "PY_EXE=%s"' % self.py,
-                'set "REC_TOTAL_GB=%s"' % total,
-                lines[0],
-                "echo EXIT=%errorlevel%",
-            ])
-            self.assertEqual(code, 0, out)
+    def test_free_space_check_and_drive(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.dir)
+        drive = os.path.splitdrive(os.path.abspath(self.dir))[0]
+        for total, want in (("1.0", True), ("999999.0", False)):
+            ok, out = self.quiet(download.space_ok, total)
+            self.assertEqual(ok, want, out)
             self.assertIn("Free space on %s : " % drive, out)
             self.assertIn("Recommended free  : ", out)
-            self.assertIn("EXIT=%d" % want, out)
-
-    def menu_lines(self):
-        lines = read_lines("download.bat")
-        start = lines.index('set "N=0"')
-        end = lines.index(":: Validate before indexing: an out-of-range pick would silently")
-        return lines[start:end]
 
     def run_menu(self, rows):
         """The quant menu, fed a fake hardware.py listing and an empty answer."""
-        hw = os.path.join(self.dir, "fake_hardware.py")
-        with open(hw, "w", encoding="ascii") as fh:
-            fh.write("for row in %r:\n    print(row)\n" % (rows,))
-        return self.run_cmd_lines(
-            ["@echo off", "setlocal enabledelayedexpansion",
-             'set "PY_EXE=%s"' % self.py, 'set "HW=%s"' % hw, 'set "V_ID=base"']
-            + self.menu_lines()
-            + ["echo CHOICE=%CHOICE%"],
-            stdin=b"\r\n")
+        with mock.patch.object(download, "lines", return_value=rows), \
+                mock.patch.object(download, "ask", return_value=""):
+            (_, _, choice), out = self.quiet(download.quant_menu, "base")
+        return choice, out
 
     ROWS = [
         "UD-Q8_K_XL|31.5|0|-|-|0|0",
@@ -167,18 +137,33 @@ class Behaviour(unittest.TestCase):
     ]
 
     def test_with_nothing_marked_the_default_is_the_smallest(self):
-        code, out = self.run_menu(self.ROWS)
-        self.assertEqual(code, 0, out)
-        self.assertIn("CHOICE=4", out)
+        choice, out = self.run_menu(self.ROWS)
+        self.assertEqual(choice, "4", out)
         self.assertIn("the default is the smallest", out)
 
     def test_a_marked_row_is_still_the_default(self):
         rows = list(self.ROWS)
         rows[1] = rows[1][:-1] + "1"
-        code, out = self.run_menu(rows)
-        self.assertEqual(code, 0, out)
-        self.assertIn("CHOICE=2", out)
+        choice, out = self.run_menu(rows)
+        self.assertEqual(choice, "2", out)
         self.assertNotIn("the default is the smallest", out)
+
+
+@unittest.skipUnless(WINDOWS, "runs the batch lines under cmd.exe")
+class Behaviour(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def run_cmd_lines(self, lines, stdin=b"", cwd=None):
+        """Run lines as a CRLF .cmd file under cmd.exe. Returns (exit code, output)."""
+        fd, path = tempfile.mkstemp(suffix=".cmd", dir=self.dir)
+        with os.fdopen(fd, "w", encoding="ascii", newline="\r\n") as fh:
+            fh.write("\n".join(lines) + "\n")
+        r = subprocess.run(["cmd.exe", "/d", "/c", path], cwd=cwd or self.dir,
+                           input=stdin, capture_output=True, timeout=300)
+        return r.returncode, r.stdout.decode("utf-8", errors="replace")
 
     def test_api_key_is_written_into_a_folder_with_quote_and_brackets(self):
         for name in ("O'Brien [x]", "brackets [x]"):

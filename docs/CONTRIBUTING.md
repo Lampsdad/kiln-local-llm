@@ -1,10 +1,12 @@
 # Contributing
 
-Thanks for looking. This repo has a deliberately narrow goal: run
-**Qwen3.8-27B well** on a single consumer GPU and serve it to Cursor. It
-is not trying to become a general model launcher — Ollama and LM Studio
-already do that. Contributions that make *this* model faster, or that make
-the setup work on hardware it currently fails on, are the ones that fit.
+Thanks for looking. This repo has a deliberately narrow goal: run a
+short list of open-weight models **well** on a single consumer GPU,
+Qwen4-35B-A3B first, and serve them to Cursor, OpenCode and pi. It is
+not trying to become a general model launcher — Ollama and LM Studio
+already do that. Contributions that make *these* models faster, or that
+make the setup work on hardware it currently fails on, are the ones
+that fit.
 
 ## The most useful thing you can send
 
@@ -12,7 +14,7 @@ the setup work on hardware it currently fails on, are the ones that fit.
 *computed* from the sizing formula in [`NOTES.md`](NOTES.md), and only the
 RTX 5090 row has been validated by hand. If you ran this on a 3090, a
 4090, a 7900 XTX or an Apple Silicon machine, open a
-[hardware report](../../issues/new?template=hardware_report.yml) with the
+[hardware report](https://github.com/Lampsdad/kiln-local-llm/issues/new?template=hardware_report.yml) with the
 window that actually loaded. That is how the table stops being an
 estimate.
 
@@ -22,9 +24,9 @@ Several constants here are load-bearing and were derived from the
 architecture rather than guessed:
 
 - the `0.85` allocation-slack factor and `34,816` bytes/token in
-  `scripts/windows/probe_hardware.ps1`
+  `scripts/hardware.py`
 - `q8_0` KV cache precision (**not** `q4_0` — see the recurrent-layer note
-  in the README)
+  in [models.md](models.md#what-makes-qwen38-27b-different))
 - `--parallel 1`, and the 4096/1024 batch sizes
 
 If you change one, say what you measured. `kiln bench`
@@ -39,7 +41,8 @@ kiln.bat / kiln.sh     the front door
 scripts/windows/       everything cmd.exe runs
 scripts/unix/          everything macOS and Linux run
 scripts/*.py           shared Python: hardware.py, opencode.py, pi_agent.py, ...
-assets/                the wordmark
+scripts/banner.txt     the wordmark
+docs/                  this guide, the changelog, the security policy, NOTES.md
 ```
 
 **Every script sets its working directory to the repo root, not to its
@@ -70,7 +73,7 @@ calling script, so those need no adjustment.
 ## Shell and batch conventions
 
 Both script families are maintained in parallel — a change to
-`scripts/unix/start_linux.sh` usually needs the matching change in
+`scripts/unix/start.sh` usually needs the matching change in
 `scripts/windows/start.bat`.
 
 - **Line endings are enforced by CI.** `.sh` must be LF, `.bat` and `.ps1`
@@ -90,10 +93,9 @@ Both script families are maintained in parallel — a change to
 `MODELS` in `scripts/hardware.py` is the only place that knows what a
 build *is*: repo, filename prefix, Cursor alias, quant ladder with byte
 sizes, MTP head, vision projector, sampling, draft length, minimum
-llama.cpp build and, where it matters, ubatch, n-gram speculation for
-a family with no MTP head (`ngram`), a default reasoning effort
-(`effort`) and, for a publisher that splits each quant into parts,
-how many (`split`). A split quant keeps its published names in
+llama.cpp build and, where it matters, ubatch, a default reasoning
+effort (`effort`) and, for a publisher that splits each quant into
+parts, how many (`split`). A split quant keeps its published names in
 `models/`: llama-server is given part 1 and finds the others by name.
 `kiln get` fetches part 1 last, so its presence means the quant is
 whole, and every size counts all the parts. `lib_variants.bat` and
@@ -119,7 +121,7 @@ and CI fails if any get tracked anyway.
 tip of `main`. A merge to `main` reaches only the people who opted in
 with `--main`. Everyone else gets it at the next tag:
 
-1. In `CHANGELOG.md`, rename `[Unreleased]` to the new version and
+1. In `docs/CHANGELOG.md`, rename `[Unreleased]` to the new version and
    today's date, and start an empty `[Unreleased]` above it.
 2. Commit that to `main` and wait for CI to pass.
 3. Tag that commit and push the tag:
@@ -149,15 +151,7 @@ re-downloading weights or relearning commands.
 ```bash
 bash -n $(git ls-files '*.sh')
 shellcheck --severity=error $(git ls-files '*.sh')
-python3 .github/scripts/test_opencode.py
-python3 .github/scripts/test_pi.py
-python3 .github/scripts/test_nvidia_smi.py
-python3 .github/scripts/test_selfupdate.py
-python3 .github/scripts/test_control.py
-python3 .github/scripts/test_tunnel.py
-python3 .github/scripts/test_bench.py
-python3 .github/scripts/test_path.py
-python3 .github/scripts/test_tui.py    # app tests need Textual installed
+python3 .github/scripts/run_tests.py   # app tests skip without Textual
 ```
 
 `kiln tui` runs kiln commands rather than reimplementing them. A new

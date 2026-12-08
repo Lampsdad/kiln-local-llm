@@ -6,18 +6,22 @@ Cursor sends a custom model's requests from its own servers, not from
 your machine, so it can reach llama-server only through the public
 tunnel `kiln start` opens -- and that address changes every time the
 tunnel starts. This writes it into Cursor's "Override OpenAI Base URL",
-turns on "Use OpenAI API Key", and lists the downloaded models in
-Cursor's model picker. Run it once. After that `kiln start` points
-Cursor at each new tunnel, and `kiln stop` turns the override off
-again, so Cursor's own OpenAI models work while no tunnel is up.
+turns on "Use OpenAI API Key", lists the downloaded models in Cursor's
+model picker, and picks the one being served for Cursor's chat. Run it
+once. After that `kiln start` points Cursor at each new tunnel and the
+model it serves, and `kiln stop` turns the override off again and gives
+the chat back the model it had, so Cursor's own models work while no
+tunnel is up.
 
 WHAT IT CHANGES
 ---------------
-Three things in Cursor's settings and nothing else: the base URL, that
-toggle, and the model names. What the first two were is recorded in
+Four things in Cursor's settings and nothing else: the base URL, that
+toggle, the model names, and the model the chat (Agent) starts on. What
+the base URL, the toggle and the chat's model were is recorded in
 .kiln/cursor.json in this checkout before anything changes, and
 `kiln cursor --off` puts them back -- a base URL of your own, for
-OpenRouter say, included -- and takes out the models it added.
+OpenRouter say, included -- and takes out the models it added. A chat
+model you pick yourself while kiln's is up is left alone.
 
 CURSOR HAS TO BE CLOSED
 -----------------------
@@ -76,6 +80,9 @@ KEY = ("src.vs.platform.reactivestorage.browser."
        "reactiveStorageServiceImpl.persistentStorage.applicationUser")
 # The alias older kiln served the 27B as. It never answers now.
 STALE_MODEL = "qwen3.8-27b-local"
+# The mode in aiSettings.modelConfig whose model kiln picks: the chat,
+# Agent and Ask, which Cursor calls the composer. Inline edit keeps its own.
+CHAT = "composer"
 
 STATE = os.path.join(ROOT, ".kiln")
 RECORD = os.path.join(STATE, "cursor.json")
@@ -108,20 +115,11 @@ def _db_under(folder):
 
 def windows_appdata():
     """%APPDATA% on the Windows side, as a WSL path, or ""."""
-    try:
-        # From /mnt/c: cmd.exe warns about, and then ignores, a Linux
-        # working directory.
-        out = subprocess.run(["cmd.exe", "/d", "/c", "echo %APPDATA%"],
-                             cwd="/mnt/c", capture_output=True, text=True,
-                             timeout=15)
-        win = out.stdout.strip()
-        if out.returncode != 0 or not win or "%" in win:
-            return ""
-        out = subprocess.run(["wslpath", "-u", win], capture_output=True,
-                             text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+    # Not `echo %APPDATA%`: that comes out in the console's code page,
+    # which a user name outside ASCII does not survive. opencode reads
+    # the environment as UTF-16.
+    win = opencode.windows_environ().get("APPDATA", "")
+    return opencode.wslpath("-u", win) if win else ""
 
 
 def find_db():
@@ -154,11 +152,8 @@ def local_path(db):
     Windows and WSL keeps one record, written by whichever side ran
     `kiln cursor`, so a path in it may be in the other side's form."""
     if os.name == "nt":
-        m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", db)
-        if m:
-            return "%s:\\%s" % (m.group(1).upper(),
-                                  m.group(2).replace("/", "\\"))
-    elif opencode.environment() == "wsl":
+        return opencode.windows_shell_path(db, wsl_only=True)
+    if opencode.environment() == "wsl":
         m = re.match(r"^([a-zA-Z]):[\\/](.*)$", db)
         if m:
             return "/mnt/%s/%s" % (m.group(1).lower(),
@@ -174,8 +169,11 @@ def on_windows(db):
 
 def _output(argv):
     try:
+        # tasklist writes in the console's code page, which is neither
+        # UTF-8 nor Python's ANSI one, so a Windows in another language
+        # can print a byte that neither decodes.
         out = subprocess.run(argv, capture_output=True, text=True,
-                             timeout=20)
+                             errors="replace", timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
     return out
@@ -233,16 +231,21 @@ def _text(value):
     return value.decode("utf-8") if isinstance(value, bytes) else value
 
 
-def read_settings(db):
-    con = _open(db)
-    try:
-        row = con.execute("SELECT value FROM ItemTable WHERE key=?",
-                          (KEY,)).fetchone()
-    finally:
-        con.close()
+def _settings_row(con):
+    row = con.execute("SELECT value FROM ItemTable WHERE key=?",
+                      (KEY,)).fetchone()
     if row is None:
         raise Refused("Cursor has no settings yet. Open it once, sign in, "
                       "and quit it.")
+    return row
+
+
+def read_settings(db):
+    con = _open(db)
+    try:
+        row = _settings_row(con)
+    finally:
+        con.close()
     return json.loads(_text(row[0]))
 
 
@@ -252,11 +255,7 @@ def edit(db, fn):
     con = _open(db)
     try:
         con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT value FROM ItemTable WHERE key=?",
-                          (KEY,)).fetchone()
-        if row is None:
-            raise Refused("Cursor has no settings yet. Open it once, sign "
-                          "in, and quit it.")
+        row = _settings_row(con)
         raw = _text(row[0])
         data = json.loads(raw)
         keep_backup(raw)
@@ -350,10 +349,50 @@ def kilns(data, rec):
                            or host_of(base).endswith(".trycloudflare.com"))
 
 
-def connect(data, rec, url, models):
-    """Point the settings at url and list models. Records what they were
-    first, unless they already point at kiln: a second tunnel must not
-    replace the record of your own settings with kiln's."""
+def chat_model(ai):
+    """The model Cursor's chat starts on, or ""."""
+    cfg = ai.get("modelConfig") if isinstance(ai, dict) else None
+    entry = cfg.get(CHAT) if isinstance(cfg, dict) else None
+    return (entry.get("modelName") or "") if isinstance(entry, dict) else ""
+
+
+def pick(ai, rec, alias):
+    """Start Cursor's chat on alias. What it was on is recorded first,
+    unless that is the model kiln picked last time. Nothing happens to a
+    Cursor that has not set up its chat models yet."""
+    cfg = ai.get("modelConfig")
+    if not isinstance(cfg, dict):
+        return
+    entry = cfg.get(CHAT)
+    if not rec.get("picked") or chat_model(ai) != rec["picked"]:
+        rec["prior_chat"] = entry if isinstance(entry, dict) else None
+    new = dict(entry) if isinstance(entry, dict) else {}
+    # A custom model has no Max mode and none of the parameters, such as
+    # a reasoning effort, that the model before it may have had set.
+    new.update(modelName=alias, maxMode=False,
+               selectedModels=[{"modelId": alias, "parameters": []}])
+    cfg[CHAT] = new
+    rec["picked"] = alias
+
+
+def unpick(ai, rec):
+    """Give the chat back the model it had, if it is still on the one
+    kiln picked; one you have picked since is left alone."""
+    picked = rec.pop("picked", None)
+    prior = rec.pop("prior_chat", None)
+    if not picked or chat_model(ai) != picked:
+        return
+    if prior is None:
+        del ai["modelConfig"][CHAT]
+    else:
+        ai["modelConfig"][CHAT] = prior
+
+
+def connect(data, rec, url, models, serving=""):
+    """Point the settings at url, list models, and start the chat on the
+    model being served. Records what they were first, unless they
+    already point at kiln: a second tunnel must not replace the record
+    of your own settings with kiln's."""
     ai = data.setdefault("aiSettings", {})
     if not isinstance(ai, dict):
         raise Refused("Cursor's aiSettings is not an object.")
@@ -381,16 +420,20 @@ def connect(data, rec, url, models):
         if m not in models and m != STALE_MODEL]
     rec["added"] = sorted(added)
     rec["url"] = url
+    if serving in models:
+        pick(ai, rec, serving)
 
 
 def disconnect(data, rec, drop_models=False):
-    """Give back the base URL and toggle Cursor had before kiln, if it
-    still points at kiln; a URL you have set since is left alone."""
+    """Give back the base URL, toggle and chat model Cursor had before
+    kiln, if they are still kiln's; one you have set since is left
+    alone."""
     if kilns(data, rec):
         prior = rec.get("prior") or {}
         data["useOpenAIKey"] = bool(prior.get("useOpenAIKey"))
         data["openAIBaseUrl"] = prior.get("openAIBaseUrl") or ""
     ai = data.get("aiSettings")
+    unpick(ai, rec)
     if drop_models and isinstance(ai, dict):
         ours = set(rec.get("added") or [])
         for field in ("userAddedModels", "modelOverrideEnabled"):
@@ -407,7 +450,8 @@ def perform(change):
 
     def fn(data):
         if change["op"] == "connect":
-            connect(data, rec, change["url"], change["models"])
+            connect(data, rec, change["url"], change["models"],
+                    change.get("serving", ""))
         else:
             disconnect(data, rec, change.get("off", False))
         if not change.get("off"):
@@ -550,14 +594,19 @@ def key_step(rec, always):
     if rec.get("key") == tag:
         if not always:
             return []
-        return ["The API key is the one Cursor already has. If Cursor says",
-                "it is wrong, `kiln key show` prints it."]
+        # kiln cannot read the key Cursor holds (Cursor encrypts it), so
+        # this is only what kiln asked for last time, not a check.
+        return ["kiln asked you to paste this API key into Cursor before.",
+                "If Cursor says the key is wrong, paste it again: Cursor >",
+                "Settings > Models > OpenAI API Key (`kiln key show`",
+                "prints it)."]
     rec["key"] = tag
     where = ("It is on the clipboard." if to_clipboard(key)
              else "`kiln key show` prints it.")
-    return ["One step kiln cannot do for you: paste the API key into",
-            "Cursor > Settings > Models > OpenAI API Key. %s" % where,
-            "You only do this again after `kiln key rotate`."]
+    return ["Paste the API key into Cursor > Settings > Models >",
+            "OpenAI API Key. %s" % where,
+            "kiln cannot do this step for you. You only do it again",
+            "after `kiln key rotate`."]
 
 
 # ---------------------------------------------------------------
@@ -572,6 +621,14 @@ def live_server():
     facts = control.server_facts(plat, control.server_port(plat),
                                  opencode.read_key())
     return facts.get("tunnel", ""), facts
+
+
+def served():
+    """What answers where this side reaches kiln's server: the probe's
+    alias, ctx and vision, or None. Quicker than live_server, for kiln
+    start, which knows the tunnel already."""
+    env = opencode.environment()
+    return opencode.choose_url(env, opencode.read_key(), [])[1]
 
 
 def model_names(facts=None):
@@ -591,10 +648,26 @@ def say(lines):
         print(" " + line if line else "")
 
 
+def wrap(text, indent=""):
+    """text as lines for say(), continuation lines indented."""
+    import textwrap  # noqa: PLC0415
+    return textwrap.wrap(text, width=62, subsequent_indent=indent)
+
+
+def apply(change, wait):
+    db = change["db"]
+    if cursor_running(db) and not (wait and wait_here(db)):
+        later(change)
+        return False
+    perform(change)
+    return True
+
+
 def cmd_connect(db, url, dry, wait):
-    tunnel, facts = live_server() if not url else ("", None)
+    tunnel, facts = live_server() if not url else ("", served())
     url = normalize(url) if url else tunnel
     models = model_names(facts)
+    serving = opencode.served_alias(facts)
     rec = load_record() or {}
     if rec.get("db") and local_path(rec["db"]) != db:
         rec = {}
@@ -605,7 +678,8 @@ def cmd_connect(db, url, dry, wait):
     print("  %-10s %s" % ("settings", db))
     print("  %-10s %s" % ("base URL", url or "(none yet: no tunnel is up)"))
     for m in models:
-        print("  %-10s %s" % ("model", m))
+        print("  %-10s %s%s" % ("model", m, "  the chat starts on this"
+                                if m == serving and url else ""))
     print(" ------------------------------------------------------------")
     if dry:
         print(" Nothing was changed (--print).")
@@ -623,24 +697,37 @@ def cmd_connect(db, url, dry, wait):
         print()
         return 0
 
-    change = {"op": "connect", "db": db, "url": url, "models": models}
+    change = {"op": "connect", "db": db, "url": url, "models": models,
+              "serving": serving}
+    given = rec.get("key")
     lines = key_step(rec, True)
+    new_key = rec.get("key") != given
     save_record(rec)
-    if cursor_running(db) and not (wait and wait_here(db)):
-        later(change)
-        say(["Cursor is open, so this is made the moment it closes. Open",
-             "it again after that and the models are in its picker."])
+    pick = ("its chat starts on %s." % serving if serving else
+            "pick %s in its model menu." % " or ".join(models))
+    if not apply(change, wait):
+        # Numbered, because it is the one place a step is easy to miss:
+        # Cursor writes its settings back when it quits, so kiln can
+        # only make the change after that. The key goes in first, while
+        # Cursor is still open.
+        steps = [" ".join(lines)] if new_key else []
+        steps += ["Quit Cursor (File > Exit). kiln makes the change the "
+                  "moment it closes; Cursor would undo it otherwise.",
+                  "Open Cursor again: " + pick]
+        say(["Cursor is open. To finish:"])
+        for i, step in enumerate(steps, 1):
+            say(wrap("%d. %s" % (i, step), indent="   "))
+        if new_key:
+            lines = []
     else:
-        perform(change)
-        say(["Done. Open Cursor and pick %s in its model menu."
-             % " or ".join(models)])
+        say(["Done. Open Cursor: " + pick])
     if lines:
         print()
         say(lines)
     print()
-    say(["From now on kiln start points Cursor at each new tunnel, and",
-         "kiln stop turns the override off. `kiln cursor --off` undoes",
-         "all of it."])
+    say(["From now on kiln start points Cursor at each new tunnel and the",
+         "model it serves, and kiln stop turns the override off. `kiln",
+         "cursor --off` undoes all of it."])
     print()
     return 0
 
@@ -649,34 +736,25 @@ def cmd_follow(url):
     rec = load_record()
     if not rec or not rec.get("db"):
         return 0
+    if url is None:
+        apply({"op": "disconnect", "db": local_path(rec["db"])}, wait=False)
+        return 0
     url = normalize(url)
     db = local_path(rec["db"])
+    info = served()
+    serving = opencode.served_alias(info)
     change = {"op": "connect", "db": db, "url": url,
-              "models": model_names()}
+              "models": model_names(info), "serving": serving}
     lines = key_step(rec, False)
     if lines:
         save_record(rec)
-    if cursor_running(db):
-        later(change)
-        say(["Cursor is open: it will use this tunnel once you quit and",
-             "reopen it."])
+    what = "this tunnel" + (" and %s" % serving if serving else "")
+    if not apply(change, wait=False):
+        say(["Cursor is open: it will use %s once you quit" % what,
+             "and reopen it."])
     else:
-        perform(change)
-        say(["Cursor now points at this tunnel."])
+        say(["Cursor now points at %s." % what])
     say(lines)
-    return 0
-
-
-def cmd_unfollow():
-    rec = load_record()
-    if not rec or not rec.get("db"):
-        return 0
-    db = local_path(rec["db"])
-    change = {"op": "disconnect", "db": db}
-    if cursor_running(db):
-        later(change)
-    else:
-        perform(change)
     return 0
 
 
@@ -687,12 +765,10 @@ def cmd_off(db, wait):
         return 0
     db = local_path(rec.get("db") or db)
     change = {"op": "disconnect", "db": db, "off": True}
-    if cursor_running(db) and not (wait and wait_here(db)):
-        later(change)
+    if not apply(change, wait):
         print(" Cursor is open, so its settings go back the moment it "
               "closes.")
     else:
-        perform(change)
         print(" Cursor has its own settings back, and kiln no longer "
               "follows the tunnel.")
     return 0
@@ -716,6 +792,9 @@ def cmd_status(db):
                           or "-"))
     print("  %-10s %s" % ("kiln's", "yes" if kilns(data, rec) else "no"))
     print("  %-10s %s" % ("models", ", ".join(listed) or "-"))
+    chat = chat_model(data.get("aiSettings"))
+    print("  %-10s %s%s" % ("chat", chat or "-", "  (kiln's pick)"
+                            if chat and chat == rec.get("picked") else ""))
     print("  %-10s %s" % ("following", "yes" if rec.get("db") else "no"))
     if pending:
         print("  %-10s %s" % ("waiting", "to %s once Cursor closes"
@@ -726,10 +805,7 @@ def cmd_status(db):
 
 
 def main(argv=None):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
-        pass
+    opencode.utf8_stdout()
 
     p = argparse.ArgumentParser(
         prog="kiln cursor", description=__doc__,
@@ -757,7 +833,7 @@ def main(argv=None):
         if args.follow:
             return cmd_follow(args.follow)
         if args.unfollow:
-            return cmd_unfollow()
+            return cmd_follow(None)
         if args.apply_pending:
             return apply_pending()
 

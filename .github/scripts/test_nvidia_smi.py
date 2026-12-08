@@ -95,8 +95,8 @@ esac
         self.assertIn("Build %s (vulkan)" % TAG, out)
 
     def test_linux_setup_asks_for_the_cuda_build(self):
-        # WSL's Vulkan sees no GPU, so install_linux.sh must not pin it.
-        with open(os.path.join(ROOT, "scripts", "unix", "install_linux.sh")) as fh:
+        # WSL's Vulkan sees no GPU, so Linux setup must not pin it.
+        with open(os.path.join(ROOT, "scripts", "unix", "install.sh")) as fh:
             self.assertIn("kiln_install_llama_bin auto", fh.read())
 
 

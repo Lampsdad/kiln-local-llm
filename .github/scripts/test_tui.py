@@ -181,10 +181,12 @@ class Bootstrap(unittest.TestCase):
 def canned_status(state="stopped", bench_doc=None):
     def model(fam, label, quant, head, ctx, no_mtp_ctx, **kw):
         m = {"id": fam, "label": label, "alias": "alias-" + fam,
-             "params": "27B", "uncensored": fam == "ablit",
+             "group": "qwen", "params": "27B", "uncensored": fam == "ablit",
              "third_party": False, "mtp": head, "vision": head,
              "quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp_ctx,
-             "has_mtp_head": head, "get": None, "recommended": fam == "base"}
+             "has_mtp_head": head, "get": None, "recommended": fam == "base",
+             "disk": {"files": ["%s-%s.gguf" % (label, quant)], "gb": 21.4,
+                      "kept": []} if quant else None}
         m.update(kw)
         return m
     return {
@@ -290,6 +292,7 @@ class Ctl(test_tui.FakeControl):
 
 ctl = Ctl()
 ctl.jobs["1"] = Job()
+tui_app.OFFER_BENCH = False     # whatever this checkout has measured
 tui_app.KilnApp(ctl).run(headless=True)
 say("exited")
 """
@@ -303,19 +306,27 @@ class App(unittest.TestCase):
         self.bench = bench
         self.tui_app = tui_app
         self.saved = (bench.load, bench.choose, bench.Runner)
+        self.saved_offer = (tui_app.OFFER_BENCH, tui_app.STATE_FILE)
         bench.load = lambda: None
         self.chosen = []
         bench.choose = lambda sid: self.chosen.append(sid)
+        # The one-time offer would cover the screen in every test; the
+        # tests of it turn it back on.
+        self.tmp = tempfile.TemporaryDirectory()
+        tui_app.OFFER_BENCH = False
+        tui_app.STATE_FILE = os.path.join(self.tmp.name, "tui.json")
 
     def tearDown(self):
         self.bench.load, self.bench.choose, self.bench.Runner = self.saved
+        self.tui_app.OFFER_BENCH, self.tui_app.STATE_FILE = self.saved_offer
+        self.tmp.cleanup()
 
-    def drive(self, coro_fn, ctl=None):
+    def drive(self, coro_fn, ctl=None, size=(120, 40)):
         ctl = ctl or FakeControl()
         app = self.tui_app.KilnApp(ctl)
 
         async def go():
-            async with app.run_test(size=(120, 40)) as pilot:
+            async with app.run_test(size=size) as pilot:
                 for _ in range(50):
                     await pilot.pause(0.05)
                     if app.status:
@@ -350,6 +361,317 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "ablit",
                                          "no_mtp": True, "local": True}])
+
+    @staticmethod
+    def with_clients(cursor_here, cursor_wired=False, opencode_wired=False):
+        st = canned_status()
+        st["clients"] = {
+            "opencode": {"label": "OpenCode", "here": True,
+                         "wired": opencode_wired,
+                         "starts_on": "kiln/alias-base" if opencode_wired
+                         else ""},
+            "pi": {"label": "pi", "here": False, "wired": False,
+                   "starts_on": ""},
+            "cursor": {"label": "Cursor", "here": cursor_here,
+                       "wired": cursor_wired, "starts_on": ""}}
+        return st
+
+    def test_no_cursor_here_means_no_tunnel_until_asked(self):
+        async def go(app, pilot):
+            self.assertTrue(app.local)
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            self.assertNotIn("public Cloudflare tunnel", app.screen.body)
+            await pilot.press("n", "l")
+            await pilot.pause(0.1)
+            # Chosen with l, so the next status read keeps it.
+            app.show_status(app.status)
+            self.assertFalse(app.local)
+        self.drive(go, FakeControl(self.with_clients(cursor_here=False)))
+
+    def test_cursor_here_keeps_the_tunnel(self):
+        async def go(app, pilot):
+            self.assertFalse(app.local)
+        self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
+
+    def test_clients_row_names_what_is_wired(self):
+        st = self.with_clients(cursor_here=True, opencode_wired=True)
+        st["server"]["state"] = "ready"
+        st["server"]["alias"] = "alias-base"
+
+        async def go(app, pilot):
+            color = {"success": "green", "warning": "yellow", "error": "red"}
+            line = app.clients_line(app.status, color).plain
+            self.assertIn("OpenCode ✓ alias-base", line)
+            self.assertIn("Cursor not connected, C", line)
+            self.assertNotIn("pi", line)          # not on this machine
+        self.drive(go, FakeControl(st))
+
+    def test_the_key_is_masked_in_activity(self):
+        key = "sk-" + "a" * 40 + "WXYZ"
+        out = self.tui_app.redact("    %s" % key, key)
+        self.assertNotIn(key, out)
+        self.assertIn("sk-aaa", out)
+        self.assertTrue(out.endswith("WXYZ"))
+        self.assertEqual(self.tui_app.redact("no key here", key),
+                         "no key here")
+        self.assertEqual(self.tui_app.redact("x", ""), "x")
+
+    def test_a_build_too_old_is_said_before_any_dialog(self):
+        st = canned_status()
+        st["llama"]["build"] = "11669"
+        st["models"][0]["min_build"] = 12600
+
+        async def go(app, pilot):
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests, [])
+
+    def test_kiln_no_tunnel_in_the_shell_is_shown_and_kept(self):
+        with mock.patch.dict(os.environ, {"KILN_NO_TUNNEL": "1"}):
+            async def go(app, pilot):
+                self.assertTrue(app.local)
+                await pilot.press("l")
+                self.assertTrue(app.local)
+            self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
+
+    def test_families_with_a_model_on_disk_are_listed_first(self):
+        st = canned_status()
+        gemma = dict(st["models"][2], id="gemma-31b", group="gemma")
+        st["models"].insert(0, gemma)                # not on disk, first
+
+        async def go(app, pilot):
+            self.assertEqual(app.row_ids, ["base", "ablit", "9b",
+                                           "gemma-31b"])
+        self.drive(go, FakeControl(st))
+
+    def test_a_family_stays_together_whatever_is_on_disk(self):
+        # Qwen4 is on disk and its abliterated build is not; the
+        # abliterated row still sits under it, not at the bottom.
+        st = canned_status()
+        base, ablit, small = st["models"]
+        q4 = dict(base, id="qwen4-35b", group="qwen4")
+        q4a = dict(small, id="qwen4-35b-ablit", group="qwen4")
+        ink = dict(base, id="inkling-mini", group="inkling")
+        st["models"] = [q4, q4a, base, ablit, small, ink]
+
+        async def go(app, pilot):
+            self.assertEqual(app.row_ids, ["qwen4-35b", "qwen4-35b-ablit",
+                                           "base", "ablit", "9b",
+                                           "inkling-mini"])
+        self.drive(go, FakeControl(st))
+
+    SPEEDS = {"when": "2026-10-15 18:36", "machine": {"llama_build": "10901"},
+              "results": [{"id": "base", "variant": "base",
+                           "quant": "UD-Q5_K_XL", "mtp": True,
+                           "no_mtp": False, "gen_tps": 116.9,
+                           "prefill_tps": 3123.5, "deep_gen_tps": 60.6},
+                          {"id": "ablit", "variant": "ablit",
+                           "quant": "Q4_K", "mtp": True, "no_mtp": False,
+                           "gen_tps": 120.0}]}
+
+    def speed_text(self, app):
+        box = app.query_one("#speed")
+        return (str(box.border_title), str(box.render()),
+                str(box.border_subtitle))
+
+    def test_estimated_speed_shows_what_the_model_measured_here(self):
+        self.bench.load = lambda: self.SPEEDS
+
+        async def go(app, pilot):
+            title, text, when = self.speed_text(app)
+            self.assertIn("Qwen3.8-27B", title)
+            self.assertIn("MTP on    117 t/s generating", text)
+            self.assertIn("3,124 t/s prefill", text)
+            self.assertIn("61 t/s at 32K deep", text)
+            self.assertEqual("measured 2026-10-15 on llama.cpp b10901  ·  "
+                             "b re-measures", when)
+            # Measured at another quant: a different file, so no figure.
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            title, text, when = self.speed_text(app)
+            self.assertIn("abliterated", title)
+            self.assertIn("Not measured here yet", text)
+            self.assertIn("about 3 min", text)
+            self.assertEqual("", when)
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            self.assertIn("Not downloaded", self.speed_text(app)[1])
+        self.drive(go)
+
+    def test_estimated_speed_keeps_its_place_as_the_terminal_shrinks(self):
+        # Reported twice: in a short terminal the panel folded into the
+        # Models border (WSL, models on disk) or vanished (Windows, none
+        # downloaded). One app, resized a row at a time as a window is
+        # dragged, both ways. Activity gives up rows first, then Models;
+        # the panel never does, and the chosen model stays in view.
+        ui = self.tui_app
+
+        def status(on_disk):
+            st = canned_status()
+            fill = {} if on_disk else {
+                "quant": "", "disk": None,
+                "get": {"quant": "Q4_K", "ctx": 131072, "gb": 21.4}}
+            st["models"] = [dict(st["models"][0], id="m%d" % i,
+                                 group="g%d" % (i // 2), **fill)
+                            for i in range(12)]
+            st["start_default"] = "m0"
+            return st
+
+        def check(app, width, height):
+            box = app.query_one("#speed")
+            table = app.query_one("#models")
+            act = app.query_one("#activity")
+            where = "%dx%d" % (width, height)
+            self.assertTrue(box.display, where)
+            self.assertGreaterEqual(box.outer_size.height, 3, where)
+            # Above the footer, whole.
+            self.assertLessEqual(box.region.bottom, height - 1, where)
+            self.assertGreaterEqual(table.outer_size.height, ui.MODELS_MIN,
+                                    where)
+            if height >= 28:
+                self.assertEqual(app.screen.max_scroll_y, 0, where)
+            # Models is full size unless Activity is down to its floor.
+            floor = int(act.styles.min_height.value)
+            if act.outer_size.height > floor:
+                self.assertEqual(table.outer_size.height, ui.MODELS_ROWS,
+                                 where)
+            seen = table.scrollable_content_region.height - 1
+            self.assertTrue(table.scroll_y <= table.cursor_row
+                            < table.scroll_y + max(seen, 1), where)
+
+        for on_disk in (True, False):
+            async def go(app, pilot):
+                await pilot.press(*["down"] * 10)
+                for width in (80, 120):
+                    for height in (list(range(40, 23, -1))
+                                   + [30, 36, 40]):
+                        await pilot.resize_terminal(width, height)
+                        await pilot.pause(0.2)
+                        check(app, width, height)
+            with self.subTest(on_disk=on_disk):
+                self.drive(go, FakeControl(status(on_disk)), size=(80, 40))
+
+    def test_estimated_speed_says_when_llama_cpp_has_moved_on(self):
+        st = canned_status()
+        st["llama"]["build"] = "13019"
+        self.bench.load = lambda: self.SPEEDS
+
+        async def go(app, pilot):
+            self.assertIn("b10901, now b13019", self.speed_text(app)[2])
+        self.drive(go, FakeControl(st))
+
+    async def start(self, app, pilot):
+        """s, then yes to the start dialog."""
+        await pilot.press("s")
+        await pilot.pause(0.1)
+        self.assertIsInstance(app.screen, self.tui_app.Confirm)
+        self.assertTrue(app.screen.heading.startswith("Start "))
+        await pilot.press("y")
+        await pilot.pause(0.1)
+
+    def test_a_first_start_offers_a_benchmark_once(self):
+        self.tui_app.OFFER_BENCH = True
+
+        async def go(app, pilot):
+            # Nothing is offered when the app opens.
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            await self.start(app, pilot)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertEqual(app.screen.heading,
+                             "Benchmark Qwen3.8-27B before starting it?")
+            await pilot.press("n")             # just start
+            await pilot.pause(0.2)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            # The second start of it is not asked again.
+            await self.start(app, pilot)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go)
+        start = {"action": "start", "variant": "base", "no_mtp": False,
+                 "local": False}
+        self.assertEqual(ctl.requests, [start, start])
+        self.assertEqual(self.tui_app.offered(), {"base"})
+
+    def test_a_measured_model_starts_without_an_offer(self):
+        self.tui_app.OFFER_BENCH = True
+        self.bench.load = lambda: self.SPEEDS
+
+        async def go(app, pilot):
+            await self.start(app, pilot)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go)
+        self.assertEqual([r["variant"] for r in ctl.requests], ["base"])
+        self.assertEqual(self.tui_app.offered(), set())
+
+    def run_offer(self, st, error=None):
+        """Start the 27B from st, say yes to benchmarking it first, and
+        let a fake run finish. What was measured, and the controller."""
+        self.tui_app.OFFER_BENCH = True
+        ran = []
+
+        class FakeRunner:
+            def __init__(self, ctl, chosen, depth, emit):
+                ran.append([c.id for c in chosen])
+                self.chosen, self.emit = chosen, emit
+
+            def cancel(self):
+                pass
+
+            def run(self):
+                results = [{"id": c.id, "variant": c.variant,
+                            "label": c.label, "quant": c.quant,
+                            "mtp": c.mtp, "no_mtp": c.no_mtp, "ctx": c.ctx,
+                            "gen_tps": None if error else 85.0,
+                            "error": error} for c in self.chosen]
+                self.emit("done", {"when": "now", "depth": "quick",
+                                   "machine": {}, "results": results}, False)
+
+        self.bench.Runner = FakeRunner
+
+        async def go(app, pilot):
+            await self.start(app, pilot)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            await pilot.press("y")             # benchmark first
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if ran:
+                    break
+            await pilot.pause(0.2)
+            self.screen_after = app.screen
+        _, ctl = self.drive(go, FakeControl(st))
+        return ran, ctl
+
+    def test_benchmark_first_measures_that_model_alone_then_starts_it(self):
+        st = canned_status("ready")
+        # The 9B is on disk too, and of the kind the user runs, so a
+        # plain b would tick it; this is about the 27B only. A model is
+        # serving, and the start already said it is stopped, so the run
+        # does not ask again.
+        st["models"][2].update(quant="Q8_0", ctx=262144)
+        ran, ctl = self.run_offer(st)
+        self.assertEqual(ran, [["base", "base-nomtp"]])
+        self.assertNotIsInstance(self.screen_after, self.tui_app.BenchScreen)
+        self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
+                                         "no_mtp": False, "local": False}])
+        self.assertEqual(self.tui_app.offered(), {"base"})
+
+    def test_a_model_that_fails_its_benchmark_is_not_started(self):
+        ran, ctl = self.run_offer(canned_status(), error="out of memory")
+        self.assertEqual(ran, [["base", "base-nomtp"]])
+        self.assertIsInstance(self.screen_after, self.tui_app.BenchScreen)
+        self.assertEqual(ctl.requests, [])
+
+    def test_quitting_says_what_is_still_serving(self):
+        st = canned_status("ready")
+        self.assertIn("alias-base is still serving",
+                      self.tui_app.still_serving(st))
+        st["server"]["tunnel"] = "https://x.trycloudflare.com"
+        self.assertIn("public tunnel", self.tui_app.still_serving(st))
+        self.assertEqual(self.tui_app.still_serving(canned_status()), "")
+        self.assertEqual(self.tui_app.still_serving(None), "")
 
     def test_a_shadowed_port_is_called_out_before_a_tunnel_opens(self):
         st = canned_status()
@@ -393,12 +715,85 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "get", "variant": "9b"}])
 
+    def test_delete_asks_and_enter_answers_no(self):
+        async def go(app, pilot):
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertIn("21.4 GB in 1 file", app.screen.body)
+            self.assertIn("Qwen3.8-27B-UD-Q5_K_XL.gguf", app.screen.body)
+            self.assertNotIn("hard links", app.screen.body)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertEqual(ctl.requests, [])
+            await pilot.press("delete")
+            await pilot.pause(0.1)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        ctl = FakeControl()
+        self.drive(go, ctl)
+        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base"}])
+
+    def test_the_model_being_served_is_not_deleted(self):
+        async def go(app, pilot):
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            # Another model on disk can go while this one serves.
+            await pilot.press("down", "D")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertEqual(app.screen.heading,
+                             "Delete Qwen3.8-27B abliterated?")
+        _, ctl = self.drive(go, FakeControl(canned_status("ready")))
+        self.assertEqual(ctl.requests, [])
+
+    def test_delete_says_when_it_frees_less(self):
+        st = canned_status()
+        st["models"][0]["disk"]["linked"] = True
+
+        async def go(app, pilot):
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertIn("hard links", app.screen.body)
+        self.drive(go, FakeControl(st))
+
+    def test_delete_follows_the_row(self):
+        st = canned_status()
+        # A download that stopped partway: files, but nothing to start.
+        st["models"][2]["disk"] = {"files": ["Qwen3.8-9B-Q8_0.gguf"],
+                                   "gb": 3.1, "kept": []}
+        st["models"].append(dict(st["models"][2], id="4b", disk=None))
+
+        def keys(app):
+            return (app.check_action("download", ()),
+                    app.check_action("delete_model", ()))
+
+        async def go(app, pilot):
+            table = app.query_one("#models")
+            # On disk: Delete takes Download's place on the footer.
+            self.assertEqual(keys(app), (False, True))
+            await pilot.press("down", "down")
+            await pilot.pause(0.1)
+            self.assertEqual(str(table.get_row_at(2)[2]), "partial")
+            self.assertEqual(keys(app), (True, True))
+            await pilot.press("down")
+            await pilot.pause(0.1)
+            self.assertEqual(str(table.get_row_at(3)[2]), "no")
+            self.assertEqual(keys(app), (True, False))
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests, [])
+
     def test_main_screen_keys_do_nothing_under_another_screen(self):
         async def go(app, pilot):
             await pilot.press("b")
             await pilot.pause(0.1)
             self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
-            await pilot.press("s", "x", "d", "n")
+            await pilot.press("s", "x", "d", "D", "n")
             await pilot.pause(0.2)
             self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
         _, ctl = self.drive(go)

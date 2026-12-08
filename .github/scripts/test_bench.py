@@ -49,9 +49,6 @@ class Setups(unittest.TestCase):
                          ["base", "base-nomtp", "ablit", "ablit-nomtp"])
         self.assertEqual(found[0].args, ["start", "base"])
         self.assertEqual(found[1].args, ["start", "base", "--no-mtp"])
-        self.assertEqual(found[1].request,
-                         {"action": "start", "variant": "base",
-                          "no_mtp": True})
         self.assertEqual((found[0].ctx, found[1].ctx), (114688, 204800))
         self.assertEqual([s.uncensored for s in found],
                          [False, False, True, True])
@@ -183,6 +180,21 @@ class Lines(unittest.TestCase):
         rec = bench.recommend(both, min_ctx=98304, uncensored=True, line="qwen4")
         self.assertEqual(rec["pick"]["id"], "qwen4-35b-ablit")
 
+    def test_abliterated_inkling_is_compared_not_picked(self):
+        # Inkling's abliterated build is in the Inkling line, and the
+        # registry marks it uncensored: picked only by someone who runs it.
+        both = [result("inkling-mini", 74.0, 147456, variant="inkling-mini"),
+                result("inkling-mini-ablit", 76.0, 147456,
+                       variant="inkling-mini-ablit")]
+        self.assertEqual(bench.line_of("inkling-mini-ablit"), "inkling")
+        rec = bench.recommend(both, min_ctx=98304, line="inkling")
+        self.assertEqual(rec["pick"]["id"], "inkling-mini")
+        self.assertIn("Abliterated rows are compared",
+                      bench.set_aside_note(rec, line="inkling"))
+        rec = bench.recommend(both, min_ctx=98304, uncensored=True,
+                              line="inkling")
+        self.assertEqual(rec["pick"]["id"], "inkling-mini-ablit")
+
 
 def result(rid, gen, ctx, error=None, **kw):
     r = {"id": rid, "variant": rid.split("-")[0], "label": "L", "quant": "Q",
@@ -309,14 +321,48 @@ class Files(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_choice_survives_a_rerun_only_if_it_still_works(self):
-        bench.save([result("base", 80.0, 114688)], "quick")
+        bench.record([result("base", 80.0, 114688)], "quick")
         self.assertEqual(bench.choose("base")["chosen"],
                          {"id": "base", "variant": "base", "no_mtp": False})
         self.assertIsNone(bench.choose("nope"))
-        doc = bench.save([result("base", 81.0, 114688)], "quick")
+        doc = bench.record([result("base", 81.0, 114688)], "quick")
         self.assertEqual(doc["chosen"]["id"], "base")
-        doc = bench.save([result("base", None, 0, "oom")], "quick")
+        doc = bench.record([result("base", None, 0, "oom")], "quick")
         self.assertIsNone(doc["chosen"])
+
+    def test_speeds_of_setups_a_run_skipped_are_kept(self):
+        bench.machine = lambda: {"gpu": "test", "llama_build": "13019"}
+        bench.record([result("base", 80.0, 114688),
+                      result("base-nomtp", 40.0, 204800)], "quick")
+        doc = bench.record([result("ablit", 75.0, 118784)], "quick")
+        # The verdict still compares only this run...
+        self.assertEqual([r["id"] for r in doc["results"]], ["ablit"])
+        # ...and every setup keeps its last clean speed, stamped.
+        speeds = bench.speeds(bench.load())
+        self.assertEqual(sorted(speeds), ["ablit", "base", "base-nomtp"])
+        self.assertEqual(speeds["base"]["gen_tps"], 80.0)
+        self.assertEqual(speeds["base"]["llama_build"], "13019")
+        self.assertTrue(speeds["base"]["when"])
+
+    def test_a_setup_that_now_fails_loses_its_old_speed(self):
+        bench.record([result("base", 80.0, 114688)], "quick")
+        bench.record([result("base", None, 0, "oom")], "quick")
+        self.assertEqual(bench.speeds(bench.load()), {})
+
+    def test_speeds_from_another_gpu_are_dropped(self):
+        bench.record([result("base", 80.0, 114688)], "quick")
+        bench.machine = lambda: {"gpu": "other"}
+        bench.record([result("ablit", 75.0, 118784)], "quick")
+        self.assertEqual(list(bench.speeds(bench.load())), ["ablit"])
+
+    def test_a_file_from_before_speeds_were_kept_gives_its_results(self):
+        doc = {"when": "2026-10-15 18:36", "machine": {"llama_build": "11669"},
+               "results": [result("ablit", 116.9, 118784),
+                           result("base", None, 0, "oom")]}
+        speeds = bench.speeds(doc)
+        self.assertEqual(list(speeds), ["ablit"])
+        self.assertEqual(speeds["ablit"]["when"], "2026-10-15 18:36")
+        self.assertEqual(speeds["ablit"]["llama_build"], "11669")
 
     def test_unreadable_file_is_no_results(self):
         with open(bench.RESULTS_FILE, "w") as fh:
@@ -446,7 +492,8 @@ class Run(unittest.TestCase):
                          [["start", "base"], ["start", "base", "--no-mtp"],
                           ["start", "9b"]])
         for c in starts:
-            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1"})
+            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1",
+                                    "KILN_NO_CLIENTS": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
         self.assertEqual(actions, ["stop", "start"] * 3 + ["stop"])

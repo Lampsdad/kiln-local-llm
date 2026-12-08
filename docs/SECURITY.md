@@ -52,11 +52,11 @@ thing standing between an anonymous request and your GPU.
   `kiln tui` warns when it sees this, and finds llama-server by the
   machine's name instead.
 
-```bat
-kiln key show           :: print it (generates it on first use)
-kiln key rotate         :: discard and regenerate
-kiln key set MY-SECRET  :: use a passphrase of your own
-```
+| Command | What it does |
+|---|---|
+| `kiln key show` | print it (generates it on first use) |
+| `kiln key rotate` | discard and regenerate |
+| `kiln key set "MY-SECRET"` | use a passphrase of your own |
 
 Rotating takes effect on the next server start, and you must paste the new
 value into Cursor. OpenCode picks it up on its next start, and pi on
@@ -73,7 +73,8 @@ Be clear-eyed about the limits:
 - **The key is passed to Cursor in plaintext** and stored in Cursor's
   settings.
 - **The abliterated builds have had their refusal behaviour removed**:
-  Qwen3.8-27B's (`ablit`) and Qwen4-35B-A3B's (`qwen4-35b-ablit`).
+  Qwen3.8-27B's (`ablit`), Inkling 2 Mini's (`inkling-mini-ablit`)
+  and Qwen4-35B-A3B's (`qwen4-35b-ablit`).
   If you expose one through a tunnel, the API key is the only thing
   preventing an anonymous party from using an unrestricted model that is
   attributable to your IP. Think about this before you tunnel it.
@@ -89,7 +90,7 @@ start a tunnel at all.
 
 If you find a problem in **these scripts** — a leaked key, a permissions
 mistake, a command injection in a launcher — please report it privately
-via [GitHub's private vulnerability reporting](../../security/advisories/new)
+via [GitHub's private vulnerability reporting](https://github.com/Lampsdad/kiln-local-llm/security/advisories/new)
 rather than a public issue. I will usually respond within a week.
 
 Vulnerabilities in **llama.cpp**, **cloudflared** or **Cursor** should go
@@ -97,5 +98,5 @@ to those projects directly; this repo only orchestrates them.
 
 ## Supported versions
 
-This is a small script collection with no release branches — fixes land on
-`main`. Pull before reporting.
+Fixes land on `main` and ship in the next release, with no fixes to
+older releases. Run `kiln self-update` before reporting.

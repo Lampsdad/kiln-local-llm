@@ -18,9 +18,8 @@ already a hard dependency -- download.bat and download.sh both refuse
 to run without it -- so this costs no new install.
 
 Callers get KEY=VALUE lines and parse them the same way on both
-platforms. If Python is somehow missing, callers fall back to their
-previous behaviour (Windows: the arithmetic in probe_hardware.ps1;
-Unix: llama.cpp's own --fit on).
+platforms. If Python is somehow missing, callers fall back to
+llama.cpp's own --fit on.
 
 THE ARITHMETIC
 --------------
@@ -52,7 +51,7 @@ Usage:
     hardware.py --detect                 what is in this machine
     hardware.py --recommend              what to download and run on it
     hardware.py --size-model PATH [...]  context for a file already on disk
-    hardware.py --table [gemma|inkling|qwen4]  the README matrix
+    hardware.py --table [gemma|inkling|qwen4]  the docs/models.md matrix
 """
 
 import argparse
@@ -148,7 +147,7 @@ QWEN_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
 
 # Lowest quant index still worth serving, per family. Below this the
 # model stops being good at the job rather than merely getting worse
-# at it: the README's own quality sweep puts UD-IQ3_XXS as
+# at it: the quality sweep in docs/models.md puts UD-IQ3_XXS as
 # "noticeably weaker on agentic tool-calling", and tool-calling is
 # most of what Cursor asks for. When a card cannot reach this floor,
 # the right answer is a smaller model at a decent quant, not a 27B
@@ -169,6 +168,14 @@ QUANTS_27B = [
     ("UD-IQ2_S",    8371970048,  8424398848),
 ]
 
+QUANTS_DISTILL = [
+    # (name, 9B bytes, 4B bytes)
+    ("Q8_0",   9786060096, 4610579744),
+    ("Q6_K",   7558901056, 3563027744),
+    ("Q5_K_M", 6642543936, 3161425184),
+    ("Q4_K_M", 5780090176, 2783446304),
+]
+
 # What every Qwen3.8 family shares; each entry below adds its own.
 #
 #   state_mib     VRAM that does not grow with context: here the
@@ -181,8 +188,8 @@ QUANTS_27B = [
 #   min_build     llama.cpp build below which start refuses. 0: Qwen
 #                 runs on any build, and the MTP head is probed for
 #                 separately (it needs b9180)
-#   spec_sampling  --spec-draft-sampling for the MTP head, or "" for
-#                 llama.cpp's own (greedy drafts), and
+#   spec_sampling  --spec-draft-sampling for the MTP head, left out
+#                 for llama.cpp's own (greedy drafts), and
 #   spec_sampling_n_max  the n-max that goes with it. The start scripts
 #                 pass both only when the build's --help lists the flag
 #                 (b11368+), and spec_n_max without it
@@ -192,14 +199,31 @@ _QWEN = {
     "draft_mib": 512,
     "draft_ctx_bytes": 0,
     "spec_n_max": 3,        # llama.cpp's default; matches the released head
-    "spec_sampling": "",
-    "spec_sampling_n_max": 0,
     "sampling": QWEN_SAMPLING,
     "reasoning": "",
     "min_build": 0,
+    "max_ctx": 262144,
     "mtp_heads": {},
     "mmproj": {},
 }
+
+# What the stock and abliterated 27B share: everything but the weights.
+_QWEN27 = dict(_QWEN, **{
+    "params": "27B",
+    "kv_bytes": 34816,      # 16 full-attn layers
+    "state_mib": 160,       # 48 GatedDeltaNet layers, fixed state
+    "mtp_heads": QWEN_MTP_HEADS,
+    "mmproj": QWEN_MMPROJ,
+    "min_quality": 5,       # UD-IQ4_XS; see MIN_QUALITY note above
+})
+
+# What the two distills share; see the note above the 9b entry.
+_DISTILL = dict(_QWEN, **{
+    "kv_bytes": 17408,      # 8 full-attn layers
+    "state_mib": 64,        # 24 linear layers, narrower state
+    "third_party": True,
+    "min_quality": 3,       # Q4_K_M; the whole ladder is usable
+})
 
 # Draft sampling, for the stock 27B only. With --spec-draft-sampling
 # probabilistic the MTP head samples its drafts and the server accepts
@@ -221,39 +245,23 @@ _QWEN = {
 # needle passed. Measured on CUDA only, so other backends keep llama.cpp's
 # defaults, and not on the abliterated build, which keeps them too.
 MODELS = {
-    "base": dict(_QWEN, **{
+    "base": dict(_QWEN27, **{
         "label": "Qwen3.8-27B",
         "repo": "unsloth/Qwen3.8-27B-GGUF",
         "prefix": "Qwen3.8-27B",
         "alias": "qwen3.8-27b",
-        "params": "27B",
-        "kv_bytes": 34816,      # 16 full-attn layers
-        "state_mib": 160,       # 48 GatedDeltaNet layers, fixed state
-        "max_ctx": 262144,
-        "mtp_heads": QWEN_MTP_HEADS,
-        "mmproj": QWEN_MMPROJ,
         "quants": [(n, a) for n, a, _ in QUANTS_27B],
-        "min_quality": 5,       # UD-IQ4_XS; see MIN_QUALITY note above
-        "rank": 3,              # quality rank across families, high = better
         "spec_sampling": "probabilistic",
         "spec_sampling_n_max": 4,
         "non_cuda": {"spec_sampling": ""},
     }),
-    "ablit": dict(_QWEN, **{
+    "ablit": dict(_QWEN27, **{
         "label": "Qwen3.8-27B abliterated",
         "repo": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
         "prefix": "Huihui-Qwen3.8-27B-abliterated",
         "alias": "qwen3.8-27b-abliterated",
         "uncensored": True,
-        "params": "27B",
-        "kv_bytes": 34816,
-        "state_mib": 160,
-        "max_ctx": 262144,
-        "mtp_heads": QWEN_MTP_HEADS,
-        "mmproj": QWEN_MMPROJ,
         "quants": [(n, b) for n, _, b in QUANTS_27B],
-        "min_quality": 5,
-        "rank": 3,
     }),
     # --- smaller families, for cards a 27B has no business on -------
     #
@@ -267,43 +275,21 @@ MODELS = {
     # text-only: the GGUF repos ship no mmproj and no MTP head, so
     # vision and the speculative-decoding speedup are unavailable
     # regardless of card.
-    "9b": dict(_QWEN, **{
+    "9b": dict(_DISTILL, **{
         "label": "Qwen3.8-9B distill",
         "repo": "empero-ai/Qwen3.8-9B-Distill-GGUF",
         "prefix": "Qwen3.8-9B",
         "alias": "qwen3.8-9b",
         "params": "9B",
-        "kv_bytes": 17408,      # 8 full-attn layers
-        "state_mib": 64,        # 24 linear layers, narrower state
-        "max_ctx": 262144,
-        "third_party": True,
-        "quants": [
-            ("Q8_0",   9786060096),
-            ("Q6_K",   7558901056),
-            ("Q5_K_M", 6642543936),
-            ("Q4_K_M", 5780090176),
-        ],
-        "min_quality": 3,       # Q4_K_M; the whole ladder is usable
-        "rank": 2,
+        "quants": [(n, a) for n, a, _ in QUANTS_DISTILL],
     }),
-    "4b": dict(_QWEN, **{
+    "4b": dict(_DISTILL, **{
         "label": "Qwen3.8-4B distill",
         "repo": "empero-ai/Qwen3.8-4B-Distill-GGUF",
         "prefix": "Qwen3.8-4B",
         "alias": "qwen3.8-4b",
         "params": "4B",
-        "kv_bytes": 17408,
-        "state_mib": 64,
-        "max_ctx": 262144,
-        "third_party": True,
-        "quants": [
-            ("Q8_0",   4610579744),
-            ("Q6_K",   3563027744),
-            ("Q5_K_M", 3161425184),
-            ("Q4_K_M", 2783446304),
-        ],
-        "min_quality": 3,
-        "rank": 1,
+        "quants": [(n, b) for n, _, b in QUANTS_DISTILL],
     }),
 }
 
@@ -363,16 +349,21 @@ MODELS = {
 # later. Tool calls are most of what Cursor sends.
 GEMMA_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0"
 
-
-def _gemma_extras(repo, stem, mtp_bytes, mmproj_bytes):
-    """The MTP head at the repo root (the Q8_0 one) and the F16
-    projector, renamed so it cannot collide with Qwen's."""
-    return {
-        "mtp_heads": {"q8_0": _extra(repo, "mtp-%s.gguf" % stem, mtp_bytes)},
-        "mmproj": {"f16": _extra(repo, "mmproj-F16.gguf", mmproj_bytes,
-                                 local="mmproj-%s-F16.gguf" % stem)},
-    }
-
+# One ladder for every Gemma 4 size. The 26B-A4B's IQ4_XS is unsloth's
+# UD-IQ4_XS; _gemma renames it.
+GEMMA_QUANTS = [
+    # (name, 31B, 26B-A4B, 12B, E4B bytes)
+    ("UD-Q8_K_XL", 35020041152, 27636232928, 13637327680, 8711507072),
+    ("Q8_0",       32635677632, 26859861728, 12669647680, 8192953472),
+    ("UD-Q6_K_XL", 27521338304, 23295391456, 10685012800, 7457762432),
+    ("UD-Q5_K_XL", 21890429888, 21217769184,  8606021440, 6656154752),
+    ("UD-Q4_K_XL", 18822970304, 17010980576,  7366423360, 5126306944),
+    ("IQ4_XS",     16372460480, 13597177568,  6375734080, 4715416704),
+    ("UD-Q3_K_XL", 15380222912, 12907280096,  6022684480, 4588440704),
+    ("UD-IQ3_XXS", 11837782976, 11416548832,  4639716160, 3717115008),
+    ("UD-Q2_K_XL", 11774991296, 10546934240,  4661419840, 3757419648),
+    ("UD-IQ2_M",   10752820160, 10014755296,  4213353280, 3545083008),
+]
 
 _GEMMA = {
     "group": "gemma",
@@ -384,119 +375,54 @@ _GEMMA = {
     "reasoning": "on",
     "min_build": 11059,
     "min_quality": 5,       # IQ4_XS-class, as for the Qwen 27B
+    "max_ctx": 262144,
 }
 
+
+def _gemma(stem, params, mtp_bytes, mmproj_bytes, column, rename={},
+           **fields):
+    """One Gemma 4 size from unsloth/<stem>-GGUF: its quants from
+    `column` of GEMMA_QUANTS, the MTP head at the repo root (the Q8_0
+    one) and the F16 projector, renamed so it cannot collide with
+    Qwen's."""
+    repo = "unsloth/%s-GGUF" % stem
+    return dict(
+        _GEMMA, label="Gemma 4 " + params, repo=repo, prefix=stem,
+        alias="gemma-4-" + params.lower(), params=params,
+        quants=[(rename.get(row[0], row[0]), row[column])
+                for row in GEMMA_QUANTS],
+        mtp_heads={"q8_0": _extra(repo, "mtp-%s.gguf" % stem, mtp_bytes)},
+        mmproj={"f16": _extra(repo, "mmproj-F16.gguf", mmproj_bytes,
+                              local="mmproj-%s-F16.gguf" % stem)},
+        **fields)
+
+
 MODELS.update({
-    "gemma-31b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 31B",
-        "repo": "unsloth/gemma-4-31B-it-GGUF",
-        "prefix": "gemma-4-31B-it",
-        "alias": "gemma-4-31b",
-        "params": "31B",
-        "kv_bytes": 53760,
-        "draft_ctx_bytes": 10240,
-        "state_mib": 850,
-        "max_ctx": 262144,
-        "quants": [
-            ("UD-Q8_K_XL", 35020041152),
-            ("Q8_0",       32635677632),
-            ("UD-Q6_K_XL", 27521338304),
-            ("UD-Q5_K_XL", 21890429888),
-            ("UD-Q4_K_XL", 18822970304),
-            ("IQ4_XS",     16372460480),
-            ("UD-Q3_K_XL", 15380222912),
-            ("UD-IQ3_XXS", 11837782976),
-            ("UD-Q2_K_XL", 11774991296),
-            ("UD-IQ2_M",   10752820160),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it",
-                       514687104, 1198957024))),
-    "gemma-26b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 26B-A4B",
-        "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
-        "prefix": "gemma-4-26B-A4B-it",
-        "alias": "gemma-4-26b-a4b",
-        "params": "26B-A4B",
-        "kv_bytes": 17024,
-        "draft_ctx_bytes": 6144,
-        "state_mib": 213,
-        "max_ctx": 262144,
-        "quants": [
-            ("UD-Q8_K_XL", 27636232928),
-            ("Q8_0",       26859861728),
-            ("UD-Q6_K_XL", 23295391456),
-            ("UD-Q5_K_XL", 21217769184),
-            ("UD-Q4_K_XL", 17010980576),
-            ("UD-IQ4_XS",  13597177568),
-            ("UD-Q3_K_XL", 12907280096),
-            ("UD-IQ3_XXS", 11416548832),
-            ("UD-Q2_K_XL", 10546934240),
-            ("UD-IQ2_M",   10014755296),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-26B-A4B-it-GGUF",
-                       "gemma-4-26B-A4B-it", 461766816, 1193058784))),
+    "gemma-31b": _gemma("gemma-4-31B-it", "31B", 514687104, 1198957024, 1,
+                        kv_bytes=53760, draft_ctx_bytes=10240,
+                        state_mib=850),
+    "gemma-26b": _gemma("gemma-4-26B-A4B-it", "26B-A4B", 461766816,
+                        1193058784, 2, rename={"IQ4_XS": "UD-IQ4_XS"},
+                        kv_bytes=17024, draft_ctx_bytes=6144, state_mib=213),
     # unsloth spells this one in lower case, repo and files alike.
-    "gemma-12b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 12B",
-        "repo": "unsloth/gemma-4-12b-it-GGUF",
-        "prefix": "gemma-4-12b-it",
-        "alias": "gemma-4-12b",
-        "params": "12B",
-        "kv_bytes": 12800,
-        "draft_ctx_bytes": 4096,
-        "state_mib": 340,
-        "max_ctx": 262144,
-        "quants": [
-            ("UD-Q8_K_XL", 13637327680),
-            ("Q8_0",       12669647680),
-            ("UD-Q6_K_XL", 10685012800),
-            ("UD-Q5_K_XL",  8606021440),
-            ("UD-Q4_K_XL",  7366423360),
-            ("IQ4_XS",      6375734080),
-            ("UD-Q3_K_XL",  6022684480),
-            ("UD-IQ3_XXS",  4639716160),
-            ("UD-Q2_K_XL",  4661419840),
-            ("UD-IQ2_M",    4213353280),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it",
-                       465109248, 175115840))),
+    "gemma-12b": _gemma("gemma-4-12b-it", "12B", 465109248, 175115840, 3,
+                        kv_bytes=12800, draft_ctx_bytes=4096,
+                        state_mib=340),
     # Offered, never suggested -- not even to someone running Gemma on
     # a card too small for the 12B, nor by the benchmark. It scores 42%
     # on Tau2 to the 31B's 77%, and tool calls are the job.
-    "gemma-e4b": dict(_GEMMA, **dict({
-        "label": "Gemma 4 E4B",
-        "suggest": False,
-        "repo": "unsloth/gemma-4-E4B-it-GGUF",
-        "prefix": "gemma-4-E4B-it",
-        "alias": "gemma-4-e4b",
-        "params": "E4B",
-        "kv_bytes": 14848,
-        "draft_ctx_bytes": 6144,
-        "state_mib": 32,
-        "max_ctx": 131072,
+    "gemma-e4b": _gemma(
+        "gemma-4-E4B-it", "E4B", 98653248, 990372672, 4, suggest=False,
+        kv_bytes=14848, draft_ctx_bytes=6144, state_mib=32, max_ctx=131072,
         # The per-layer embedding table, at the precision each quant
         # stores it: Q8_0, Q5_K or Q4_K.
-        "host_bytes": {
+        host_bytes={
             "UD-Q8_K_XL": 2994733056, "Q8_0": 2994733056,
             "UD-Q6_K_XL": 2994733056, "UD-Q5_K_XL": 2994733056,
             "UD-Q4_K_XL": 1937768448, "IQ4_XS": 1937768448,
             "UD-Q3_K_XL": 1937768448, "UD-IQ3_XXS": 1585446912,
             "UD-Q2_K_XL": 1585446912, "UD-IQ2_M": 1585446912,
-        },
-        "quants": [
-            ("UD-Q8_K_XL", 8711507072),
-            ("Q8_0",       8192953472),
-            ("UD-Q6_K_XL", 7457762432),
-            ("UD-Q5_K_XL", 6656154752),
-            ("UD-Q4_K_XL", 5126306944),
-            ("IQ4_XS",     4715416704),
-            ("UD-Q3_K_XL", 4588440704),
-            ("UD-IQ3_XXS", 3717115008),
-            ("UD-Q2_K_XL", 3757419648),
-            ("UD-IQ2_M",   3545083008),
-        ],
-    }, **_gemma_extras("unsloth/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it",
-                       98653248, 990372672))),
+        }),
 })
 
 # --- Inkling 2 Mini: opt-in --------------------------------------
@@ -595,7 +521,7 @@ MODELS.update({
 # them, and 144K on 32 GB; see set_backend below.
 #
 # No drafter. ggml-org ships no draft head; unsloth ships a DSpark
-# drafter (see NOTES.md). Until 2026-12 kiln ran llama.cpp's ngram-mod
+# drafter (see docs/NOTES.md). Until 2026-12 kiln ran llama.cpp's ngram-mod
 # speculation, which drafts from text already in the context: it paid
 # only where the answer repeats that text. Measured twice on the 5090
 # against no drafter (b12973, 144K plan, 2026-12-05/06): a
@@ -622,53 +548,96 @@ MODELS.update({
 INKLING_SAMPLING = "--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0"
 INKLING_REPO = "ggml-org/Inkling-2-Mini-GGUF"
 
+# What both Inkling builds share: everything but where the weights
+# come from and what they are called.
+_INKLING = {
+    "group": "inkling",
+    "params": "26B-A3B",
+    "uncensored": False,
+    "kv_bytes": 17408,
+    # On CUDA. Every other backend still builds the bias in full.
+    "ubatch": 1024,
+    "ubatch_ctx_bytes": 10,
+    "non_cuda": {"ubatch": 256, "ubatch_ctx_bytes": 200},
+    "state_mib": 176,
+    "max_ctx": 262144,
+    "draft_mib": 0,
+    "draft_ctx_bytes": 0,
+    "spec_n_max": 3,
+    "effort": "medium",
+    "sampling": INKLING_SAMPLING,
+    "reasoning": "",
+    "min_build": 12942,
+    "mtp_heads": {},
+    # Already named for the model, so nothing collides.
+    "mmproj": {
+        "bf16": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-BF16.gguf",
+                       641805984),
+        "q8_0": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-Q8_0.gguf",
+                       345910944),
+    },
+    "quants": [
+        ("Q8_0",   27820099264),
+        # 4-bit experts in layers 0-19, everything else Q8_0.
+        ("IQ4_NL", 17627940768),
+    ],
+    "min_quality": 1,       # IQ4_NL; both are usable
+}
+
+# --- Inkling 2 Mini abliterated ----------------------------------
+#
+# mrfakename's directional ablation, chosen for the reason huihui-ai
+# was for Qwen: its Q8_0 and IQ4_NL are ggml-org's own two files with
+# the edit applied in place. Only the 34 edited tensors were
+# requantized, each to its original type, and nothing else changed.
+# So the byte sizes equal the stock ones (both builds take the quants
+# in _INKLING), and read 2026-11-23 (repo commit 686fa05) the header
+# of each matched ggml-org's: every metadata key, the chat template,
+# and the whole tensor table (name, shape, type and offset). The
+# arithmetic and launch flags above apply unchanged.
+#
+# The edit removes one refusal direction from the residual-stream
+# writes: attn_output on layers 8-23 and the expert down-projections
+# on 6-23, so it reaches every pass of the looped core. Layers 0-5,
+# the router, the loop controllers, the embeddings and the vision
+# projector are untouched. Its projectors are byte-identical to
+# ggml-org's (same sha256), so both builds load the same two files
+# from INKLING_REPO, and whichever build is fetched second downloads
+# weights only.
+#
+# Publisher's own numbers, Q8_0, greedy, 100 held-out harmful
+# prompts: refusals 100 -> 1 in chat and 76 -> 0 in think mode, with
+# a first-token KL of 0.116 on harmless prompts. Nobody has measured
+# its coding or tool calling. The repo's UD quants are left out: they
+# keep the experts in NVFP4 and need llama.cpp #32704.
+INKLING_ABLIT_REPO = "mrfakename/Inkling-2-Mini-abliterated-GGUF"
+
 MODELS.update({
-    "inkling-mini": {
-        "group": "inkling",
+    "inkling-mini": dict(_INKLING, **{
         "label": "Inkling 2 Mini",
         "repo": INKLING_REPO,
         "prefix": "Inkling-2-Mini",
         "alias": "inkling-2-mini",
-        "params": "26B-A3B",
-        "uncensored": False,
-        "kv_bytes": 17408,
-        # On CUDA. Every other backend still builds the bias in full.
-        "ubatch": 1024,
-        "ubatch_ctx_bytes": 10,
-        "non_cuda": {"ubatch": 256, "ubatch_ctx_bytes": 200},
-        "state_mib": 176,
-        "max_ctx": 262144,
-        "draft_mib": 0,
-        "draft_ctx_bytes": 0,
-        "spec_n_max": 3,
-        "effort": "medium",
-        "sampling": INKLING_SAMPLING,
-        "reasoning": "",
-        "min_build": 12942,
-        "mtp_heads": {},
-        # Already named for the model, so nothing collides.
-        "mmproj": {
-            "bf16": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-BF16.gguf",
-                           641805984),
-            "q8_0": _extra(INKLING_REPO, "mmproj-Inkling-2-Mini-Q8_0.gguf",
-                           345910944),
-        },
-        "quants": [
-            ("Q8_0",   27820099264),
-            # 4-bit experts in layers 0-19, everything else Q8_0.
-            ("IQ4_NL", 17627940768),
-        ],
-        "min_quality": 1,       # IQ4_NL; both are usable
-    },
+    }),
+    # Its prefix starts with the stock one, so anything that finds a
+    # family by file name must match the longer prefix first, as
+    # family_of does, and never glob Inkling-2-Mini-*.
+    "inkling-mini-ablit": dict(_INKLING, **{
+        "label": "Inkling 2 Mini abliterated",
+        "repo": INKLING_ABLIT_REPO,
+        "prefix": "Inkling-2-Mini-abliterated",
+        "alias": "inkling-2-mini-abliterated",
+        "uncensored": True,
+    }),
 })
 
-# --- Qwen4: opt-in -----------------------------------------------
+# --- Qwen4: kiln's pick on 32 GB and up --------------------------
 #
 # Qwen4-35B-A3B (Apache-2.0, released 2026-12-03): a 35B mixture of
 # experts with 3B active, 8 of 256 experts plus a shared one, a 1-layer
-# MTP head, vision, and a 1M native window. Opt-in like Gemma and
-# Inkling: in no FAMILY_ORDER, so it runs when named: kiln start
-# qwen4-35b.
+# MTP head, vision, and a 1M native window. recommend() picks it first
+# on CUDA wherever it clears the context bar (QWEN4_ORDER), which is
+# 32 GB and up; below that, and off CUDA, Qwen3.8 is the pick.
 #
 # From ggml-org's repo, as reconverted on 2026-12-04: Q8_0 and Q4_K,
 # without an imatrix, the n-gram table at IQ4_NL, the small non-expert
@@ -696,7 +665,7 @@ MODELS.update({
 # on demand (--lazy-mode auto, for tensors over 4 GiB). So it is
 # host_bytes, and costs neither VRAM nor much resident RAM: the first
 # 8K prompt brought about 200 MiB of the files back into the page
-# cache. Evicting them left no lasting slowdown (NOTES.md).
+# cache. Evicting them left no lasting slowdown (docs/NOTES.md).
 #
 # The compute buffer grows with context, from the indexer's scores
 # over every cached token: 4,003 B per token at ubatch 512, 5,837 at
@@ -748,14 +717,14 @@ MODELS.update({
 # x1.11 (a noisy block), x1.076, x1.023 and x1.03, a replayed
 # tool-call session up to 2.5% faster, and no VRAM to tell apart. At
 # temperature 1 both match no drafter on a coarse digit test (two
-# blocks pooled; NOTES.md); tool calls, vision and a 191K-token needle passed at 2. Measured on CUDA
+# blocks pooled; docs/NOTES.md); tool calls, vision and a 191K-token needle passed at 2. Measured on CUDA
 # only: other backends keep 3, as does the abliterated build, which
 # was measured at 3.
 #
 # Sampling: Qwen's thinking-mode values, as for Qwen3.8. The template
 # thinks by default (reasoning_effort "high") and knows xhigh, high,
 # low and off; llama-server answers 400 to "medium", "minimal" or
-# "max". kiln leaves the default; see NOTES.md for the timings.
+# "max". kiln leaves the default; see docs/NOTES.md for the timings.
 #
 # min_build: b13005. #33626 (b12969) is the first build that loads it;
 # #33702 (b13004) and #33778 (b13005) fix the MTP head, which drafts
@@ -950,14 +919,21 @@ _CUDA_SIZING = {fid: {k: fam[k] for k in fam["non_cuda"]}
 
 def set_backend(cuda):
     """Set every family up for CUDA (True) or any other backend (False)."""
+    global ON_CUDA
+    ON_CUDA = cuda
     for fid, cuda_values in _CUDA_SIZING.items():
         MODELS[fid].update(cuda_values if cuda else MODELS[fid]["non_cuda"])
 
 
 set_backend(backend_is_cuda())
 
-# Order families are tried in: best first. Only these are ever picked
-# for you.
+# Qwen4 leads every list kiln prints: the TUI, the status boards,
+# OpenCode and pi follow the registry's order. The others keep theirs.
+for _fid in [f for f in MODELS if MODELS[f]["group"] != "qwen4"]:
+    MODELS[_fid] = MODELS.pop(_fid)
+
+# Order families are tried in: best first. Only these, and Qwen4
+# before them (see recommend), are ever picked for you.
 FAMILY_ORDER = ["base", "9b", "4b"]
 
 # Which families a sibling may be suggested from. Running a family
@@ -973,11 +949,12 @@ SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
 
 # The family `kiln start` runs when none is named and several are on
 # disk: best first, so it is the one you would have picked by hand.
-# Qwen3.8 first: Gemma, Inkling and Qwen4 are opt-in, so each runs on
-# its own only when it is all there is.
-DISK_ORDER = ["base", "ablit", "9b", "4b",
+# Qwen4 first, then Qwen3.8. Gemma and Inkling are opt-in, so each
+# runs on its own only when it is all there is.
+DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
+              "base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-              "inkling-mini", "qwen4-35b", "qwen4-35b-ablit"]
+              "inkling-mini", "inkling-mini-ablit"]
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README
@@ -994,9 +971,8 @@ TIERS = [
 
 
 def mib(nbytes):
-    """Bytes to MiB, rounded. Matches probe_hardware.ps1's
-    [int](Length/1MB) so the two agree to the byte on files both
-    have measured -- this repo's numbers were validated with that
+    """Bytes to MiB, rounded, as the old PowerShell sizer did with
+    [int](Length/1MB) -- this repo's numbers were validated with that
     rounding and there is no reason to shift them now."""
     return int(round(nbytes / MIB))
 
@@ -1099,11 +1075,11 @@ def detect_cores():
         except OSError:
             pass
     elif os.name == "nt":
-        out = _run(["powershell", "-NoProfile", "-Command",
-                    "(Get-CimInstance Win32_Processor |"
-                    " Measure-Object -Property NumberOfCores -Sum).Sum"])
-        if out and out.strip().isdigit():
-            return int(out.strip())
+        # Asked of kernel32 directly. Get-CimInstance through PowerShell
+        # gave the same number but took 1.3 s, on every start and status.
+        cores = _windows_cores()
+        if cores:
+            return cores
 
     # Fall back to half the logical count rather than the whole of it.
     logical = os.cpu_count() or 2
@@ -1124,11 +1100,78 @@ def detect_ram_mib():
         except OSError:
             pass
     elif os.name == "nt":
-        out = _run(["powershell", "-NoProfile", "-Command",
-                    "(Get-CimInstance Win32_ComputerSystem)"
-                    ".TotalPhysicalMemory"])
-        if out and out.strip().isdigit():
-            return mib(int(out.strip()))
+        total = _windows_ram_bytes()
+        if total:
+            return mib(total)
+    return 0
+
+
+def _windows_cores():
+    """Physical cores from GetLogicalProcessorInformationEx, or 0 when
+    it will not say. It returns one record per core across every
+    processor group, so a machine past 64 logical processors counts in
+    full."""
+    try:
+        import ctypes
+        import struct
+        from ctypes import wintypes
+        # A handle of our own: argtypes set on the shared ctypes.windll
+        # one would change the call for everything else in the process.
+        kernel32 = ctypes.WinDLL("kernel32")
+        info = kernel32.GetLogicalProcessorInformationEx
+        info.argtypes = [ctypes.c_int, ctypes.c_void_p,
+                         ctypes.POINTER(wintypes.DWORD)]
+        info.restype = wintypes.BOOL
+        core = 0   # RelationProcessorCore
+        size = wintypes.DWORD(0)
+        # Without a buffer the call fails, but it says how big one to pass.
+        info(core, None, ctypes.byref(size))
+        if not size.value:
+            return 0
+        buf = ctypes.create_string_buffer(size.value)
+        if not info(core, buf, ctypes.byref(size)):
+            return 0
+        # The records vary in length. Each starts with two DWORDs, its
+        # relationship and its own size, which is the step to the next.
+        raw, count, off = buf.raw[:size.value], 0, 0
+        while off + 8 <= len(raw):
+            relation, step = struct.unpack_from("<II", raw, off)
+            if not step:
+                break
+            if relation == core:
+                count += 1
+            off += step
+        return count
+    except Exception:  # noqa: BLE001 -- the caller falls back to an estimate
+        return 0
+
+
+def _windows_ram_bytes():
+    """Total physical memory from GlobalMemoryStatusEx, or 0 when it will
+    not say. The same figure as Win32_ComputerSystem.TotalPhysicalMemory."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD),
+                        ("dwMemoryLoad", wintypes.DWORD),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        status = MemoryStatusEx()
+        # The call refuses a structure whose length is not filled in.
+        status.dwLength = ctypes.sizeof(status)
+        kernel32 = ctypes.WinDLL("kernel32")
+        if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return status.ullTotalPhys
+    except Exception:  # noqa: BLE001 -- 0 is "no idea", which callers handle
+        pass
     return 0
 
 
@@ -1209,11 +1252,7 @@ def weights_files(fam, quant):
     comes last, because it is the one the start scripts look for: it
     holds only metadata, so with it first an interrupted download would
     look complete."""
-    n = fam.get("split", 1)
-    if n == 1:
-        return [weights_file(fam, quant)]
-    parts = ["%s-%s-%05d-of-%05d.gguf" % (fam["prefix"], quant, i, n)
-             for i in range(1, n + 1)]
+    parts = parts_of(weights_file(fam, quant))
     return parts[1:] + parts[:1]
 
 
@@ -1351,10 +1390,10 @@ def _roomiest(vram_mib, family_ids):
     return roomiest
 
 
-def recommend(vram_mib, allow_third_party=True, family=None, quant=None,
-              order=None):
+def recommend(vram_mib, family=None, quant=None, order=None):
     """What this machine should download and run. `order` is the
-    families to choose from, best first; FAMILY_ORDER unless given."""
+    families to choose from, best first; unless given, Qwen4 where it
+    clears the bar on CUDA, then FAMILY_ORDER."""
     if family:
         # The same two fallbacks as below, within this family only.
         plan = plan_for(vram_mib, family, quant)
@@ -1368,8 +1407,17 @@ def recommend(vram_mib, allow_third_party=True, family=None, quant=None,
             plan["forced"] = True
         return plan
 
-    families = [f for f in (order or FAMILY_ORDER)
-                if allow_third_party or not MODELS[f].get("third_party")]
+    # Qwen4 only where it clears the bar at its own quality floor, so a
+    # card it does not fit gets exactly the Qwen3.8 plan it got before.
+    # Only on CUDA: that is where it was tuned and measured, and nobody
+    # has loaded it on Metal or Vulkan for kiln yet.
+    if order is None and ON_CUDA:
+        for fam_id in QWEN4_ORDER:
+            plan = plan_for(vram_mib, fam_id)
+            if plan:
+                return plan
+
+    families = order or FAMILY_ORDER
 
     # Best family first. Dropping a family is the largest sacrifice
     # available, so it only happens when nothing in the current one
@@ -1399,36 +1447,36 @@ def emit(pairs):
         print("%s=%s" % (k, v))
 
 
-def cmd_detect(args):
-    vram, name, vendor = detect_gpu()
-    tid, tlabel = tier_for(vram)
-    emit([
+def detect_rows():
+    vram, name, _ = detect_gpu()
+    return [
         ("PROBED", 1 if vram else 0),
         ("VRAM_MIB", vram),
         ("GPU_NAME", name),
-        ("GPU_VENDOR", vendor),
         ("CORES", detect_cores()),
         ("RAM_MIB", detect_ram_mib()),
-        ("FREE_DISK_MIB", detect_free_disk_mib(args.disk_path)),
-        ("TIER", tid),
-        ("TIER_LABEL", tlabel),
-    ])
+        ("TIER_LABEL", tier_for(vram)[1]),
+    ]
+
+
+def cmd_detect(args):
+    emit(detect_rows())
     return 0
 
 
 def cmd_recommend(args):
-    vram = args.vram if args.vram else detect_gpu()[0]
-    _, name, _ = detect_gpu() if not args.vram else (0, "", "")
-    tid, tlabel = tier_for(vram)
+    emit(recommend_rows(args))
+    return 0
 
-    plan = recommend(vram, allow_third_party=not args.no_third_party,
-                     family=args.family, quant=args.quant)
+
+def recommend_rows(args):
+    vram, name = (args.vram, "") if args.vram else detect_gpu()[:2]
+    plan = recommend(vram, family=args.family, quant=args.quant)
 
     rows = [
         ("PROBED", 1 if vram else 0),
         ("VRAM_MIB", vram),
-        ("TIER", tid),
-        ("TIER_LABEL", tlabel),
+        ("TIER_LABEL", tier_for(vram)[1]),
         ("CORES", detect_cores()),
     ]
     if name:
@@ -1440,8 +1488,7 @@ def cmd_recommend(args):
         rows.append(("REC_OK", 0))
         rows.append(("REC_REASON",
                      "no-gpu" if not vram else "does-not-fit"))
-        emit(rows)
-        return 0
+        return rows
 
     fam = MODELS[plan["family"]]
     none = Extra("", "", "", 0)
@@ -1454,11 +1501,7 @@ def cmd_recommend(args):
         ("REC_FAMILY", plan["family"]),
         ("REC_LABEL", fam["label"]),
         ("REC_REPO", fam["repo"]),
-        ("REC_PREFIX", fam["prefix"]),
-        ("REC_ALIAS", fam["alias"]),
-        ("REC_PARAMS", fam["params"]),
         ("REC_QUANT", plan["quant"]),
-        ("REC_QUANT_GB", "%.1f" % (plan["quant_bytes"] / 1e9)),
         ("REC_CTX", plan["ctx"]),
         # _FILE is the name in the repo, _LOCAL the name in models/.
         ("REC_MTP", plan["mtp"] or ""),
@@ -1473,9 +1516,76 @@ def cmd_recommend(args):
         ("REC_TOTAL_GB", "%.1f" % (total / 1e9)),
         ("REC_BELOW_MIN", 1 if plan.get("below_min") else 0),
         ("REC_BELOW_QUALITY", 1 if plan.get("below_quality") else 0),
-        ("REC_MIN_CTX", MIN_CTX),
     ]
-    emit(rows)
+    return rows
+
+
+# `kiln hardware`: (label, label colour, value colour, value) per key,
+# in the order --detect and --recommend print them. The colours are
+# lib_ui.bat's, used with --color; None is uncoloured. A note row
+# shows only when its key is 1.
+REPORT_ROWS = {
+    "GPU_NAME": ("GPU", 90, 97, "%s"),
+    "VRAM_MIB": ("VRAM", 90, None, "%s MiB"),
+    "CORES": ("cores", 90, None, "%s physical"),
+    "RAM_MIB": ("RAM", 90, None, "%s MiB"),
+    "TIER_LABEL": ("profile", 90, 97, "%s"),
+    "REC_LABEL": ("model", 90, 97, "%s"),
+    "REC_QUANT": ("quant", 90, 92, "%s"),
+    "REC_CTX": ("context", 90, None, "%s tokens"),
+    "REC_MTP": ("MTP head", 90, None, "%s"),
+    "REC_MMPROJ": ("vision", 90, None, "%s"),
+    "REC_TOTAL_GB": ("download", 90, None, "~%s GB"),
+    "REC_THIRD_PARTY": ("note", 93, None,
+                        "third-party distill, not a Qwen release"),
+    "REC_BELOW_MIN": ("note", 93, None,
+                      "below the context kiln aims for; it will still load"),
+    "REC_BELOW_QUALITY": ("note", 93, None, "a low-bit quant, below the "
+                          "quality floor; expect weaker output"),
+    "REC_REASON": ("no fit", 91, None, "%s"),
+}
+
+
+def cmd_report(args):
+    """What `kiln hardware` prints: this machine, then what it should
+    run, worded as kiln.sh (unix) or kiln.bat (windows) always has.
+    kiln.sh skips an empty GPU name and says "off" for no MTP head or
+    projector; kiln.bat prints them empty."""
+    win = args.report == "windows"
+
+    def c(code):
+        return "\033[%dm" % code if args.color and code is not None else ""
+
+    rule = " %s%s%s" % (c(90), "-" * 60, c(0))
+    if not win:
+        print()
+    for title, rec, rows in (("This machine", False, detect_rows()),
+                             ("What it should run", True,
+                              recommend_rows(args))):
+        print(" %s%s%s" % (c(97), title, c(0)))
+        print(rule)
+        for k, v in rows:
+            if k not in REPORT_ROWS or k.startswith("REC_") != rec:
+                continue
+            label, lc, vc, fmt = REPORT_ROWS[k]
+            v = str(v)
+            if label == "note":
+                if v != "1":
+                    continue
+            elif not win and k == "GPU_NAME" and not v:
+                continue
+            elif not win and k in ("REC_MTP", "REC_MMPROJ"):
+                v = v or "off"
+            val = fmt % v if "%s" in fmt else fmt
+            print("  %s%-11s%s %s%s%s" % (c(lc), label, c(0), c(vc), val,
+                                         c(0) if vc else ""))
+        print(rule)
+        print()
+    print(" %s%s   downloads exactly this%s"
+          % (c(90), "kiln get" if win else "./kiln.sh get", c(0)))
+    print(" %sSet KILN_MIN_CTX to trade context against quant quality.%s"
+          % (c(90), c(0)))
+    print()
     return 0
 
 
@@ -1511,8 +1621,7 @@ def cmd_size_model(args):
     mtp_mib = mib(os.path.getsize(args.mtp)) if args.mtp and os.path.isfile(args.mtp) else 0
     mm_mib = mib(os.path.getsize(args.mmproj)) if args.mmproj and os.path.isfile(args.mmproj) else 0
 
-    ctx = fam_context(fam, vram, weights, mtp_mib, mm_mib, args.max_ctx)
-    tid, tlabel = tier_for(vram)
+    ctx = fam_context(fam, vram, weights, mtp_mib, mm_mib)
 
     rows = [
         ("PROBED", 1 if vram else 0),
@@ -1521,9 +1630,7 @@ def cmd_size_model(args):
         ("CTX", ctx),
         ("WEIGHTS_MIB", weights),
         ("FAMILY", fam_id),
-        ("KV_BYTES", ctx_bytes(fam)),
-        ("TIER", tid),
-        ("TIER_LABEL", tlabel),
+        ("TIER_LABEL", tier_for(vram)[1]),
     ]
 
     # Would this machine have chosen a different QUANT of the same
@@ -1536,34 +1643,31 @@ def cmd_size_model(args):
     # nagging about it every launch would train the user to ignore
     # the line that matters.
     best = plan_for(vram, fam_id) if vram else None
-    if best:
+    # When nothing in this family clears the bar on this card, that IS
+    # worth crossing families for, so point at the one that does: a
+    # sibling that clears the bar, else whatever kiln would pick on its
+    # own.
+    alt = best or vram and (
+        next((p for p in (plan_for(vram, f)
+                          for f in SIBLINGS.get(fam["group"], ())) if p),
+             None) or recommend(vram))
+    if alt and (alt is best or alt["family"] != fam_id):
         rows += [
             # Exact, not a substring: Q6_K is inside UD-Q6_K_XL.
-            ("REC_SAME", 1 if base == weights_file(fam, best["quant"])
-             else 0),
-            ("REC_FAMILY", fam_id),
-            ("REC_QUANT", best["quant"]),
-            ("REC_CTX", best["ctx"]),
-            ("REC_MTP", best["mtp"] or ""),
+            ("REC_SAME", int(alt is best
+                             and base == weights_file(fam, best["quant"]))),
+            ("REC_FAMILY", alt["family"]),
+            ("REC_QUANT", alt["quant"]),
+            ("REC_CTX", alt["ctx"]),
+            ("REC_MTP", alt["mtp"] or ""),
         ]
-    elif vram:
-        # Nothing in this family clears the bar on this card. That IS
-        # worth crossing families for, so point at the one that does:
-        # a sibling that clears the bar, else whatever kiln would pick
-        # on its own.
-        alt = next((p for p in (plan_for(vram, f)
-                                for f in SIBLINGS.get(fam["group"], ()))
-                    if p), None) or recommend(vram)
-        if alt and alt["family"] != fam_id:
-            rows += [
-                ("REC_SAME", 0),
-                ("REC_FAMILY", alt["family"]),
-                ("REC_QUANT", alt["quant"]),
-                ("REC_CTX", alt["ctx"]),
-                ("REC_MTP", alt["mtp"] or ""),
-            ]
     emit(rows)
     return 0
+
+
+# Older names for the Qwen3.8 variants, still taken wherever one is named.
+VARIANT_ALIASES = {"stock": "base", "abliterated": "ablit",
+                   "9B": "9b", "4B": "4b"}
 
 
 def cmd_variant(args):
@@ -1571,10 +1675,7 @@ def cmd_variant(args):
     from the registry. Those two keep a hardcoded base/ablit copy as
     a no-Python fallback, but every other family is only defined
     here, so there is one place to add the next one."""
-    fam_id = args.variant
-    aliases = {"stock": "base", "abliterated": "ablit",
-               "9B": "9b", "4B": "4b"}
-    fam_id = aliases.get(fam_id, fam_id)
+    fam_id = VARIANT_ALIASES.get(args.variant, args.variant)
     if fam_id not in MODELS:
         print("ERROR=unknown-variant", file=sys.stderr)
         return 1
@@ -1611,9 +1712,6 @@ def cmd_variant(args):
         ("V_MIN_BUILD", fam["min_build"]),
         # --ubatch-size, or empty for the start script's own.
         ("V_UBATCH", fam.get("ubatch") or ""),
-        # --spec-type for model-free speculation when there is no MTP
-        # head, or empty.
-        ("V_NGRAM", fam.get("ngram", "")),
         # --reasoning-effort, the chat template's default level, or
         # empty to leave the template's own.
         ("V_EFFORT", fam.get("effort", "")),
@@ -1625,7 +1723,7 @@ def llama_build(exe):
     """The build number of a llama-server binary, or 0 if it cannot be
     read. Newer builds print "version: 0.4.0-dev (build 10901, commit
     ...)", older ones "version: 9431 (94ca829b6)". Never match a bare
-    "build": the "built with Clang" line would answer -- see NOTES.md."""
+    "build": the "built with Clang" line would answer -- see docs/NOTES.md."""
     # Not _run: --version prints to stderr, which that does not keep.
     try:
         proc = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL,
@@ -1650,6 +1748,47 @@ def on_disk(fam_id, models_dir=MODELS_DIR):
     return next((q for q, _ in fam["quants"]
                  if all(os.path.isfile(os.path.join(models_dir, f))
                         for f in weights_files(fam, q))), "")
+
+
+def _extras(fam):
+    """The local names of a family's MTP heads and projectors."""
+    return [x.local for x in list(fam["mtp_heads"].values())
+            + list(fam["mmproj"].values())]
+
+
+def removable(fam_id, models_dir=MODELS_DIR):
+    """What `kiln rm` deletes for a family, as (names, kept), both names
+    in models_dir.
+
+    names: every part of every quant of it there is, complete or not,
+    part 1 of each first: kiln rm stops at the first file that will not
+    go, so a model that still starts keeps every part. Then each MTP head and
+    projector it lists, unless another family that lists the same file
+    still has a quant on disk. kept: those, as (name, that family).
+
+    Built from the registry's exact names, never a glob: the stock
+    Qwen4 and Inkling prefixes are also the start of their abliterated
+    builds' names."""
+    fam = MODELS[fam_id]
+
+    def here(name):
+        path = os.path.join(models_dir, name)
+        return os.path.isfile(path) or os.path.islink(path)
+
+    names = [n for q, _ in fam["quants"]
+             for n in parts_of(weights_file(fam, q)) if here(n)]
+    kept = []
+    for name in dict.fromkeys(_extras(fam)):
+        if not here(name):
+            continue
+        user = next((f for f, other in MODELS.items()
+                     if f != fam_id and name in _extras(other)
+                     and on_disk(f, models_dir)), "")
+        if user:
+            kept.append((name, user))
+        else:
+            names.append(name)
+    return names, kept
 
 
 def cmd_files(args):
@@ -1711,21 +1850,27 @@ def cmd_quants(args):
 TABLE_CARDS = [(12288, "12 GB"), (16384, "16 GB"), (24564, "24 GB"),
                (32607, "32 GB"), (49140, "48 GB")]
 
+# The opt-in lines --table prints: the line's name, the families that
+# get a per-quant matrix, and the ones a card is shown running. That is
+# only the families a Gemma user is ever pointed at: E4B is left out
+# there as it is from SIBLINGS.
+LINE_TABLES = {
+    "gemma": ("Gemma 4", GEMMA_ORDER + ["gemma-e4b"], GEMMA_ORDER),
+    "inkling": ("Inkling 2 Mini", INKLING_ORDER, INKLING_ORDER),
+    "qwen4": ("Qwen4-35B-A3B", QWEN4_ORDER, QWEN4_ORDER),
+}
+
 
 def _fmt_ctx(ctx):
     return "%dK" % (ctx // 1024) if ctx else "—"
 
 
 def cmd_table(args):
-    """The README matrix, generated from the same arithmetic the
+    """The docs/models.md matrix, generated from the same arithmetic the
     launcher uses -- so the docs cannot drift from the code.
     --table gemma, inkling and qwen4 print those sections instead."""
-    if args.table == "gemma":
-        return _gemma_table()
-    if args.table == "inkling":
-        return _line_table(INKLING_ORDER, "Inkling 2 Mini")
-    if args.table == "qwen4":
-        return _line_table(QWEN4_ORDER, "Qwen4-35B-A3B")
+    if args.table in LINE_TABLES:
+        return _line_table(*LINE_TABLES[args.table])
     _matrices(FAMILY_ORDER)
 
     # The matrix above fixes the MTP head at q8_0 and vision at f16.
@@ -1756,18 +1901,10 @@ def cmd_table(args):
     return 0
 
 
-def _gemma_table():
-    _matrices(GEMMA_ORDER + ["gemma-e4b"])
-    # Only the families a Gemma user is ever pointed at: E4B is left
-    # out here as it is from SIBLINGS.
-    return _line_table(GEMMA_ORDER, "Gemma 4", matrices=False)
-
-
-def _line_table(order, name, matrices=True):
+def _line_table(name, matrix_ids, order):
     """An opt-in line's per-quant matrices, then what each card runs
     if you ask for that line."""
-    if matrices:
-        _matrices(order)
+    _matrices(matrix_ids)
     print("\n**What each card runs, if you ask for %s**\n" % name)
     print("| Card | Model | Quant | MTP | Vision | Context |")
     print("|---|---|---|---|---|---|")
@@ -1791,8 +1928,6 @@ def _line_table(order, name, matrices=True):
 
 
 def _matrices(fam_ids):
-    cards = TABLE_CARDS
-    fmt = _fmt_ctx
     for fam_id in fam_ids:
         fam = MODELS[fam_id]
         # The best head and projector: listed first in every family.
@@ -1805,20 +1940,20 @@ def _matrices(fam_ids):
             extra.append("vision %s" % mm[0])
         note = (" (with %s)" % " + ".join(extra)) if extra else " (text-only)"
         print("\n**%s**%s\n" % (fam["label"], note))
-        print("| Quant | " + " | ".join(c[1] for c in cards) + " |")
-        print("|---|" + "---|" * len(cards))
+        print("| Quant | " + " | ".join(c[1] for c in TABLE_CARDS) + " |")
+        print("|---|" + "---|" * len(TABLE_CARDS))
         for quant, qbytes in fam["quants"]:
             cells = []
-            for vram, _ in cards:
+            for vram, _ in TABLE_CARDS:
                 ctx = fam_context(fam, vram, gpu_mib(fam, quant, qbytes),
                                   mib(mtp[1].bytes) if mtp else 0,
                                   mib(mm[1].bytes) if mm else 0)
-                cells.append(fmt(ctx))
+                cells.append(_fmt_ctx(ctx))
             print("| `%s` | %s |" % (quant, " | ".join(cells)))
 
 
 def main():
-    # The table is pasted straight into README.md, which is UTF-8.
+    # The tables are pasted straight into the docs, which are UTF-8.
     # A Windows console defaults to cp1252 and turns the em-dash into
     # a replacement byte, so say what we mean.
     try:
@@ -1830,11 +1965,14 @@ def main():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--detect", action="store_true")
     g.add_argument("--recommend", action="store_true")
+    g.add_argument("--report", choices=["unix", "windows"],
+                   help="kiln hardware's readout, worded for kiln.sh "
+                        "or kiln.bat")
     g.add_argument("--size-model", metavar="PATH")
     g.add_argument("--table", nargs="?", const="qwen",
                    choices=["qwen", "gemma", "inkling", "qwen4"],
-                   help="the README matrix; gemma, inkling or qwen4 for "
-                        "the opt-in lines")
+                   help="the docs/models.md matrix for Qwen3.8; gemma, "
+                        "inkling or qwen4 for those lines")
     g.add_argument("--variant", metavar="ID",
                    help="emit V_* registry fields for one family")
     g.add_argument("--quants", metavar="ID",
@@ -1852,38 +1990,26 @@ def main():
     p.add_argument("--family", choices=list(MODELS),
                    help="pin the model family instead of choosing one")
     p.add_argument("--quant", help="pin the quant instead of choosing one")
-    p.add_argument("--no-third-party", action="store_true",
-                   help="only recommend official Qwen weights")
     p.add_argument("--mtp", default="", help="MTP head path, for --size-model")
     p.add_argument("--mmproj", default="", help="mmproj path, for --size-model")
-    # 0: the family's own max_ctx. A fixed 262144 here capped Qwen4,
-    # whose native window is 1M, at 256K on any card.
-    p.add_argument("--max-ctx", type=int, default=0)
-    p.add_argument("--disk-path", default=".")
     p.add_argument("--models-dir", default=MODELS_DIR,
                    help="where to look, for --pick-on-disk")
+    p.add_argument("--color", action="store_true",
+                   help="ANSI colour, for --report")
     args = p.parse_args()
 
     # A card that is not this one is an NVIDIA card; see set_backend.
     if args.vram or args.table:
         set_backend(backend_is_cuda(hypothetical=True))
 
-    if args.detect:
-        return cmd_detect(args)
-    if args.pick_on_disk:
-        return cmd_pick_on_disk(args)
-    if args.build:
-        return cmd_build(args)
-    if args.recommend:
-        return cmd_recommend(args)
-    if args.table:
-        return cmd_table(args)
-    if args.variant:
-        return cmd_variant(args)
-    if args.quants:
-        return cmd_quants(args)
-    if args.files:
-        return cmd_files(args)
+    for flag, cmd in (("detect", cmd_detect),
+                      ("pick_on_disk", cmd_pick_on_disk),
+                      ("build", cmd_build), ("recommend", cmd_recommend),
+                      ("table", cmd_table), ("variant", cmd_variant),
+                      ("quants", cmd_quants), ("files", cmd_files),
+                      ("report", cmd_report)):
+        if getattr(args, flag):
+            return cmd(args)
     return cmd_size_model(args)
 
 

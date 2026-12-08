@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="kiln">
+<title>kiln</title>
+<path fill="#B8441E" d="M8 53V28A24 24 0 0 1 56 28V53H44V28A12 12 0 0 0 20 28V53ZM4 52H60V60H4Z"/>
+<path fill="#F07A22" d="M24 52V28A8 8 0 0 1 40 28V52Z"/>
+<path fill="#FFC24B" d="M28 52V36A4 4 0 0 1 36 36V52Z"/>
+</svg>

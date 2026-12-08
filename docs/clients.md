@@ -1,0 +1,248 @@
+# Connecting a client
+
+`kiln start` serves an OpenAI-compatible API. kiln sets up three
+clients for it: [Cursor](#using-with-cursor),
+[OpenCode](#using-with-opencode) and [pi](#using-with-pi). Anything else
+that takes a base URL, an API key and a model name works too
+([other clients](#other-clients)).
+
+---
+
+## Using with Cursor
+
+| Windows | WSL, Linux, macOS |
+|---|---|
+| `kiln cursor` | `./kiln.sh cursor` |
+
+Run it once. It points Cursor's *Override OpenAI Base URL* at the
+tunnel `kiln start` opened, turns on *Use OpenAI API Key*, adds every
+build you have downloaded to Cursor's model list, and starts Cursor's
+chat on the one being served. `C` in `kiln tui` does the same.
+
+- **It keeps Cursor on the tunnel and the model.** The quick tunnel's
+  address changes every time it starts. From now on `kiln start` writes
+  each new one into Cursor and starts the chat on the model it serves.
+  `kiln stop` turns the override off and gives the chat back the model
+  it was on before, so Cursor's own models work while no tunnel is up.
+  A model you pick yourself in the meantime is left alone.
+- **Cursor has to be closed for the change to stick.** It keeps these
+  settings in memory and writes them back when it quits. `kiln cursor`
+  waits for you to quit it. From `kiln start`, `kiln stop` and `kiln tui`
+  nothing waits: the change is made the moment Cursor closes.
+- **Paste the API key once.** Cursor encrypts its OpenAI key, so kiln does
+  not write it. It copies the key to the clipboard and says where it goes:
+  *Settings → Models → OpenAI API Key*. You do this again only after
+  `kiln key rotate`.
+- **`kiln cursor --off` undoes all of it.** Your own base URL (OpenRouter,
+  say), toggle and chat model come back, and the models kiln added go.
+  `--status` shows what Cursor points at; `--print` shows what would
+  change.
+- **From WSL it sets up the Cursor on Windows**, which is the one you run.
+  Run it before any tunnel is up and it waits for the next `kiln start`.
+
+To do it by hand instead: *Settings → Models*, check *Override OpenAI Base
+URL* and paste the tunnel URL with `/v1` appended, paste the API key, add
+the served model's name as a model (`qwen3.8-27b` for the 27B; the
+[README](../README.md#supported-models) lists every name), and update
+the URL after each restart.
+
+These are Cursor's features with a model kiln serves. Qwen4-35B-A3B
+has not been tried in Cursor yet: see
+[below](#qwen4-35b-a3b-in-cursor).
+
+| Cursor feature | Works? |
+|---|---|
+| Chat (`Ctrl+L`) | Yes |
+| Inline edit (`Ctrl+K`) | Yes |
+| Composer / multi-file | Yes |
+| `@Codebase` | Yes |
+| Tab autocomplete | No — requires a Cursor-hosted model |
+
+### Qwen4-35B-A3B in Cursor
+
+**Not yet tried.** Tool calls, vision and thinking were checked through
+the API, but what `reasoning_effort` Cursor sends is unknown. Qwen4's
+chat template knows only `xhigh`, `high`, `low` and `off`, so **a
+request that sends `reasoning_effort` as `medium`, `minimal` or `max`
+gets a 400 error** from llama-server. If Cursor sends one of those,
+every request fails.
+
+If that happens, serve the 27B to Cursor instead: `kiln get base`, then
+`kiln start base`. `kiln start` moves Cursor's chat onto whichever model
+it serves. Qwen4's thinking levels are in
+[models.md](models.md#qwen4-35b-a3b).
+
+### Getting a URL that does not change
+
+The quick tunnel is zero-setup but rotates its hostname on every restart.
+For a stable address, register a
+[named Cloudflare tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/):
+you get a fixed subdomain on a domain you control, and can put a
+Cloudflare Access policy in front of it instead of relying on the API key
+alone. Worth the fifteen minutes if you use this daily. Point Cursor at
+it with `kiln cursor --url https://llm.example.com/v1`.
+
+### Cursor questions
+
+**Can I use a local LLM with Cursor?** Yes. Cursor lets you override the
+OpenAI base URL and add a custom model name, which is all an
+OpenAI-compatible server needs. That is what this repo sets up.
+
+**Do I still need a Cursor subscription?** You still need a Cursor
+account, and some Cursor features are gated by your plan no matter which
+model serves the tokens. But chat, inline edit, Composer and `@Codebase`
+run against your own GPU here, so they do not consume request quota.
+
+**Does my code leave my machine?** The model runs on your GPU. Cursor
+itself still talks to Cursor's servers for editor features, and it
+calls the model from those servers through the Cloudflare tunnel, so
+with Cursor your prompts and completions pass through both. For a fully
+local path, use a local client without the tunnel — see the next
+question.
+
+**Can I run it without a tunnel?** Yes. Set `KILN_NO_TUNNEL=1` before
+`kiln start` (on Windows, the way any [environment
+variable](reference.md#environment-variables) is set), or press `l` in the app. The
+server then answers at `http://localhost:8080/v1`, still behind the
+API key. OpenCode, pi and other local clients work that way. Cursor
+does not: it calls custom models from its own servers, so it needs the
+tunnel.
+
+**Does Tab autocomplete work?** No. Cursor's Tab model is hosted by Cursor
+and cannot be pointed at a custom endpoint. Chat, `Ctrl+K`, Composer and
+`@Codebase` all work.
+
+---
+
+## Using with OpenCode
+
+| Windows | WSL, Linux, macOS |
+|---|---|
+| `kiln opencode` | `./kiln.sh opencode` |
+
+This adds a `kiln` provider to OpenCode's global config
+(`~/.config/opencode/`, which is `C:\Users\<you>\.config\opencode` on
+Windows) and leaves everything else in that file alone. If a model is
+being served, OpenCode's default `model` becomes it. **Restart OpenCode
+afterwards** — it reads its config only at startup, and the desktop app
+keeps running in the tray after its window closes. `/models` switches,
+or run `opencode -m kiln/qwen3.8-27b`.
+
+- **`kiln start` keeps it on the model it serves.** Run `kiln opencode`
+  once. After that, every `kiln start`, from `kiln tui` too, rewrites the
+  `kiln` provider for the server it just started and makes that model
+  OpenCode's default, at the context window it actually opened. A config
+  without a `kiln` provider is never touched. `KILN_NO_CLIENTS=1
+  ./kiln.sh start` skips it for one start on macOS and Linux. On
+  Windows, `set KILN_NO_CLIENTS=1` in cmd, or `$env:KILN_NO_CLIENTS=1`
+  in PowerShell, skips it for every start in that window until you
+  close it. The benchmark always skips it.
+- **Every build you have downloaded is listed**, each with the context
+  window `kiln start` would open for it on your card, so OpenCode
+  compacts before llama-server runs out of room. Only the build that is
+  running answers; switching builds needs no re-run.
+- **The API key is referenced, not copied.** The config points at
+  `api_key.txt`, so `kiln key rotate` takes effect in OpenCode on its
+  next start. If you move or delete the repo, OpenCode refuses to load
+  its config until you re-run `kiln opencode`, or undo it first with
+  `kiln opencode --remove`.
+- **Re-run it after downloading another build.** It replaces its own
+  entry and nothing else. The first time it edits an existing file it
+  saves the original, comments included, as `*.kiln.bak`.
+- **It refuses rather than guesses.** A config it cannot parse, a
+  `provider` section that is not an object, or a missing `api_key.txt`
+  stops it with an explanation and the file untouched.
+
+**WSL counts as a separate machine.** OpenCode in WSL and OpenCode on
+Windows keep separate configs. Run from WSL, `kiln opencode` writes both,
+the Windows one once OpenCode has run on Windows, and `kiln start` in WSL
+keeps both on the model it serves. The Windows config reaches the server
+at `127.0.0.1` and reads `api_key.txt` through
+`//wsl.localhost/<distro>/...`. Run on Windows, it writes the Windows
+config only. It works out the address for you:
+
+| Server runs in | OpenCode runs in | URL written |
+|---|---|---|
+| Windows | Windows | `127.0.0.1` |
+| WSL or Linux | the same place | `127.0.0.1` |
+| WSL | Windows | `127.0.0.1` (WSL forwards it) |
+| Windows | WSL, mirrored networking | `127.0.0.1` |
+| Windows | WSL, NAT networking (the default) | the Windows host IP |
+
+The last row is the fragile one: that IP changes whenever WSL restarts,
+and Windows Firewall may block it. Setting `networkingMode=mirrored`
+under `[wsl2]` in `%USERPROFILE%\.wslconfig`, then running
+`wsl --shutdown` and re-running `./kiln.sh opencode`, moves you to
+`127.0.0.1` for good.
+
+It only trusts what answers like llama-server, so another service on
+port 8080 is not mistaken for yours. One case it works around: WSL
+forwards anything published on 8080 inside WSL (a Docker container, say)
+to Windows' `127.0.0.1:8080`, which then shadows llama-server for every
+Windows client. OpenCode is pointed at the machine name instead, but the
+Cloudflare tunnel still forwards to `localhost` and breaks, so move the
+other service off 8080.
+
+To point at a server on another machine or behind a named tunnel, pin
+the address with `kiln opencode --url https://llm.example.com/v1`, or use
+`--print` to see the block without writing it.
+
+---
+
+## Using with pi
+
+[pi](https://pi.dev) is a small terminal coding agent. Install it with
+`npm install -g --ignore-scripts @earendil-works/pi-coding-agent`, which
+needs Node 22.19 or newer. The older `@mariozechner/pi-coding-agent`
+package is deprecated. Then:
+
+| Windows | WSL, Linux, macOS |
+|---|---|
+| `kiln pi` | `./kiln.sh pi` |
+
+This adds a `kiln` provider to pi's `models.json` (`~/.pi/agent/`, which
+is `C:\Users\<you>\.pi\agent` on Windows, or `$PI_CODING_AGENT_DIR`) and
+leaves everything else in that file alone. If a model is being served,
+it also becomes pi's default, in `settings.json` beside it. pi reads
+`models.json` again whenever `/model` opens, so a running pi needs no
+restart. Pick a model there, or run `pi --model kiln/qwen3.8-27b`.
+
+- **`kiln start` keeps it on the model it serves**, as for OpenCode:
+  each start rewrites the provider and pi's default model.
+  `kiln pi --remove` takes the default out with the provider.
+- **Use this rather than pi's built-in llama.cpp provider.** That one
+  drives llama-server's router mode. `kiln start` serves a single model
+  with its MTP draft head, so it would list nothing. The `kiln` provider
+  sends llama-server the same settings pi's own provider does.
+- **Every build you have downloaded is listed**, with the context window
+  `kiln start` would open for it, the same as for OpenCode.
+- **Thinking levels.** For Qwen3.8, Qwen4 and Gemma, `/thinking`
+  offers `off` and `medium`, which turn thinking off and on through
+  the chat template. For Inkling it offers `off`, `low`, `medium`,
+  `high` and `max`, sent as `reasoning_effort` (`off` is `none`).
+- **The API key is referenced, not copied.** pi runs `cat` on
+  `api_key.txt` for every request it sends to a kiln model, so `kiln key
+  rotate` takes effect at once, with no re-run. On Windows pi runs that
+  command through Git Bash, which it needs anyway. `kiln pi` says so
+  when pi would fall back to WSL's bash or cmd, which cannot run it.
+- **It refuses rather than guesses**, as `kiln opencode` does. pi
+  rejects all of `models.json` when any part of it is invalid, which
+  would hide your other providers too, so CI checks every write against
+  pi's schema.
+
+pi in WSL and pi on Windows are separate installs. As with OpenCode,
+`kiln pi` from WSL writes both (the Windows one once pi has run there),
+and `kiln start` in WSL keeps both on the model it serves. pi on Windows
+reads the key in WSL with Git Bash, through `//wsl.localhost`. The
+address is worked out as in the [OpenCode table](#using-with-opencode),
+and `--url`, `--print` and `--remove` work the same way.
+
+---
+
+## Other clients
+
+**Does this work with VS Code, Continue, Cline, Roo Code, Zed or Aider?**
+Yes. The server is a plain OpenAI-compatible endpoint, so anything that
+accepts a base URL, an API key and a model name will talk to it. Only the
+Cursor-specific setup steps differ. OpenCode gets a one-command setup:
+see [Using with OpenCode](#using-with-opencode).

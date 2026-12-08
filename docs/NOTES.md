@@ -17,13 +17,13 @@ The defaults in this repo were developed and validated on:
 | OS | Windows 11 Home |
 
 `scripts/windows/start.bat` no longer hardcodes any of this — it reads
-VRAM and physical core count via `probe_hardware.ps1` at launch. The numbers
+VRAM and physical core count via `scripts/hardware.py` at launch. The numbers
 above are what the hand-loaded 131K context figure was measured against
 (see the formula note below — the probe computes 112K / 114688).
 
 ## Context-sizing formula
 
-`probe_hardware.ps1` computes:
+`scripts/hardware.py` computes, for the 27B:
 
 ```
 free = VRAM - 1536 (driver) - weights - MTP - mmproj
@@ -60,7 +60,7 @@ thirty abliterated Qwen3.8-27B GGUF repos. This one was picked because
 its `UD-*` files are re-ablations of
 `unsloth/Qwen3.8-27B-GGUF` — the exact quants this repo already targeted.
 That makes the two builds directly comparable: same quant names, sizes
-within 3%, so `probe_hardware.ps1` and the README context table need no
+within 3%, so the sizing and the README context table need no
 per-variant special-casing.
 
 **The shared MTP head is an inherited claim, not a measurement.** Both
@@ -108,15 +108,16 @@ do other backends.
 
 **The byte sizes** in `scripts/hardware.py` are the actual sizes from
 the Hugging Face file listings, read 2026-09-04 for Qwen, 2026-10-14
-for Gemma 4 and 2026-11-20 for Inkling 2 Mini. They feed the download menu, the free-space check and every
+for Gemma 4, 2026-11-20 for Inkling 2 Mini and 2026-11-23 for its
+abliterated build. They feed the download menu, the free-space check and every
 context number. The stock Qwen column was once off by up to 1 GB in both
 directions, so re-check if a publisher reuploads.
 
 ## Gemma 4
 
-**Why opt-in.** Every number in this repo was tuned on Qwen3.8-27B, and
-nothing here measures Gemma's coding quality against it. So Gemma is in
-no `FAMILY_ORDER`, and kiln never picks it for you. `SIBLINGS["gemma"]`
+**Why opt-in.** kiln's defaults were tuned on Qwen3.8-27B and then
+Qwen4-35B-A3B, and nothing here measures Gemma's coding quality against
+them. So Gemma is in no `FAMILY_ORDER`, and kiln never picks it for you. `SIBLINGS["gemma"]`
 is what a Gemma user gets pointed at when their model does not fit.
 E4B is left out of it on purpose (Tau2 42% against the 31B's 77%).
 
@@ -380,12 +381,106 @@ all; that was not tested here. One consequence rests on the single
 13.4 data point: a Linux driver at 13.0–13.3 now gets the 13.5 build,
 where setup used to give it 12.8.
 
+### The abliterated build
+
+**Why mrfakename.** Its
+[`Inkling-2-Mini-abliterated-GGUF`](https://huggingface.co/mrfakename/Inkling-2-Mini-abliterated-GGUF)
+is picked for the reason huihui-ai was for Qwen. Its `Q8_0` and `IQ4_NL`
+are ggml-org's own two files with the edit applied in place. Only the 34
+edited tensors were dequantized, edited and requantized to their
+original types, and everything else is byte-identical. So the sizes are
+the stock ones to the byte. Read on 2026-11-23 (repo commit 686fa05),
+both files' headers also matched ggml-org's: every metadata key, the
+chat template, and the whole tensor table (name, shape, type and
+offset). The sizing above, the pinned ubatch and the reasoning effort
+all carry over with nothing re-derived. Its two projectors have the
+same sha256 as ggml-org's, so the registry points both builds at
+ggml-org's copies, and the second build fetched is weights only.
+
+The edit is a rank-1 directional ablation, applied to `attn_output` on
+layers 8–23 and to the expert down-projections on 6–23. The looped core
+shares weights across its three passes, so every pass gets it. Layers
+0–5, the router, the loop controllers and the embeddings are left
+alone. The quantized weights were re-rounded so that the rounding errors
+cancel along the removed direction. At worst 1.6% of the direction is
+left in an `IQ4_NL` tensor and 0.2% in a `Q8_0` one. Plain re-rounding
+would have left 50–64% in the 4-bit experts. The publisher's results, `Q8_0`, greedy decoding, 100
+held-out harmful prompts: refusals fell from 100 to 1 in chat and from
+76 to 0 in think mode. First-token KL on harmless prompts was 0.116.
+
+**What was checked here.** On the 5090 on 2026-11-23, with WSL's CUDA
+build (b12608), `download.sh` fetched `IQ4_NL` and skipped the
+projector, which was already there. A later `./kiln.sh get
+inkling-mini-ablit` found both present. `./kiln.sh start
+inkling-mini-ablit` loaded it at 144K with the BF16 projector, ngram-mod
+and `medium`. Back to back, each measured against idle with the same
+prompt, the stock and abliterated builds came out like this:
+
+| | Stock `IQ4_NL` | Abliterated `IQ4_NL` |
+|---|---|---|
+| VRAM the server added | 27,507 MiB | 27,461 MiB |
+| Generation, two runs | 66, 71 t/s | 67, 87 t/s |
+
+The spread in speed comes from how much ngram-mod could draft on each
+answer. Tool calls with `tool_choice` set to `auto` and to `required`
+came back as proper tool calls. It described a test image correctly,
+and a small coding prompt got a correct answer. Its refusals were not
+measured here, and neither was its coding or tool-calling quality over
+a real session. Only `IQ4_NL` was loaded; the abliterated `Q8_0` is
+the same arithmetic. No Windows GPU start was run, because the Windows
+llama.cpp on that machine was b11669, below Inkling's b12600. On
+Windows, the suites, both menus and the status board were checked.
+
+**What is weak about the choice.** The repo was a day old when it was
+picked, with about 2,800 downloads. Its evaluation is the publisher's
+own: replies were capped at 384 tokens, and nothing measured tool calls.
+Before the next release, check that it has not been re-uploaded under
+the same names. A changed sha256 or size would mean the header check
+above needs redoing. Re-checked on 2026-12-01: the only commit since
+686fa05 was cbc4279, which edited the README, and the `IQ4_NL` tested
+here still had the repo's sha256.
+
+**What else was looked at** (2026-11-23):
+
+- `AtomicChat/Inkling-2-Mini-Uncensored-GGUF` is the most downloaded,
+  but it is a LoRA fine-tune shipped as its own `AD-*` quants. None of
+  them match ggml-org's ladder.
+- `nokeepai/Inkling-2-Mini-Unbound-GGUF` has a `Q8_0` of the right
+  size but no `IQ4_NL`, and published three versions in two days.
+  bartowski's quants of it cover every size, but its `IQ4_NL` is a
+  different recipe (16.1 GB), so the measured sizing would not carry
+  over to the byte.
+- `derrickNg1412/...-Healed-GGUF` reuses ggml-org's recipe, but adds
+  DPO and KL-healing on top of nokeepai's edit. That makes it a
+  fine-tune, with less evidence behind it.
+- IsValorum's APEX files, `onemunanoyo/Inkling-2-Mini-Abliterated-GGUF`
+  and JoaoZaokk's Heretic files are in unsloth's `inkling2` layout,
+  which upstream llama.cpp does not load.
+- mrfakename's own `UD-*` quants are unsloth's files patched the same
+  way. They keep the experts in NVFP4, which upstream reads correctly
+  only with #32704, and stock Inkling has no UD ladder for them to line
+  up with. They are left out.
+
+**Its prefix contains the stock one.** `Inkling-2-Mini-abliterated-`
+starts with `Inkling-2-Mini-`, which Qwen's `Huihui-` prefix never did.
+Lookups by `prefix-quant.gguf` are exact, and `family_of` tries the
+longest prefix first. A wildcard does not: `kiln.sh`'s status board
+skips the abliterated files in the stock row, and `kiln.bat` probes both
+builds. `test_server.py` and `test_windows_cli.py` check each board.
+
 ## Qwen4-35B-A3B
 
-**Why opt-in.** Same reason as Gemma and Inkling: nobody has measured
-its coding quality in Cursor against Qwen3.8-27B. Also, llama.cpp
-merged the architecture (#33626, `qwen4exp`) the day the model came
-out.
+**Why it is the default on 32 GB+ NVIDIA (since 2026-12-07).** It was
+opt-in at first, like Gemma and Inkling, because nobody had measured its
+coding against Qwen3.8-27B, and llama.cpp merged the architecture
+(#33626, `qwen4exp`) the day the model came out. The owner made it
+kiln's base model: on a 32 GB card it opens 228K with its MTP head and
+vision where the 27B opens 112K, and it generates faster. `recommend()`
+tries it first, on CUDA only, wherever it clears the context bar, so 24
+GB and smaller cards keep the 27B. Off CUDA it stays opt-in, because
+nothing has measured it there. Its coding against the 27B is still
+unmeasured, and so is whether Cursor works with it (see the
+`reasoning_effort` 400 below).
 
 **Source, and split downloads.** The model was first added from
 `ggml-org/Qwen4-35B-A3B-GGUF` as first published: `Q8_0`, `Q6_K` and an
@@ -739,4 +834,4 @@ will double-book the GPU.
 Qwen3.6-35B-A3B was the previous default. It was replaced by Qwen3.8-27B
 in August 2026: better coding scores, native MTP, and a hybrid-attention
 stack that makes long context far cheaper. The Qwen3.6 scripts have been
-removed; `cleanup_disk` will offer to delete the old weights.
+removed; `kiln clean` will offer to delete the old weights.

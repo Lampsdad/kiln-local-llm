@@ -28,6 +28,9 @@ echo ============================================================
 echo.
 
 :: ---- current version ----
+:: Cleared first: a CURRENT left in the environment would be compared
+:: with the latest build below.
+set "CURRENT="
 if exist "llama-bin\llama-server.exe" (
     rem The "version:" line is the one we want. /C:"build" also matches
     rem "built with Clang ..." and yields "with".
@@ -101,6 +104,29 @@ if "%KILN_CUDA_MAJOR%"=="12" (
     echo  is older, update the NVIDIA driver ^(580 or newer speaks CUDA 13^)
     echo  and run kiln update again.
 )
+
+:: ---- already on it? ----
+:: Skip the download only when the install also looks whole: kiln
+:: update is how a damaged llama-bin\ gets repaired too. --version
+:: still answers with the CUDA runtime DLLs gone; llama-server then
+:: just finds no GPU (tested 2026-12-07). So also check by name for
+:: ggml-cuda.dll and the three DLLs the cudart zip brings, for the
+:: CUDA major version picked above. A driver that has moved from CUDA
+:: 12 to 13 since the last update then gets the 13 build.
+:: The build number follows "(build " in the newer --version format
+:: and is the first word in the older one.
+set "CUR_BUILD="
+if defined CURRENT set "CUR_BUILD=!CURRENT:*(build =!"
+if defined CUR_BUILD for /f "tokens=1 delims=, " %%B in ("!CUR_BUILD!") do set "CUR_BUILD=%%B"
+set "ZIP_CUDA="
+for /f "tokens=6 delims=-" %%C in ("%ZIP%") do for /f "delims=." %%D in ("%%C") do set "ZIP_CUDA=%%D"
+set "WHOLE=1"
+for %%F in (ggml-cuda.dll cudart64_%ZIP_CUDA%.dll cublas64_%ZIP_CUDA%.dll cublasLt64_%ZIP_CUDA%.dll) do if not exist "llama-bin\%%F" set "WHOLE=0"
+if "%CUR_BUILD%"=="%TAG:~1%" if "%WHOLE%"=="1" (
+    echo  Already on the newest llama.cpp build ^(%TAG%^). Nothing to download.
+    pause & exit /b 0
+)
+if "%CUR_BUILD%"=="%TAG:~1%" echo  %TAG% is installed but some of its DLLs are missing. Reinstalling it.
 set URL=https://github.com/ggml-org/llama.cpp/releases/download/%TAG%/%ZIP%
 
 :: ---- download ----

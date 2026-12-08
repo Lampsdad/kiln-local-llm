@@ -2,13 +2,14 @@
 # Sourced by the download / start scripts. Shell twin of
 # lib_variants.bat.
 #
-#   VARIANT=ablit ./start_linux.sh
+#   VARIANT=ablit scripts/unix/start.sh linux
+#   (./kiln.sh start ablit sets VARIANT and runs that)
 #
 # Sets: V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
-#       V_THIRD_PARTY V_MTP V_VISION V_PARAMS V_QUANTS
+#       V_THIRD_PARTY V_QUANTS V_SPLIT
 #       V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
 #       V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
-#       V_UBATCH V_NGRAM V_EFFORT
+#       V_UBATCH V_EFFORT
 #
 # The registry itself lives in scripts/hardware.py, which is also
 # what sizes the launch -- one file knows what a variant IS, so
@@ -32,7 +33,7 @@ _kiln_py="$KILN_PY"
 #
 #   KILN_PICK=hw    download.sh -- nothing is on disk yet, so the
 #                   right default is whatever this GPU is sized for
-#   KILN_PICK=disk  start_*.sh  -- weights exist, so run the best
+#   KILN_PICK=disk  start.sh    -- weights exist, so run the best
 #                   family actually present rather than insisting
 #                   on base and failing
 #   unset           plain "base", the historical behaviour
@@ -75,44 +76,19 @@ if [ -z "${VARIANT:-}" ]; then
 fi
 
 V_ID=""; V_LABEL=""; V_REPO=""; V_PREFIX=""; V_ALIAS=""
-V_UNCENSORED=0; V_THIRD_PARTY=0; V_MTP=0; V_VISION=0
-V_PARAMS=""; V_QUANTS=""; V_SPLIT=""
+V_UNCENSORED=0; V_THIRD_PARTY=0; V_QUANTS=""; V_SPLIT=""
 V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SPEC_SAMPLING=""
 V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
-V_UBATCH=""; V_NGRAM=""; V_EFFORT=""
+V_UBATCH=""; V_EFFORT=""
 
 if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/scripts/hardware.py" ]; then
-    # Read only the keys we expect. The output is ours, but parsing
-    # by assignment rather than eval means a future field cannot
-    # quietly execute anything here.
-    while IFS='=' read -r _k _v; do
-        case "$_k" in
-            V_ID)          V_ID="$_v" ;;
-            V_LABEL)       V_LABEL="$_v" ;;
-            V_REPO)        V_REPO="$_v" ;;
-            V_PREFIX)      V_PREFIX="$_v" ;;
-            V_ALIAS)       V_ALIAS="$_v" ;;
-            V_UNCENSORED)  V_UNCENSORED="$_v" ;;
-            V_THIRD_PARTY) V_THIRD_PARTY="$_v" ;;
-            V_MTP)         V_MTP="$_v" ;;
-            V_VISION)      V_VISION="$_v" ;;
-            V_PARAMS)      V_PARAMS="$_v" ;;
-            V_QUANTS)      V_QUANTS="$_v" ;;
-            V_SPLIT)       V_SPLIT="$_v" ;;
-            V_MTP_FILES)   V_MTP_FILES="$_v" ;;
-            V_MMPROJ_FILES) V_MMPROJ_FILES="$_v" ;;
-            V_SPEC_N)      V_SPEC_N="$_v" ;;
-            V_SPEC_SAMPLING)   V_SPEC_SAMPLING="$_v" ;;
-            V_SPEC_SAMPLING_N) V_SPEC_SAMPLING_N="$_v" ;;
-            V_SAMPLING)    V_SAMPLING="$_v" ;;
-            V_REASONING)   V_REASONING="$_v" ;;
-            V_MIN_BUILD)   V_MIN_BUILD="$_v" ;;
-            V_UBATCH)      V_UBATCH="$_v" ;;
-            V_NGRAM)       V_NGRAM="$_v" ;;
-            V_EFFORT)      V_EFFORT="$_v" ;;
-        esac
-    done < <("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
-                 --variant "${VARIANT:-base}" 2>/dev/null | kiln_strip_cr)
+    # Only the keys named here are read (kiln_read_kv, lib_python.sh).
+    kiln_read_kv V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED \
+        V_THIRD_PARTY V_QUANTS V_SPLIT V_MTP_FILES V_MMPROJ_FILES V_SPEC_N \
+        V_SPEC_SAMPLING V_SPEC_SAMPLING_N V_SAMPLING V_REASONING \
+        V_MIN_BUILD V_UBATCH V_EFFORT \
+        < <("$_kiln_py" "$_kiln_root/scripts/hardware.py" \
+                --variant "${VARIANT:-base}" 2>/dev/null)
 fi
 
 if [ -z "$V_ID" ]; then
@@ -128,7 +104,7 @@ if [ -z "$V_ID" ]; then
             V_REPO="unsloth/Qwen3.8-27B-GGUF"
             V_PREFIX="Qwen3.8-27B"
             V_ALIAS="qwen3.8-27b"
-            V_UNCENSORED=0; V_MTP=1; V_VISION=1; V_PARAMS="27B"
+            V_UNCENSORED=0
             ;;
         ablit|abliterated)
             V_ID="ablit"
@@ -136,13 +112,13 @@ if [ -z "$V_ID" ]; then
             V_REPO="huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF"
             V_PREFIX="Huihui-Qwen3.8-27B-abliterated"
             V_ALIAS="qwen3.8-27b-abliterated"
-            V_UNCENSORED=1; V_MTP=1; V_VISION=1; V_PARAMS="27B"
+            V_UNCENSORED=1
             ;;
         *)
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
-            echo "       Use base, ablit, 9b, 4b, gemma-31b, gemma-26b," >&2
-            echo "       gemma-12b, gemma-e4b, inkling-mini, qwen4-35b or" >&2
-            echo "       qwen4-35b-ablit." >&2
+            echo "       Use qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b," >&2
+            echo "       gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini" >&2
+            echo "       or inkling-mini-ablit." >&2
             echo "       (All but base and ablit need python3 on PATH.)" >&2
             exit 1
             ;;
@@ -153,4 +129,4 @@ if [ -z "$V_ID" ]; then
     V_SAMPLING="--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
 fi
 
-unset _kiln_root _kiln_py _k _v
+unset _kiln_root _kiln_py

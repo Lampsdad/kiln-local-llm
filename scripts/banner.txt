@@ -2,4 +2,4 @@
  | | __(_)| | _ __  
  | |/ /| || || '_ \ 
  |   < | || || | | |
- |_|\_\|_||_||_| |_|  local models, fired on your own GPU
+ |_|\_\|_||_||_| |_|  Pre-configured models for your own GPU

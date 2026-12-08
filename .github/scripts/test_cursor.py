@@ -58,10 +58,14 @@ class Sandbox(unittest.TestCase):
         self.copied = []
         self.key = "k" * 48
         self.spawned = []
+        # What the server answers with: kiln start asks, to pick the model.
+        self.info = {"auth": True, "alias": MODELS[0], "ctx": 0,
+                     "vision": False}
         for target, value in (
                 ("cursor_running", lambda db: self.open),
                 ("to_clipboard", lambda text: self.copied.append(text) or True),
-                ("live_server", lambda: (TUNNEL, {"alias": MODELS[0]})),
+                ("live_server", lambda: (TUNNEL, self.info or {})),
+                ("served", lambda: self.info),
                 ("model_names", lambda facts=None: list(MODELS))):
             p = mock.patch.object(cursor, target, value)
             p.start()
@@ -246,6 +250,101 @@ class Following(Sandbox):
         self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
 
 
+# Cursor's chat as someone left it: another model, with Max mode and a
+# parameter a custom model has no use for.
+CHAT = {"modelName": "grok-4.7", "maxMode": True,
+        "selectedModels": [{"modelId": "grok-4.7", "parameters": [
+            {"id": "reasoning_effort", "value": "high"}]}]}
+
+
+class TheChat(Sandbox):
+    """kiln start puts Cursor's chat on the model it serves, and kiln stop
+    gives the chat back the model it had."""
+
+    def setUp(self):
+        super().setUp()
+        data = json.loads(json.dumps(MINE))
+        data["aiSettings"]["modelConfig"] = {
+            "composer": json.loads(json.dumps(CHAT)),
+            "cmd-k": {"modelName": "default"}}
+        self.write(data)
+
+    def chat(self):
+        return self.read()["aiSettings"]["modelConfig"].get("composer")
+
+    def test_the_chat_starts_on_the_model_being_served(self):
+        code, out = self.kiln_cursor()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.chat(), {
+            "modelName": MODELS[0], "maxMode": False,
+            "selectedModels": [{"modelId": MODELS[0], "parameters": []}]})
+        self.assertEqual(self.read()["aiSettings"]["modelConfig"]["cmd-k"],
+                         {"modelName": "default"})
+        self.assertIn("chat starts on %s" % MODELS[0], out)
+
+    def test_stop_gives_it_back_and_start_takes_it_again(self):
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        self.assertEqual(self.chat(), CHAT)
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.chat()["modelName"], MODELS[0])
+        self.kiln_cursor("--off")
+        self.assertEqual(self.chat(), CHAT)
+
+    def test_a_new_start_keeps_your_model_on_record(self):
+        # The second start finds kiln's pick there. Recording that would
+        # lose yours for good.
+        self.kiln_cursor()
+        self.info["alias"] = MODELS[1]
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.chat()["modelName"], MODELS[1])
+        self.run_cli("--unfollow")
+        self.assertEqual(self.chat(), CHAT)
+
+    def test_a_model_you_pick_meanwhile_is_left_alone(self):
+        self.kiln_cursor()
+        data = self.read()
+        data["aiSettings"]["modelConfig"]["composer"] = {"modelName": "mine"}
+        self.write(data)
+        self.run_cli("--unfollow")
+        self.assertEqual(self.chat(), {"modelName": "mine"})
+
+    def test_no_model_served_means_no_pick(self):
+        self.info = None
+        self.kiln_cursor("--url", "https://llm.example.com")
+        self.assertEqual(self.chat(), CHAT)
+
+    def test_a_chat_kiln_made_goes_when_kiln_does(self):
+        data = self.read()
+        del data["aiSettings"]["modelConfig"]["composer"]
+        self.write(data)
+        self.kiln_cursor()
+        self.assertEqual(self.chat()["modelName"], MODELS[0])
+        self.kiln_cursor("--off")
+        self.assertIsNone(self.chat())
+
+    def test_a_cursor_that_never_set_its_chat_up_is_left_so(self):
+        self.write(json.loads(json.dumps(MINE)))
+        self.kiln_cursor()
+        self.assertNotIn("modelConfig", self.read()["aiSettings"])
+
+    def test_status_names_the_chat_model(self):
+        self.kiln_cursor()
+        code, out = self.kiln_cursor("--status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("%s  (kiln's pick)" % MODELS[0], out)
+
+    def test_an_open_cursor_gets_the_pick_once_it_closes(self):
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        self.open = True
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.chat(), CHAT)
+        self.open = False
+        cursor.apply_pending()
+        self.assertEqual(self.chat()["modelName"], MODELS[0])
+
+
 class WhileCursorIsOpen(Sandbox):
     def test_nothing_changes_until_it_closes(self):
         self.kiln_cursor()
@@ -323,6 +422,23 @@ class TheKey(Sandbox):
         with open(cursor.RECORD) as fh:
             self.assertNotIn(self.key, fh.read())
 
+    def test_an_open_cursor_gets_numbered_steps_key_first(self):
+        # A simulated first-timer missed "quit Cursor" in a paragraph.
+        self.open = True
+        _, out = self.kiln_cursor("--no-wait")
+        flat = " ".join(out.split())
+        self.assertIn("To finish:", out)
+        self.assertLess(flat.index("1. Paste the API key"),
+                        flat.index("2. Quit Cursor"))
+        self.assertIn("3. Open Cursor again", flat)
+        # The second time the key is not a step, and kiln does not claim
+        # to know Cursor holds it.
+        _, out = self.kiln_cursor("--no-wait")
+        flat = " ".join(out.split())
+        self.assertIn("1. Quit Cursor", flat)
+        self.assertNotIn("already has", flat)
+        self.assertIn("asked you to paste this API key", flat)
+
 
 class FindingCursor(unittest.TestCase):
     def test_from_wsl_it_is_the_windows_cursor(self):
@@ -333,6 +449,38 @@ class FindingCursor(unittest.TestCase):
             with mock.patch.object(opencode, "environment", lambda: "wsl"), \
                     mock.patch.object(cursor, "windows_appdata", lambda: tmp):
                 self.assertEqual(cursor.find_db(), db)
+
+    def test_a_windows_user_name_outside_ascii(self):
+        # cmd.exe's plain output is in the console's code page, where
+        # the accented e of this name is a byte UTF-8 cannot read; the
+        # environment opencode reads as UTF-16 keeps it.
+        asked = []
+
+        def wslpath(flag, path):
+            asked.append((flag, path))
+            return "/mnt/c/Users/Jos\u00e9/AppData/Roaming"
+
+        def no_shell(*a, **kw):
+            raise AssertionError("ran %r itself" % (a,))
+
+        win = "C:\\Users\\Jos\u00e9\\AppData\\Roaming"
+        with mock.patch.object(opencode, "windows_environ",
+                               lambda: {"APPDATA": win}), \
+                mock.patch.object(opencode, "wslpath", wslpath), \
+                mock.patch.object(cursor.subprocess, "run", no_shell):
+            self.assertEqual(cursor.windows_appdata(),
+                             "/mnt/c/Users/Jos\u00e9/AppData/Roaming")
+        self.assertEqual(asked, [("-u", win)])
+
+    def test_no_appdata_from_windows_means_none(self):
+        for env, converted in (({}, "/mnt/c/x"),
+                               ({"APPDATA": "C:\\x"}, "")):
+            with self.subTest(env=env), \
+                    mock.patch.object(opencode, "windows_environ",
+                                      lambda env=env: env), \
+                    mock.patch.object(opencode, "wslpath",
+                                      lambda flag, p, c=converted: c):
+                self.assertEqual(cursor.windows_appdata(), "")
 
     def test_a_database_under_mnt_belongs_to_windows(self):
         self.assertTrue(cursor.on_windows(
@@ -370,6 +518,39 @@ class FindingCursor(unittest.TestCase):
                                  "/home/me/x.vscdb")
 
 
+class ReadingTasklist(unittest.TestCase):
+    """tasklist writes in the console's code page, so a Windows in
+    another language can print bytes such as 0x81 (u-umlaut in code
+    page 850), which neither UTF-8 (WSL) nor cp1252 (Windows' Python)
+    can decode. The lines below are made up to carry such bytes."""
+    NONE = (b"INFO: Es werden keine Tasks mit den angegebenen Kriterien "
+            b"ausgef\x81hrt.\r\n")
+    # 0xFF: a no-break space in code page 850, invalid in UTF-8.
+    ONE = b'"Cursor.exe","4242","Console","1","212\xff345 K"\r\n'
+
+    def says(self, raw):
+        real = subprocess.run
+
+        def tasklist(argv, **kw):
+            code = "import sys; sys.stdout.buffer.write(%r)" % raw
+            return real([sys.executable, "-c", code], **kw)
+        return mock.patch.object(cursor.subprocess, "run", tasklist)
+
+    def test_undecodable_bytes_are_read_not_raised(self):
+        with self.says(self.NONE):
+            out = cursor._output(["tasklist"])
+        self.assertIsNotNone(out)
+        self.assertIn("Kriterien ausgef", out.stdout)
+        self.assertIn("hrt.", out.stdout)
+
+    def test_whether_cursor_is_open_in_another_language(self):
+        db = "/mnt/c/Users/me/AppData/Roaming/Cursor/User/state.vscdb"
+        with self.says(self.NONE):
+            self.assertFalse(cursor.cursor_running(db))
+        with self.says(self.ONE):
+            self.assertTrue(cursor.cursor_running(db))
+
+
 class Wiring(unittest.TestCase):
     """kiln start follows, kiln stop unfollows, on every platform."""
 
@@ -378,11 +559,9 @@ class Wiring(unittest.TestCase):
             return fh.read()
 
     def test_unix_start_and_stop(self):
-        for f in ("start_linux.sh", "start_mac.sh", "start_fedora.sh"):
-            with self.subTest(f):
-                text = self.read("scripts", "unix", f)
-                self.assertIn("kiln_cursor_follow", text)
-                self.assertIn("kiln_cursor_unfollow", text)
+        text = self.read("scripts", "unix", "start.sh")
+        self.assertIn("kiln_cursor_follow", text)
+        self.assertIn("kiln_cursor_unfollow", text)
         self.assertIn("kiln_cursor_unfollow", self.read("kiln.sh"))
         self.assertIn('scripts/cursor.py" "$@"', self.read("kiln.sh"))
 

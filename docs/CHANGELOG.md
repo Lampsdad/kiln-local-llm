@@ -6,6 +6,221 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-07
+
+### Added
+
+- **Delete a model from disk: `kiln rm VARIANT`, or `D` in `kiln tui`.**
+  It deletes every quant of that model in `models/`, including the
+  finished parts of a split quant whose download stopped, and its MTP
+  head and vision projector unless another model on disk shares them.
+  A download's unfinished bytes stay in `models/.cache`, so `kiln get`
+  still resumes it. It lists the
+  files and asks first (`--yes` skips that), and refuses while the
+  server is serving or loading that model. It prints the free space
+  before and after rather than promising it, since a hard-linked copy
+  frees nothing. In the app, `D` (or Del) takes `d`'s place on the
+  footer once a model is on disk, and its dialog defaults to Cancel. A
+  model with files but nothing that starts (a split quant stopped
+  between parts, or a head left without its weights) shows as
+  `partial` under On disk, and `D` clears it. `remove` and `delete`
+  work as names for the verb too.
+- **Estimated speed in `kiln tui`.** A panel under Models gives the
+  highlighted model's writing and prefill speed on this machine, MTP
+  on and off, from the benchmark, with the date and llama.cpp build it
+  was measured on. It flags a figure taken on an older llama.cpp. It
+  keeps its place in a short terminal: Activity gives up rows first,
+  then the Models list, down to one row (it scrolls, keeping the
+  chosen model in view). The gaps between panels now go below 34 rows
+  rather than 32, so 32 and 33 rows no longer run off the bottom on a
+  wide terminal.
+  `kiln-benchmark.json` now keeps each setup's latest speed across
+  runs, so measuring one model no longer drops another's numbers from
+  the panel. The verdict still compares only the latest run.
+- **Starting a model in `kiln tui` that nothing has measured offers to
+  benchmark it first**, once per model. Yes measures that model alone,
+  MTP on and off, then starts it as asked; a model that fails to start
+  in the benchmark is not started. "Just start" starts it straight
+  away. It remembers which models it has offered in `.kiln/tui.json`.
+- **An abliterated Inkling 2 Mini.** `kiln get inkling-mini-ablit` and
+  `kiln start inkling-mini-ablit` serve mrfakename's ablation of
+  ggml-org's own `Q8_0` and `IQ4_NL`, as `inkling-2-mini-abliterated`.
+  Only the edited tensors were requantized, so the files are the same
+  size as stock. Their headers and tensor tables match ggml-org's, and
+  every Inkling number carries over. Both builds share ggml-org's
+  vision projector, which is byte-identical, so the second one you
+  fetch is weights only. On the 5090 it loaded at 144K with vision in
+  the same memory as stock, and ran at the same speed. Like stock
+  Inkling, it is opt-in. `kiln start` prefers stock when both are on
+  disk, and the benchmark picks it only for someone who runs it. The
+  Windows menus (item 12), both status boards, OpenCode, pi and
+  `kiln tui` all know it.
+
+- **`kiln start` moves Cursor, OpenCode and pi onto the model it
+  serves.** Once you have run `kiln opencode` or `kiln pi`, every start,
+  from `kiln tui` too, rewrites the `kiln` provider for the server it
+  just started and makes that model the default: `model` in OpenCode's
+  config, and `defaultProvider` and `defaultModel` in pi's
+  `settings.json`. The served model is listed at the context window the
+  server actually opened, so a `--no-mtp` start gets the larger window.
+  A config without a `kiln` provider is never touched.
+  `KILN_NO_CLIENTS=1` skips it, and the benchmark sets that. Cursor's
+  chat now starts on the model being served too, once `kiln cursor` has
+  been run. `kiln stop` gives the chat back the model it had before,
+  unless you have picked another since.
+- **From WSL, `kiln opencode` and `kiln pi` set up the Windows side
+  too**, once OpenCode or pi has run on Windows, and `kiln start` keeps
+  both sides in step. Windows reaches the server in WSL at `127.0.0.1`
+  and reads `api_key.txt` through `//wsl.localhost`. `--config` and
+  `--url` still write one side only.
+
+### Changed
+
+- **Starting a model notices sooner that it is ready.** On macOS and
+  Linux the start checks every half second instead of every 5 s, and a
+  check that hangs gives up after 2 s and tries again; with a test
+  server that began answering at 6.4 s, "Server is ready." came at
+  6.6 s instead of 10 s. On Windows it checks every second instead of every 5 s, and no
+  longer sleeps 2 s after stopping the old server, since stopping the
+  tunnel now waits for it to exit. The Windows progress line names the
+  stage the load is in (the model, the MTP head, the vision projector)
+  instead of one stage throughout. `kiln bench` and `kiln quality` no
+  longer sleep 3 s after a stop that already waits.
+- **Windows counts CPU cores and RAM without starting PowerShell.**
+  `hardware.py --recommend` and `--size-model`, which `kiln status`,
+  the model picker, `kiln get`, `kiln hardware` and every start run,
+  dropped from about 1.5 s to 0.15 s on the test machine.
+- **Setup in a Windows checkout from WSL recommends a clone inside
+  WSL** first, since a Linux build there reads its models from the
+  Windows drive many times slower.
+- **Qwen4-35B-A3B is kiln's pick on NVIDIA cards with 32 GB and up.**
+  `kiln hardware`, a bare `kiln get`, the picker's default and the
+  status board now recommend it there: `Q4_K` with its MTP head and
+  vision at 228K on 32 GB, `Q8_0` at 276K on 48 GB. It is picked only
+  where it clears the same context bar as before (`KILN_MIN_CTX`), so
+  24 GB and smaller cards get exactly the Qwen3.8 plan they got
+  before. Off CUDA (Macs, Vulkan) the pick stays Qwen3.8, because Qwen4
+  has only been tuned and measured on CUDA. On macOS and Linux a bare
+  `kiln start` still runs a Qwen3.8 model already on disk. On Windows
+  the picker's Enter default follows the pick, so with only the 27B on
+  disk, Enter offers to download Qwen4; choose 3, or answer N and run
+  `kiln start base`, to keep the 27B.
+- **`kiln get` stops before downloading a model the installed llama.cpp
+  cannot run**, and says how to update it: `kiln update` on Windows,
+  `mv llama-bin llama-bin-backup && ./kiln.sh setup` elsewhere. Before,
+  the download finished and `kiln start` refused it. Qwen4 needs
+  b13005, Inkling b12942 and Gemma b11059.
+- **`QUANT=` is checked before anything downloads.** A quant the model
+  does not have now stops `./kiln.sh get` with the model's own list.
+  Since a bare get is Qwen4 on a 32 GB NVIDIA card, it also says how
+  to name the 27B (`VARIANT=base QUANT=... ./kiln.sh get`). `kiln
+  quality` gives that command for its Q8_0 reference too.
+- **The Windows status board shows Qwen4's MTP head and vision
+  projector on its own row.** The "shared files" row is the 27B's pair,
+  and it is left out when Qwen4 is on disk without the 27B. Before, it
+  said "no MTP head" beside a Qwen4 that had one.
+- **The wordmark's tagline is now "Pre-configured models for your own
+  GPU"**, as on the new logo.
+- **Qwen4-35B-A3B heads every model list.** The TUI, both status
+  boards, `kiln help`, OpenCode and pi list it first. In the Windows
+  picker and the `kiln get` menu it is now choices 1 and 2, so every
+  other number moved down by two: the 27B is 3, Gemma 4 is 7 to 10,
+  and Inkling 2 Mini is 11 and 12. With several models on disk, a bare
+  `kiln start` on macOS and Linux runs Qwen4 first. The Windows board
+  always shows a Qwen4 row, even before it is downloaded.
+- **The top level holds only what you need to start.** The changelog,
+  contributing guide, security policy and NOTES.md moved into `docs/`,
+  and the wordmark into `scripts/banner.txt`. What is left at the top is
+  the README, the license and the two front doors, `kiln.bat` and
+  `kiln.sh`. GitHub looks for the contributing guide and the security
+  policy in `docs/` too.
+- **The README is a short front door, built around Qwen4-35B-A3B**, with
+  the new kiln logo (`docs/logo/`). The detail moved, mostly unchanged,
+  into three pages: `docs/models.md` (every model, the per-quant
+  tables, choosing a quant), `docs/clients.md` (Cursor, OpenCode, pi,
+  WSL, named tunnels) and `docs/reference.md` (the app, the benchmark,
+  self-update, environment variables, tuned settings, scripts,
+  requirements, troubleshooting and the FAQ).
+- **Windows without Python sizes the window as macOS and Linux do.**
+  `kiln start base` or `ablit` on a machine with no Python now passes
+  `--fit on` and leaves the thread count to llama.cpp, instead of
+  running a PowerShell copy of the 27B arithmetic. With Python nothing
+  changes, unless `hardware.py` itself fails, which now also falls back
+  to `--fit on`.
+- **`kiln bench`, `kiln quality` and `kiln clean` need Python.** Their
+  steps moved into `scripts/tools.py`, one copy for both platforms.
+  Without Python they now stop and say so, as `kiln hardware` does. With
+  Python their output and the files they write are unchanged.
+- `kiln opencode` and `kiln pi` make the model being served the default.
+  `kiln pi --remove` takes a kiln default out of pi's `settings.json`
+  rather than asking you to change it.
+- **Fewer copies of the same steps.** macOS, Linux and Fedora start
+  from one `scripts/unix/start.sh` and set up from one
+  `scripts/unix/install.sh`; the per-platform scripts are now one-line
+  wrappers. Downloads run from one `scripts/download.py` on every
+  platform. Apart from the changes listed here, what kiln prints and
+  runs is the same.
+
+### Removed
+
+- `hardware.py` no longer takes `--max-ctx`, `--no-third-party` or
+  `--disk-path`, which no kiln script passed. A script of your own that
+  does now gets a usage error.
+- `hardware.py --detect` and `--recommend` no longer print
+  `GPU_VENDOR`, `FREE_DISK_MIB`, `TIER`, `KV_BYTES`, `REC_PREFIX`,
+  `REC_ALIAS`, `REC_PARAMS`, `REC_QUANT_GB`, `REC_MIN_CTX` or
+  `V_NGRAM`. No kiln script read them.
+- The leftover plumbing for llama.cpp's `ngram-mod` drafter, which kiln
+  stopped using in 1.4.0.
+
+### Fixed
+
+- **On Windows, reading the server's status no longer takes 16 s while
+  nothing runs on its port.** kiln asked 127.0.0.1 and then every
+  address of the machine's name, and Windows takes 2 s to refuse each.
+  It now checks first whether anything listens on 127.0.0.1: 16.5 s to
+  0.75 s per status read on the test machine, so `kiln tui` no longer
+  sits on "Reading this machine..." with its keys off, and `kiln
+  opencode` finds no server in 0.3 s instead of 16 s.
+- **`kiln tui` no longer fills server.log with "Invalid API Key".** Each
+  status read asked llama-server for its model list without the key
+  first, and current builds log that refusal as a warning: one every
+  3 s, about 1,200 an hour. Once llama-server has asked for the key at
+  an address, kiln now sends it first there; over five reads of a live
+  server, one warning instead of five. The check for another program on
+  127.0.0.1 also stopped sending a keyless /health, which builds that
+  guard /health logged the same way.
+- **`kiln bench` no longer stops your server when it cannot run.** It
+  checks for Qwen3.8-27B weights first and, if there are none, says to
+  run `kiln get base` (a bare `kiln get` fetches Qwen4 on 32 GB cards);
+  any quant `get base` downloads for your card now works. The Windows
+  report shows your own GPU instead of a fixed RTX 5090 line, and the
+  advice after a run points at `kiln start base --no-mtp` and `kiln
+  quality`.
+- **`kiln update` on Windows no longer reinstalls a build it already
+  has.** When `llama-bin` is on the newest llama.cpp build and its CUDA
+  DLLs are all there, it says so and skips the download. If one is
+  missing it still reinstalls, so `kiln update` still repairs a damaged
+  install.
+- **`kiln cursor` from WSL works when your Windows user name has
+  letters outside ASCII.** It stopped with "codec can't decode", and
+  `kiln tui` said Cursor was not installed. It now reads `%APPDATA%` as
+  UTF-16.
+- **`start-cloudflared-once.sh` brings up the cluster tunnel again.** It
+  exited silently before cloudflared printed its address, could print
+  an earlier tunnel's URL, and started a second tunnel when one was up
+  without a saved URL. It now waits for the new tunnel's URL, reuses a
+  running tunnel, and says when cloudflared is missing or the tunnel
+  fails.
+- **Help and messages point at commands that exist.** Help lists
+  `self-update --release` on both platforms, and a Windows download
+  ends by suggesting `kiln start` rather than `launch.bat`.
+- **`kiln get` on Windows no longer says "No GPU detected" on a GPU it
+  detected.** The tier line was cut at its `)` (`32 GB (RTX 5090`) and
+  the no-GPU warning printed after it, because a `)` in the label closed
+  cmd's `if` block early. The download menu now prints the whole tier
+  and no warning.
+
 ## [1.4.0] — 2026-12-06
 
 ### Added
@@ -541,6 +756,7 @@ place across every platform.
 - **2026-04-24** — Initial local model setup, Windows start scripts, and
   Cursor instructions.
 
+[1.4.1]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.1
 [1.4.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.2.0

@@ -6,10 +6,10 @@
 ::
 ::  Usage:   call lib_variants.bat <id>
 ::  Sets:    V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
-::           V_THIRD_PARTY V_MTP V_VISION V_PARAMS V_QUANTS
+::           V_THIRD_PARTY V_QUANTS V_SPLIT
 ::           V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
 ::           V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
-::           V_UBATCH V_NGRAM V_EFFORT
+::           V_UBATCH V_EFFORT
 ::  Returns: errorlevel 1 on an unknown id
 ::
 ::  Deliberately has NO setlocal -- the caller wants these
@@ -42,9 +42,6 @@ set "V_PREFIX="
 set "V_ALIAS="
 set "V_UNCENSORED=0"
 set "V_THIRD_PARTY=0"
-set "V_MTP=0"
-set "V_VISION=0"
-set "V_PARAMS="
 set "V_QUANTS="
 set "V_SPLIT="
 set "V_MTP_FILES="
@@ -56,7 +53,6 @@ set "V_SAMPLING="
 set "V_REASONING="
 set "V_MIN_BUILD=0"
 set "V_UBATCH="
-set "V_NGRAM="
 set "V_EFFORT="
 
 :: ---- registry lookup ---------------------------------------
@@ -74,8 +70,8 @@ set "V_EFFORT="
 ::      quoted arguments breaks that re-parse. The script path
 ::      still needs its quotes (the repo may sit under a path with
 ::      spaces); only the executable must go bare, which is safe
-::      because :find_python only ever yields a bare name.
-call :find_python
+::      because lib_python.bat only ever yields a bare name.
+call "%~dp0lib_python.bat"
 if not defined PY_EXE goto :fallback
 for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --variant "%~1" 2^>nul`) do set "%%A=%%B"
 if defined V_ID exit /b 0
@@ -96,9 +92,6 @@ set "V_REPO=unsloth/Qwen3.8-27B-GGUF"
 set "V_PREFIX=Qwen3.8-27B"
 set "V_ALIAS=qwen3.8-27b"
 set "V_UNCENSORED=0"
-set "V_MTP=1"
-set "V_VISION=1"
-set "V_PARAMS=27B"
 goto :v_quants
 
 :v_ablit
@@ -112,9 +105,6 @@ set "V_REPO=huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF"
 set "V_PREFIX=Huihui-Qwen3.8-27B-abliterated"
 set "V_ALIAS=qwen3.8-27b-abliterated"
 set "V_UNCENSORED=1"
-set "V_MTP=1"
-set "V_VISION=1"
-set "V_PARAMS=27B"
 goto :v_quants
 
 :v_quants
@@ -123,17 +113,4 @@ set "V_QUANTS=UD-Q8_K_XL Q8_0 UD-Q6_K_XL UD-Q5_K_XL UD-Q4_K_XL UD-IQ4_XS UD-Q3_K
 set "V_MTP_FILES=mtp-Qwen3.8-27B-Q8_0.gguf mtp-Qwen3.8-27B-Q4_0.gguf"
 set "V_MMPROJ_FILES=mmproj-F16.gguf mmproj-Qwen3.8-27B-Q8_0.gguf"
 set "V_SAMPLING=--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
-exit /b 0
-
-:: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
 exit /b 0

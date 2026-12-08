@@ -16,10 +16,19 @@ config.json that exists; this picks the same file. OpenCode reads it only
 at startup, so a running OpenCode -- the desktop app included -- has to
 be restarted to see the change.
 
+THE MODEL BEING SERVED IS THE DEFAULT
+------------------------------------
+When a server answers, "model" is set to it, so a plain `opencode`
+starts on it. After that, `kiln start` keeps this config in step: each
+start rewrites the kiln provider and "model" for the model it serves.
+See clients.py.
+
 WSL IS TWO MACHINES
 -------------------
-OpenCode inside WSL and OpenCode on Windows have separate configs, so run
-this from each side you use. The URL differs too:
+OpenCode inside WSL and OpenCode on Windows have separate configs. Run
+from WSL, this writes both: the Windows one too, when OpenCode has run
+on Windows. Run on Windows, it writes the Windows one only. The URL
+differs per side:
 
     server in WSL,     OpenCode in WSL      127.0.0.1
     server on Windows, OpenCode on Windows  127.0.0.1
@@ -39,7 +48,9 @@ The credential stays in the one file kiln locks down, and `kiln key
 rotate` takes effect in OpenCode on its next launch with no re-run. The
 cost: OpenCode refuses to load its config if that file disappears, so
 this will not write the reference until the file exists, and it has to
-be re-run after moving the repo (or run with --remove first).
+be re-run after moving the repo (or run with --remove first). OpenCode
+on Windows reads a key in WSL through \\\\wsl.localhost, written with
+forward slashes as //wsl.localhost/<distro>/...
 
 Usage:
     opencode.py                   write the kiln provider
@@ -48,6 +59,8 @@ Usage:
     opencode.py --remove          take the kiln provider back out
     opencode.py --config PATH     edit this file instead
 
+--url and --config write this side only.
+
 Exit status is 0 on success and 1 when nothing was written because it
 would not have been safe to.
 """
@@ -55,7 +68,9 @@ would not have been safe to.
 import argparse
 import http.client
 import json
+import ntpath
 import os
+import re
 import shutil
 import socket
 import stat
@@ -72,7 +87,23 @@ sys.dont_write_bytecode = True
 import hardware  # noqa: E402  (the registry and the sizing arithmetic)
 
 PROVIDER_ID = "kiln"
-# Must match PORT in start.bat and the start_*.sh scripts.
+NAME = "OpenCode"
+COMMAND = "opencode"
+KEY = "provider"
+WHAT = "OpenCode's config"
+CONFIG_HELP = "OpenCode config file to edit"
+NO_KEY = ("%s is missing or empty, and OpenCode will not load a"
+          " config that references a missing file. Run `kiln key"
+          " show` to create it.")
+NOT_INSTALLED = ""
+CLOSING = (" Restart OpenCode, the desktop app included, to load this.",
+           " It starts on %s/%s; /models switches.",
+           " Then pick a model with /models, or:",
+           "   opencode -m %s/%s")
+AFTER_REMOVE = " Restart OpenCode to drop it from the model list."
+side_note = None
+
+# Must match PORT in start.bat and start.sh.
 PORT = 8080
 KEY_FILE = os.path.join(ROOT, "api_key.txt")
 MODELS_DIR = os.path.join(ROOT, "models")
@@ -88,6 +119,10 @@ FALLBACK_CTX = 32768
 MAX_OUTPUT = 32768
 
 PROBE_TIMEOUT = 2
+# Anything listening on 127.0.0.1 completes the handshake at once, busy or
+# not. Windows takes about 2 s to report that nothing is, and asking by
+# the machine's name adds about 2 s for each address the name resolves to.
+LISTEN_TIMEOUT = 0.3
 
 
 class Refused(Exception):
@@ -146,6 +181,118 @@ def windows_build_only():
 
 
 # ---------------------------------------------------------------
+#  Each side of a WSL machine
+# ---------------------------------------------------------------
+
+LABELS = {"windows": "Windows", "wsl": "WSL", "linux": "Linux",
+          "mac": "macOS"}
+
+
+class Side:
+    """Where a client program runs: this machine or, from WSL, the
+    Windows it runs inside. Its configs are found through its own home
+    folder and environment, and it has its own name for api_key.txt."""
+
+    def __init__(self, env, home, getenv, to_local, to_client, pathmod,
+                 is_here=False):
+        self.env = env              # "windows", "wsl", "linux" or "mac"
+        self.is_here = is_here      # the machine this process runs on
+        self.label = LABELS[env]
+        self.home = home            # its home folder, as this process opens it
+        self.getenv = getenv        # one of its environment variables, or None
+        self.to_local = to_local    # its name for a path -> one opened here
+        self.to_client = to_client  # a path opened here -> its name for it
+        self.path = pathmod         # os.path, or ntpath for Windows from WSL
+
+    def local(self, path):
+        out = self.to_local(path)
+        if not out:
+            raise Refused("cannot reach %s from here" % path)
+        return out
+
+    def client(self, path):
+        out = self.to_client(path)
+        if not out:
+            raise Refused("%s has no name for %s" % (self.label, path))
+        return out
+
+
+def here():
+    return Side(environment(), os.path.expanduser("~"), os.environ.get,
+                os.path.abspath, os.path.abspath, os.path, is_here=True)
+
+
+def wslpath(flag, path):
+    """`wslpath -u` (to WSL) or `-w` (to Windows) of path, or ""."""
+    try:
+        out = subprocess.run(["wslpath", flag, path], capture_output=True,
+                             text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def windows_shell_path(p, wsl_only=False):
+    """pi's reading of a Git Bash, Cygwin or WSL path on Windows: /c/x,
+    /cygdrive/c/x and /mnt/c/x all mean C:\\x."""
+    pattern = (r"^/mnt/([a-zA-Z])/(.*)$" if wsl_only
+               else r"^/(?:mnt/|cygdrive/)?([a-zA-Z])(?:/(.*))?$")
+    m = re.match(pattern, p)
+    if not m or (not wsl_only and "\\" in p):
+        return p
+    return "%s:\\%s" % (m.group(1).upper(), (m.group(2) or "").replace("/", "\\"))
+
+
+def windows_environ():
+    """Windows' environment variables, read from WSL, by upper-case
+    name; {} when Windows cannot be asked."""
+    try:
+        # /u: UTF-16 out, so a user name outside the console's code page
+        # survives. From /mnt/c: cmd.exe warns about, and then ignores, a
+        # Linux working directory.
+        out = subprocess.run(["cmd.exe", "/d", "/u", "/c", "set"],
+                             cwd="/mnt/c", stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if out.returncode != 0:
+        return {}
+    env = {}
+    for line in out.stdout.decode("utf-16-le", "replace").splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name:
+            env[name.upper()] = value
+    return env
+
+
+def windows_side():
+    """From WSL, the Windows it runs inside, or None if out of reach."""
+    env = windows_environ()
+    home = wslpath("-u", env["USERPROFILE"]) if env.get("USERPROFILE") else ""
+    if not home or not os.path.isdir(home):
+        return None
+    return Side("windows", home, lambda name: env.get(name.upper()),
+                lambda p: wslpath("-u", p), lambda p: wslpath("-w", p),
+                ntpath)
+
+
+def sides():
+    """Every side a client may run on: this one and, from WSL, Windows."""
+    out = [here()]
+    if environment() == "wsl":
+        win = windows_side()
+        if win:
+            out.append(win)
+    return out
+
+
+def windows_url():
+    """The server as Windows reaches it from beside WSL: 127.0.0.1, which
+    WSL forwards to a server inside it, under NAT and mirrored alike."""
+    return "http://127.0.0.1:%d/v1" % PORT
+
+
+# ---------------------------------------------------------------
 #  Talking to the server
 # ---------------------------------------------------------------
 
@@ -199,6 +346,21 @@ def _served_alias(status, doc):
     return str(ours[0].get("id", "")) if ours else None
 
 
+# Bases where llama-server has refused a bare /v1/models with its own
+# authentication error, so it is known to be there and to want the key.
+# Later probes send the key first: asking bare every time drew a 401 that
+# llama-server logs as "unauthorized: Invalid API Key", once per kiln tui
+# poll. A probe that finds anything else there, or nothing, forgets the
+# base, and so does forget(), so whatever takes the port next is asked
+# bare again. control._KEYED does the same for /health.
+_AUTHED = set()
+
+
+def forget(base):
+    """Ask base bare again: nothing answers there now."""
+    _AUTHED.discard(base)
+
+
 def probe(base, key):
     """What answers at base (ending /v1): None if it is not llama-server,
     else a dict with "auth" and, when authorised, "alias", "ctx", "vision".
@@ -208,19 +370,23 @@ def probe(base, key):
     writing its address into OpenCode would fail on the first prompt.
 
     The key is held back until a reply has shown what is listening. Whatever
-    else holds the port gets a bare request. llama-server leaves /v1/models
-    public; an older build that guards it answers with an authentication
-    error, the one reply worth repeating with the key.
+    else holds the port gets a bare request. A build that guards /v1/models
+    answers it with an authentication error, the one reply worth repeating
+    with the key -- and from then on the key goes first (see _AUTHED).
     """
-    status, body = _get(base + "/models", "")
+    sent = key if key and base in _AUTHED else ""
+    status, body = _get(base + "/models", sent)
     doc = _json(body)
     if status == 401 and _auth_error(doc):
-        status, body = _get(base + "/models", key)
-        doc = _json(body)
+        _AUTHED.add(base)
+        if not sent:
+            status, body = _get(base + "/models", key)
+            doc = _json(body)
         if status == 401 and _auth_error(doc):
             return {"auth": False}
     alias = _served_alias(status, doc)
     if alias is None:
+        _AUTHED.discard(base)
         return None
 
     # /props sits at the root, not under /v1, and needs the key.
@@ -248,11 +414,25 @@ def occupied(base):
     return _get(base + "/models", "")[0] != 0
 
 
+def listening(port):
+    """Something takes connections on 127.0.0.1:port. A connection only,
+    since _get cannot tell a refusal from a timeout or a stranger."""
+    try:
+        socket.create_connection(("127.0.0.1", port), LISTEN_TIMEOUT).close()
+    except OSError:
+        return False
+    return True
+
+
 def choose_url(env, key, notes, client="OpenCode"):
     """(base URL, live server info or None). client names the program
     being configured, for the notes."""
     local = "http://127.0.0.1:%d/v1" % PORT
     by_name = "http://%s:%d/v1" % (socket.gethostname(), PORT)
+    if env == "windows" and not listening(PORT):
+        # kiln's server binds 0.0.0.0, which includes 127.0.0.1, so it
+        # is not running. Asking below anyway took Windows 16 s.
+        return local, None
     candidates = [local]
     mode = host = ""
     if env == "windows":
@@ -374,9 +554,11 @@ def model_entry(name, ctx, vision):
     }
 
 
-def local_models(live, notes):
+def local_models(live, notes, exact=False):
     """What to list, for any client: dicts of alias, name, ctx and
-    vision, one per downloaded build, plus whatever is serving."""
+    vision, one per downloaded build, plus whatever is serving. exact
+    lists the served build at the window it opened, for a caller that
+    writes it again on every start."""
     vram = hardware.detect_gpu()[0]
     models = []
     guessed = False
@@ -401,8 +583,10 @@ def local_models(live, notes):
         if live_alias == fam["alias"] and live.get("ctx"):
             # The running window can be larger than the planned one
             # (start --no-mtp), and the client keeps whichever is
-            # written here across restarts -- so take the smaller.
-            ctx = min(ctx, live["ctx"]) if ctx else live["ctx"]
+            # written here across restarts -- so take the smaller,
+            # unless the next start will write it again.
+            ctx = (live["ctx"] if exact or not ctx
+                   else min(ctx, live["ctx"]))
             vision = vision or live.get("vision", False)
         if not ctx:
             ctx = FALLBACK_CTX
@@ -410,15 +594,17 @@ def local_models(live, notes):
         name = fam["label"] + " (local)"
         if fam.get("third_party"):
             name = fam["label"] + " (local, third-party)"
+        # effort: the build takes reasoning_effort (Inkling), not Qwen's
+        # enable_thinking switch, so a client's levels must be sent as that.
         models.append({"alias": fam["alias"], "name": name, "ctx": ctx,
-                       "vision": vision})
+                       "vision": vision, "effort": bool(fam.get("effort"))})
 
     # Someone serving an alias the registry does not know.
     if (live_alias and live.get("ctx")
             and live_alias not in [m["alias"] for m in models]):
         models.append({"alias": live_alias, "name": live_alias + " (local)",
                        "ctx": live["ctx"],
-                       "vision": live.get("vision", False)})
+                       "vision": live.get("vision", False), "effort": False})
 
     if guessed:
         notes.append("Could not read the GPU, so context is set to %dK. Start"
@@ -427,12 +613,26 @@ def local_models(live, notes):
     return models
 
 
-def build_models(live, notes):
+def models_for(local):
+    """OpenCode's "models" for what local_models returned."""
     return {m["alias"]: model_entry(m["name"], m["ctx"], m["vision"])
-            for m in local_models(live, notes)}
+            for m in local}
 
 
-def key_reference():
+def served_alias(live):
+    """The model a server that took the key is serving, or ""."""
+    return live.get("alias", "") if live and live.get("auth") else ""
+
+
+def key_path(side=None):
+    """api_key.txt as side's programs name it, with forward slashes:
+    Windows programs take them, and JSON leaves them alone. From WSL,
+    Windows names a file in WSL //wsl.localhost/<distro>/..."""
+    side = side or here()
+    return side.client(os.path.abspath(KEY_FILE)).replace("\\", "/")
+
+
+def key_reference(side=None):
     """The {file:} placeholder for api_key.txt.
 
     OpenCode substitutes it into the raw file text before parsing, with
@@ -440,7 +640,7 @@ def key_reference():
     survive JSON encoding unchanged. Forward slashes keep Windows paths
     unescaped, and a path JSON would still escape cannot be referenced.
     """
-    path = os.path.abspath(KEY_FILE).replace("\\", "/")
+    path = key_path(side)
     if any(c in path for c in '}"\\') or not path.isprintable():
         raise Refused("OpenCode cannot reference %s: the path contains a"
                       " character its {file:} syntax does not survive. Move"
@@ -448,15 +648,15 @@ def key_reference():
     return "{file:%s}" % path
 
 
-def provider_block(base_url, models):
+def provider_block(base_url, local, side=None):
     return {
         "npm": "@ai-sdk/openai-compatible",
         "name": "kiln (local llama.cpp)",
         "options": {
             "baseURL": base_url,
-            "apiKey": key_reference(),
+            "apiKey": key_reference(side),
         },
-        "models": models,
+        "models": models_for(local),
     }
 
 
@@ -472,11 +672,12 @@ def check_url(url):
 #  The config file
 # ---------------------------------------------------------------
 
-def config_path(override):
+def config_path(override, side=None):
     if override:
         return os.path.abspath(os.path.expanduser(override))
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
-        os.path.expanduser("~"), ".config")
+    side = side or here()
+    xdg = side.getenv("XDG_CONFIG_HOME")
+    base = side.local(xdg) if xdg else os.path.join(side.home, ".config")
     d = os.path.join(base, "opencode")
     for name in ("opencode.jsonc", "opencode.json", "config.json"):
         if os.path.isfile(os.path.join(d, name)):
@@ -528,19 +729,21 @@ def strip_jsonc(text):
     return _scan(_scan(text, _drop_comment), _drop_trailing_comma)
 
 
-def load_config(path):
+def load_config(path, fresh=None, key=KEY):
     """(config dict, raw text or None when the file does not exist)."""
+    if fresh is None:
+        fresh = {"$schema": SCHEMA}
     if not os.path.isfile(path):
         if os.path.exists(path):
             raise Refused("%s exists but is not a file" % path)
-        return {"$schema": SCHEMA}, None
+        return fresh, None
     try:
         with open(path, encoding="utf-8-sig") as fh:
             raw = fh.read()
     except (OSError, ValueError) as e:
         raise Refused("cannot read %s (%s)" % (path, e)) from None
     if not raw.strip():
-        return {"$schema": SCHEMA}, raw
+        return fresh, raw
     try:
         doc = json.loads(strip_jsonc(raw))
     except ValueError as e:
@@ -548,10 +751,10 @@ def load_config(path):
                       " another file." % (path, e)) from None
     if not isinstance(doc, dict):
         raise Refused("%s does not hold a JSON object" % path)
-    providers = doc.get("provider")
+    providers = doc.get(key)
     if providers is not None and not isinstance(providers, dict):
-        raise Refused("\"provider\" in %s is not an object; kiln will not"
-                      " overwrite it" % path)
+        raise Refused("\"%s\" in %s is not an object; kiln will not"
+                      " overwrite it" % (key, path))
     return doc, raw
 
 
@@ -645,15 +848,30 @@ def check_enabled(doc, notes):
 
 
 # ---------------------------------------------------------------
-#  Commands
+#  One config
 # ---------------------------------------------------------------
 
-def cmd_remove(path):
+def put(path, block, alias, notes):
+    """Make block the kiln provider in the config at path and, if alias
+    is being served, the model OpenCode starts on. Returns the backup
+    made, if any."""
+    doc, raw = load_config(path)
+    if doc.get("provider") is None:
+        doc["provider"] = {}
+    doc["provider"][PROVIDER_ID] = block
+    if alias in block["models"]:
+        doc["model"] = "%s/%s" % (PROVIDER_ID, alias)
+    check_enabled(doc, notes)
+    return save_config(path, doc, raw)
+
+
+def take_out(path, notes=None):
+    """Remove the kiln provider, and a "model" on it, from the config at
+    path. False when there was no kiln provider."""
     doc, raw = load_config(path)
     providers = doc.get("provider")
     if not isinstance(providers, dict) or PROVIDER_ID not in providers:
-        print("\n OpenCode has no kiln provider in %s\n" % path)
-        return 0
+        return False
     del providers[PROVIDER_ID]
     if not providers:
         del doc["provider"]
@@ -661,21 +879,89 @@ def cmd_remove(path):
     if isinstance(model, str) and model.startswith(PROVIDER_ID + "/"):
         del doc["model"]
     save_config(path, doc, raw)
-    print("\n Removed the kiln provider from %s" % path)
-    print(" Restart OpenCode to drop it from the model list.\n")
-    return 0
+    return True
 
 
-def cmd_write(path, url, dry):
-    env = environment()
+def follow_config(cli, side, url, local, alias, notes):
+    """What kiln start does on side: rewrite the kiln provider for the
+    server now running, and start the client on alias. A config with no
+    kiln provider is left alone. Returns the path written, or ""."""
+    path = cli.config_path(None, side)
+    if cli.PROVIDER_ID not in (cli.load_config(path)[0].get(cli.KEY) or {}):
+        return ""
+    cli.put(path, cli.provider_block(url, local, side), alias, notes)
+    return path
+
+
+def shown(side, path):
+    """path as side's own programs, and so its user, name it."""
+    return side.to_client(path) or path
+
+
+def also(cli, fn):
+    """fn(side, path) for the other side, Windows from WSL, where
+    the client's config folder is there: the program makes
+    it the first time it runs. A failure there is told, and stops
+    nothing. Returns the exit status."""
+    status = 0
+    for side in sides()[1:]:
+        try:
+            path = cli.config_path(None, side)
+            if not os.path.isdir(os.path.dirname(path)):
+                continue
+            fn(side, path)
+        except Refused as e:
+            print("kiln: %s" % e, file=sys.stderr)
+            print("kiln: %s on %s was not changed." % (cli.WHAT, side.label),
+                  file=sys.stderr)
+            status = 1
+    return status
+
+
+# ---------------------------------------------------------------
+#  Commands
+# ---------------------------------------------------------------
+
+def remove_from(cli, side, path):
+    notes = []
+    if cli.take_out(path, notes):
+        print("\n Removed the kiln provider from %s" % shown(side, path))
+        for n in notes:
+            print(" note: " + n)
+        if cli.AFTER_REMOVE:
+            print(cli.AFTER_REMOVE)
+        print()
+    else:
+        print("\n %s has no kiln provider in %s\n"
+              % (cli.NAME, shown(side, path)))
+
+
+def cmd_remove(cli, override):
+    side = here()
+    remove_from(cli, side, cli.config_path(override, side))
+    return 0 if override else also(cli, lambda s, p: remove_from(cli, s, p))
+
+
+def write_to(cli, side, path, url, live, local, notes):
+    block = cli.provider_block(url, local, side)
+    alias = served_alias(live)
+    backup = cli.put(path, block, alias, notes)
+    if cli.side_note and side.env == "windows":
+        note = cli.side_note(side)
+        if note:
+            notes.append(note)
+    report(cli, side, path, url, live, local, backup, alias, notes)
+
+
+def cmd_write(cli, override, url, dry):
+    side = here()
     notes = []
 
     key = read_key()
     if not key and not dry:
-        raise Refused("%s is missing or empty, and OpenCode will not load a"
-                      " config that references a missing file. Run `kiln key"
-                      " show` to create it." % KEY_FILE)
+        raise Refused(cli.NO_KEY % KEY_FILE)
 
+    pinned = bool(url)
     if url:
         url = check_url(url)
         live = probe(url, key)
@@ -683,25 +969,29 @@ def cmd_write(path, url, dry):
             notes.append("%s does not end in /v1; llama-server serves the"
                          " OpenAI API under /v1." % url)
     else:
-        url, live = choose_url(env, key, notes)
+        url, live = choose_url(side.env, key, notes, client=cli.NAME)
     if live and not live["auth"]:
         notes.append("llama-server at %s rejected api_key.txt. Restart it"
                      " so it loads the current key." % url)
 
-    block = provider_block(url, build_models(live, notes))
+    local = local_models(live, notes)
     if dry:
-        print(json.dumps({"provider": {PROVIDER_ID: block}}, indent=2))
+        block = cli.provider_block(url, local, side)
+        print(json.dumps({cli.KEY: {cli.PROVIDER_ID: block}}, indent=2))
         return 0
 
-    doc, raw = load_config(path)
-    doc.setdefault("provider", {})[PROVIDER_ID] = block
-    check_enabled(doc, notes)
-    backup = save_config(path, doc, raw)
-    report(env, path, url, live, block, backup, notes)
-    return 0
+    if cli.NOT_INSTALLED and not shutil.which(cli.COMMAND):
+        notes.append(cli.NOT_INSTALLED)
+    write_to(cli, side, cli.config_path(override, side), url, live, local, notes)
+    status = 0
+    if not (override or pinned):
+        status = also(cli, lambda s, p: write_to(cli, s, p, windows_url(),
+                                                live, local, []))
+    closing(cli, local, served_alias(live))
+    return status
 
 
-def report(env, path, url, live, block, backup, notes):
+def report(cli, side, path, url, live, local, backup, alias, notes):
     if live and live["auth"]:
         state = "running, serving %s" % live["alias"]
     elif live:
@@ -710,41 +1000,53 @@ def report(env, path, url, live, block, backup, notes):
         state = "not running"
 
     print()
-    print(" OpenCode (%s)" % env)
+    print(" %s (%s)" % (cli.NAME, side.label))
     print(" ------------------------------------------------------------")
-    print("  %-10s %s" % ("config", path))
+    print("  %-10s %s" % ("config", shown(side, path)))
     print("  %-10s %s" % ("server", url))
     print("  %-10s %s" % ("status", state))
-    for alias, m in block["models"].items():
-        extra = "  vision" if m["attachment"] else ""
+    for m in local:
+        extra = "  vision" if m["vision"] else ""
+        extra += "  starts on this" if m["alias"] == alias else ""
         print("  %-10s %s/%s  %dK ctx%s" % (
-            "model", PROVIDER_ID, alias, m["limit"]["context"] // 1024, extra))
+            "model", cli.PROVIDER_ID, m["alias"], m["ctx"] // 1024, extra))
     if backup:
-        print("  %-10s %s" % ("backup", backup))
+        print("  %-10s %s" % ("backup", shown(side, backup)))
     print(" ------------------------------------------------------------")
     for n in notes:
         print(" note: " + n)
-    if notes:
-        print()
-    print(" Restart OpenCode, the desktop app included, to load this. Then")
-    print(" pick a model with /models, or:")
-    print("   opencode -m %s/%s" % (PROVIDER_ID, next(iter(block["models"]))))
+
+
+def closing(cli, local, alias):
+    intro, starts, pick, command = cli.CLOSING
+    print()
+    print(intro)
+    if any(m["alias"] == alias for m in local):
+        print(starts % (cli.PROVIDER_ID, alias))
+    else:
+        print(pick)
+        print(command % (cli.PROVIDER_ID, local[0]["alias"]))
     print(" Only the model `kiln start` is serving answers; the others")
-    print(" are listed so switching builds needs no re-run.")
+    print(" are listed so switching builds needs no re-run. Each")
+    print(" `kiln start` from now on moves %s to the model it serves." % cli.NAME)
     print()
 
 
-def main(argv=None):
+def utf8_stdout():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, OSError):
         pass
 
+
+def client_main(cli, argv):
+    utf8_stdout()
+
     p = argparse.ArgumentParser(
-        prog="kiln opencode", description=__doc__,
+        prog="kiln " + cli.COMMAND, description=cli.__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--url", help="base URL ending in /v1, used as-is")
-    p.add_argument("--config", help="OpenCode config file to edit")
+    p.add_argument("--config", help=cli.CONFIG_HELP)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--print", dest="dry", action="store_true",
                       help="print the provider block and write nothing")
@@ -752,15 +1054,22 @@ def main(argv=None):
                       help="remove the kiln provider")
     args = p.parse_args(argv)
 
-    path = config_path(args.config)
     try:
         if args.remove:
-            return cmd_remove(path)
-        return cmd_write(path, args.url, args.dry)
+            return cmd_remove(cli, args.config)
+        return cmd_write(cli, args.config, args.url, args.dry)
     except Refused as e:
         print("kiln: %s" % e, file=sys.stderr)
-        print("kiln: OpenCode's config was not changed.", file=sys.stderr)
+        print("kiln: %s was not changed." % cli.WHAT, file=sys.stderr)
         return 1
+
+
+def follow(side, url, local, alias, notes):
+    return follow_config(sys.modules[__name__], side, url, local, alias, notes)
+
+
+def main(argv=None):
+    return client_main(sys.modules[__name__], argv)
 
 
 if __name__ == "__main__":

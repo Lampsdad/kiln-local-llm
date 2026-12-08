@@ -2,8 +2,8 @@
 # ============================================================
 #  Install a current llama.cpp build into ./llama-bin.
 #
-#  Sourced by install_fedora.sh, install_linux.sh and
-#  install_mac.sh. The caller has already cd'd to the repo root.
+#  Sourced by install.sh, which ./kiln.sh setup runs. The caller
+#  has already cd'd to the repo root.
 #
 #    kiln_install_llama_bin auto     NVIDIA: CUDA build matched to
 #                                    the driver, plus the cudart
@@ -42,13 +42,20 @@ kiln_install_llama_bin() {
     fi
     # A Windows checkout used from WSL has the Windows build here. Setup
     # would replace it with a Linux one, so stop before downloading.
+    # A clone inside WSL is the fix to recommend. WSL reads the Windows
+    # drive over 9p, where dd read 119-212 MB/s, so a Linux build here
+    # would take about 100-175 s to read a 21 GB model, against about
+    # 5 s from WSL's own ext4 disk.
     if [ -f "llama-bin/llama-server.exe" ]; then
         echo "ERROR: llama-bin/ in this checkout holds the Windows build (llama-server.exe)."
-        echo "       Setup would replace it with a Linux build, so nothing was changed. Either:"
-        echo "         1. Clone kiln inside WSL and run setup there:"
-        echo "            git clone https://github.com/Lampsdad/kiln-local-llm ~/kiln-local-llm"
-        echo "         2. Move the Windows build aside, then run setup again:"
-        echo "            mv llama-bin llama-bin-windows"
+        echo "       Setup would replace it with a Linux build, so nothing was changed."
+        echo "       Clone kiln inside WSL and run setup there:"
+        echo "         git clone https://github.com/Lampsdad/kiln-local-llm ~/kiln-local-llm"
+        echo "         cd ~/kiln-local-llm && ./kiln.sh setup"
+        echo "       A Linux build in this checkout would read its models from the Windows"
+        echo "       drive, which WSL does many times slower than its own disk. To do that"
+        echo "       anyway, move the Windows build aside and run setup again:"
+        echo "         mv llama-bin llama-bin-windows"
         return 1
     fi
 

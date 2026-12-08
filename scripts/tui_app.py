@@ -13,6 +13,7 @@ must not restyle, or hide, what is on screen.
 
 import asyncio
 import atexit
+import json
 import os
 import shutil
 import signal
@@ -41,6 +42,8 @@ sys.dont_write_bytecode = True
 import bench  # noqa: E402
 import control  # noqa: E402
 import opencode  # noqa: E402
+# Windows and figures read as they do in the benchmark's report.
+from bench import _num, kctx  # noqa: E402
 
 KILN_THEME = Theme(
     name="kiln",
@@ -53,13 +56,28 @@ KILN_THEME = Theme(
 POLL_STATUS = 3.0
 POLL_JOB = 0.4
 
+# Starting a model nothing has measured on this machine, kiln tui offers
+# once to benchmark it first. STATE_FILE remembers which models it has
+# offered. Tests turn the offer off.
+OFFER_BENCH = True
+STATE_FILE = os.path.join(control.ROOT, ".kiln", "tui.json")
+
+# The Models list's height: MODELS_ROWS (as #models' max-height) when
+# the terminal has room, down to MODELS_MIN, one model row, when it has
+# not; the list scrolls. A short terminal takes its rows from Activity
+# first, down to Activity's min-height, then from Models. Estimated
+# speed always keeps its place.
+MODELS_ROWS = 9
+MODELS_MIN = 4
+
+# Seconds after the terminal is resized to size the Models list again.
+# Textual lays the screen out after a short wait of its own, and the
+# app's resize handler runs before that, when every size is the old one.
+RESIZE_SETTLE = 0.1
+
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
 NARROW = 100
-
-
-def kctx(n):
-    return "%dK" % (n // 1024) if n else "-"
 
 
 def gib(mib):
@@ -94,6 +112,104 @@ def facts(rows):
     return grid
 
 
+def offered():
+    """The models kiln tui has already offered to benchmark."""
+    try:
+        with open(STATE_FILE, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return set()
+    got = doc.get("bench_offered") if isinstance(doc, dict) else None
+    return set(got) if isinstance(got, list) else set()
+
+
+def remember_offer(variant):
+    """Never offer this model again. A file that cannot be written only
+    means the offer comes back next time."""
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"bench_offered": sorted(offered() | {variant})}, fh)
+        os.replace(tmp, STATE_FILE)
+    except OSError:
+        pass
+
+
+def measured(m, s):
+    """The speeds kiln measured for this model's file on this machine,
+    MTP on first. A different quant of it is a different file."""
+    if not m or not m["quant"]:
+        return []
+    return sorted((e for e in bench.speeds(s.get("benchmark")).values()
+                   if e.get("variant") == m["id"]
+                   and e.get("quant") == m["quant"]),
+                  key=lambda e: bool(e.get("no_mtp")))
+
+
+def speed_view(m, s):
+    """The Estimated speed panel for one model row: its title, what the
+    model measured on this machine or how to measure it, and when it was
+    measured (the bottom border, which costs no row)."""
+    if not m:
+        return "Estimated speed", "", ""
+    title = "Estimated speed  ·  " + m["label"]
+    found = measured(m, s)
+    if found:
+        lines = []
+        for e in found:
+            head = ("MTP on    " if e.get("mtp") else
+                    "MTP off   " if e.get("no_mtp") else "")
+            parts = ["%.0f t/s generating" % e["gen_tps"]]
+            if e.get("prefill_tps"):
+                parts.append("{:,.0f} t/s prefill".format(e["prefill_tps"]))
+            if e.get("deep_gen_tps"):
+                parts.append("%.0f t/s at 32K deep" % e["deep_gen_tps"])
+            lines.append(head + "  ·  ".join(parts))
+        # The oldest figure says how stale the set is.
+        e = min(found, key=lambda e: e.get("when") or "")
+        meta = "measured"
+        if e.get("when"):
+            meta += " " + e["when"].split()[0]
+        then, now = e.get("llama_build"), s["llama"].get("build")
+        if then:
+            meta += " on llama.cpp b%s" % then
+        if then and now and str(then) != str(now):
+            meta += ", now b%s" % now
+        return title, "\n".join(lines), meta + "  ·  b re-measures"
+    if not m["quant"]:
+        return title, ("Not downloaded. Once it is (d), b measures how "
+                       "fast it runs here."), ""
+    n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
+    if n:
+        return title, ("Not measured here yet. b times it with real "
+                       "requests, about %d min."
+                       % bench.estimate_minutes(n, "quick")), ""
+    if not s["llama"]["installed"]:
+        return title, ("Not measured. Install llama.cpp (i), then b "
+                       "measures it."), ""
+    return title, "Not measured: it needs a newer llama.cpp first.", ""
+
+
+class Activity(Vertical):
+    """The Activity panel. Textual resizes it, after layout, when a
+    panel above it changes height: the moment to size the Models list
+    again. A terminal resize that leaves it at its min-height does not,
+    so the app's resize handler asks too (RESIZE_SETTLE)."""
+
+    def on_resize(self, event):
+        self.app.fit_models()
+
+
+class ModelTable(DataTable):
+    """The Models list, which keeps the chosen model in view when a
+    short terminal makes it smaller."""
+
+    def on_resize(self, event):
+        if self.row_count:
+            self.move_cursor(row=self.cursor_row)
+
+
 def log_view(**kw):
     # Wrapped, so a long download line is readable without scrolling
     # sideways; never markup, since it shows whatever a script printed.
@@ -103,6 +219,16 @@ def log_view(**kw):
 
 def say(log, line):
     log.write(Text(line))
+
+
+def redact(text, key):
+    """text with the API key masked as the server panel shows it. A
+    start's output prints the whole key for pasting into Cursor, and the
+    Activity pane is on screen for anyone looking or sharing it; k still
+    copies the key."""
+    if key and len(key) >= 12 and key in text:
+        return text.replace(key, key[:6] + "\u2026" + key[-4:])
+    return text
 
 
 def visible(line):
@@ -145,7 +271,8 @@ def copy_native(text):
 # ---------------------------------------------------------------
 
 class Confirm(ModalScreen):
-    """Yes / no. Dismisses with True or False."""
+    """Yes / no. Dismisses with True or False. With danger, for what
+    cannot be undone, Enter answers no: Yes must be chosen."""
 
     DEFAULT_CSS = """
     Confirm { align: center middle; }
@@ -160,20 +287,22 @@ class Confirm(ModalScreen):
     BINDINGS = [Binding("y", "answer(True)", "Yes"),
                 Binding("n,escape", "answer(False)", "No")]
 
-    def __init__(self, heading, body, yes="Yes"):
+    def __init__(self, heading, body, yes="Yes", no="Cancel", danger=False):
         super().__init__()
-        self.heading, self.body, self.yes = heading, body, yes
+        self.heading, self.body, self.yes, self.no = heading, body, yes, no
+        self.danger = danger
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label(plain(self.heading), id="dialog-title")
             yield Static(plain(self.body))
             with Horizontal(id="dialog-buttons"):
-                yield Button("Cancel  (n)", id="no")
-                yield Button(self.yes + "  (y)", variant="primary", id="yes")
+                yield Button(self.no + "  (n)", id="no")
+                yield Button(self.yes + "  (y)", id="yes",
+                             variant="error" if self.danger else "primary")
 
     def on_mount(self):
-        self.query_one("#yes", Button).focus()
+        self.query_one("#no" if self.danger else "#yes", Button).focus()
 
     def on_button_pressed(self, event):
         self.dismiss(event.button.id == "yes")
@@ -188,15 +317,20 @@ On the main screen
   up/down  choose a model
   s        start the chosen model (switches if one is serving)
   d        download the chosen model
+  D / del  delete the chosen model's files (asks first)
   x        stop the server and the tunnel
   m        start with or without the MTP draft head
              (without: a larger window, roughly half the speed)
   l        start with or without the Cloudflare tunnel
-  b        benchmark: measure each setup and pick one
+  b        benchmark: measure each setup and pick one.
+             Estimated speed, under Models, shows what
+             the chosen model measured on this machine
   k / u / t  copy the API key / local URL / tunnel URL
-  C        point Cursor at the model, and keep it there
-  o        list the models in OpenCode
-  p        list the models in pi
+  o        connect OpenCode: once, and every start then
+             makes the model served its default (from WSL,
+             the Windows OpenCode too)
+  p        the same for pi
+  C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
   g        upgrade llama.cpp (Windows)
   U        update kiln itself
@@ -258,10 +392,6 @@ def result_columns(deep, narrow):
             and not (narrow and k in ("load", "vram"))]
 
 
-def _num(x, fmt="%.0f"):
-    return fmt % x if isinstance(x, (int, float)) else "-"
-
-
 def result_cells(r, pick_id=None, state=None):
     """{column id: text} for one row. The quant is left out of the
     title: there is one per model, and the list above names it."""
@@ -292,17 +422,22 @@ class BenchScreen(Screen):
         Binding("p", "copy_report", "Copy report"),
     ]
 
-    def __init__(self, ctl, status, preferred=""):
+    def __init__(self, ctl, status, preferred="", only="", then_start=None):
         super().__init__()
         self.ctl = ctl
         self.status = status
         self.setups = bench.setups(status)
         # The kind of build the user runs: the pick comes from those,
         # and only those are ticked to start with (see bench.recommend).
+        # `only` ticks one model's setups instead. With then_start, a
+        # start request, they are measured straight away and the model
+        # is then started: the benchmark offered on a model's first start.
         self.uncensored = bench.runs_uncensored(status, preferred)
         self.line = bench.runs_line(status, preferred)
-        self.ticked = {s.id for s in bench.default_setups(
-            self.setups, self.uncensored, self.line)}
+        self.ticked = {s.id for s in (
+            [s for s in self.setups if s.variant == only] if only else
+            bench.default_setups(self.setups, self.uncensored, self.line))}
+        self.then_start = then_start
         self.depth = "quick"
         self.runner = None
         self.doc = bench.load()
@@ -353,6 +488,8 @@ class BenchScreen(Screen):
                 "Last run: %s (%s). Press r to measure again."
                 % (self.doc.get("when", "?"), self.doc.get("depth", "quick"))))
         self.query_one("#setups").focus()
+        if self.then_start and self.setups:
+            self.call_after_refresh(self.action_run)
 
     # ---- display ----------------------------------------------
 
@@ -490,7 +627,9 @@ class BenchScreen(Screen):
                         % busy.title, severity="warning")
             return
         state = self.app.status["server"]["state"] if self.app.status else ""
-        if state in ("ready", "loading"):
+        # A start led here, and it already said the model serving now
+        # is stopped.
+        if state in ("ready", "loading") and not self.then_start:
             self.app.push_screen(Confirm(
                 "Stop the server and benchmark?",
                 "The model serving now is stopped while each setup is "
@@ -532,6 +671,7 @@ class BenchScreen(Screen):
 
     def run_failed(self, e):
         self.runner = None
+        self.then_start = None
         self.states = {}
         self.fill_table()
         self.query_one("#progress").remove_class("running")
@@ -586,6 +726,14 @@ class BenchScreen(Screen):
                             markup=False)
             self.refresh_bindings()
             self.app.refresh_status()
+            # Measured for a start: start it, as asked. Not after a
+            # cancel, or when it did not start here (the error says why).
+            req, self.then_start = self.then_start, None
+            if req and not cancelled and doc and any(
+                    r.get("variant") == req["variant"] and not r.get("error")
+                    for r in doc["results"]):
+                self.app.pop_screen()
+                self.app.run_request(req)
 
     def action_cancel(self):
         if self.runner is not None:
@@ -691,8 +839,13 @@ class KilnApp(App):
     TITLE = "kiln"
     # Classes on every screen, for the CSS below and NARROW in code.
     HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (NARROW, "-wide")]
-    VERTICAL_BREAKPOINTS = [(0, "-short"), (32, "-tall")]
+    # Gaps between panels from 34 rows: with them, 32 and 33 ran a row
+    # or two off the bottom on wide terminals.
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (34, "-tall")]
     CSS = """
+    /* The panels' frame. First, so that a rule below can change it. */
+    #server, #machine, #models, #speed, #activity, #bench-pick, #bench-out,
+    #bench-log { border: round $secondary; border-title-color: $primary; }
     Screen { background: $background; }
     #next {
         height: auto; margin: 1 1 0 1; padding: 0 1;
@@ -703,19 +856,17 @@ class KilnApp(App):
     #top { height: auto; }
     #server, #machine {
         height: auto; padding: 0 1; margin: 1 0 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #server { width: 3fr; }
     /* Whole margins only: margin-right alone zeroes the other sides. */
     #machine { width: 2fr; margin: 1 1 0 1; }
     #models {
         height: auto; max-height: 9; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #models:focus { border: round $primary; }
+    #speed { height: auto; padding: 0 1; margin: 1 1 0 1; }
     #activity {
         height: 1fr; min-height: 6; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #log { height: 1fr; background: $surface; overflow-x: hidden; }
     #live { height: 1; color: $text-muted; }
@@ -734,7 +885,6 @@ class KilnApp(App):
     #bench-intro { margin: 1 2 0 2; color: $text-muted; }
     #bench-pick, #bench-out {
         height: auto; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
     }
     #setups { height: auto; max-height: 10; border: none; }
     #bench-depth { color: $text-muted; padding: 0 1; }
@@ -753,7 +903,6 @@ class KilnApp(App):
     }
     #bench-log {
         height: 1fr; min-height: 4; margin: 1 1 0 1;
-        border: round $secondary; border-title-color: $primary;
         background: $surface;
     }
     """
@@ -762,16 +911,22 @@ class KilnApp(App):
         Binding("n", "next_step", "Next step"),
         Binding("s", "start", "Start"),
         Binding("x", "stop", "Stop"),
+        # d and D share a place on the footer: Download while the chosen
+        # model is not on disk, Delete while it has files (both, for a
+        # download that stopped partway).
         Binding("d", "download", "Download"),
+        Binding("D,delete", "delete_model", "Delete"),
         Binding("b", "benchmark", "Benchmark"),
         Binding("k", "copy('key')", "Copy key"),
-        Binding("u", "copy('url')", "Copy URL"),
+        Binding("u", "copy('url')", "Copy URL", show=False),
         Binding("t", "copy('tunnel')", "Copy tunnel", show=False),
         Binding("m", "toggle_mtp", "MTP on/off", show=False),
         Binding("l", "toggle_local", "Tunnel on/off", show=False),
-        Binding("C", "simple('cursor')", "Cursor", show=False),
-        Binding("o", "simple('opencode')", "OpenCode", show=False),
-        Binding("p", "simple('pi')", "pi", show=False),
+        # On the footer: a user of OpenCode or pi never sees Cursor's
+        # name and would not think to open help for these.
+        Binding("o", "simple('opencode')", "OpenCode"),
+        Binding("p", "simple('pi')", "pi"),
+        Binding("C", "simple('cursor')", "Cursor"),
         Binding("i", "simple('setup')", "Setup", show=False),
         Binding("g", "simple('update')", "Upgrade llama.cpp", show=False),
         Binding("U", "simple('self-update')", "Update kiln", show=False),
@@ -787,7 +942,17 @@ class KilnApp(App):
         self.ctl = ctl or control.Control()
         self.status = None
         self.no_mtp = False
+        # Tunnel or not, until l is pressed: on when Cursor is on this
+        # machine (it is the one client that needs a public URL), off
+        # otherwise, so an OpenCode or pi user does not publish a model
+        # they only use locally. See follow_cursor().
         self.local = False
+        self._local_chosen = False
+        # KILN_NO_TUNNEL in this shell reaches every start, so the board
+        # must not promise a tunnel, and l cannot turn one on.
+        self.no_tunnel_env = bool(os.environ.get("KILN_NO_TUNNEL"))
+        if self.no_tunnel_env:
+            self.local = self._local_chosen = True
         self.preferred = ""
         self._prefs_applied = False
         self._refreshing = False
@@ -798,6 +963,7 @@ class KilnApp(App):
         self.partial = ""
         self.job_seen_running = False
         self.narrow = False
+        self._models_rows = MODELS_ROWS
         self._jobs_stopped = False
         self._jobs_lock = threading.Lock()
         self._close_hook = None
@@ -808,8 +974,9 @@ class KilnApp(App):
         with Horizontal(id="top"):
             yield Static(plain("Reading this machine..."), id="server")
             yield Static(id="machine")
-        yield DataTable(id="models", cursor_type="row")
-        with Vertical(id="activity"):
+        yield ModelTable(id="models", cursor_type="row")
+        yield Static(id="speed")
+        with Activity(id="activity"):
             yield log_view(id="log", max_lines=5000)
             yield Static(id="live")
         yield Footer()
@@ -820,6 +987,7 @@ class KilnApp(App):
         self.query_one("#server").border_title = "Server"
         self.query_one("#machine").border_title = "This machine"
         self.query_one("#models").border_title = "Models"
+        self.query_one("#speed").border_title = "Estimated speed"
         self.query_one("#activity").border_title = "Activity"
         self.narrow = self.size.width < NARROW
         self.query_one("#models", DataTable).focus()
@@ -831,8 +999,11 @@ class KilnApp(App):
             self._close_hook = console_close_hook(self.stop_jobs)
         else:
             loop = asyncio.get_running_loop()
+            # The terminal has gone (SIGHUP), or something asked for a
+            # stop (SIGTERM). Leave the way q does, so nothing is left
+            # running.
             for sig in (signal.SIGHUP, signal.SIGTERM):
-                loop.add_signal_handler(sig, self.quit_on_signal)
+                loop.add_signal_handler(sig, self.quit_now)
         self.refresh_status()
         self.set_interval(POLL_STATUS, self.refresh_status)
         self.set_interval(POLL_JOB, self.poll_job)
@@ -898,11 +1069,15 @@ class KilnApp(App):
         self.sub_title = (kiln["version"] or "") + (
             "  ·  %s available, U to update" % kiln["update"]
             if kiln["update"] else "")
+        self.follow_cursor(s)
         self.show_next(s)
         self.show_models(s, first)
+        self.show_speed(s)
         self.show_server(s)
         self.show_machine(s)
         self.refresh_bindings()
+        # Whatever changed above may change what Models can have.
+        self.call_after_refresh(self.fit_models)
 
     def show_next(self, s):
         box = self.query_one("#next", Static)
@@ -915,7 +1090,16 @@ class KilnApp(App):
         live = s["server"]["alias"] if s["server"]["state"] == "ready" else ""
         pick = ((s.get("benchmark") or {}).get("chosen") or {}).get("variant")
         rows = []
+        # Each family stays together, abliterated builds beside their
+        # base, in the registry's order. Families with a model on disk
+        # come first: a simulated user scrolled nine rows down a
+        # six-row list to reach the model she had.
+        order = {}
         for m in s["models"]:
+            order.setdefault(m["group"], len(order))
+        held = {m["group"] for m in s["models"] if m["quant"]}
+        for m in sorted(s["models"], key=lambda m: (m["group"] not in held,
+                                                    order[m["group"]])):
             marks = []
             if live and live == m["alias"]:
                 marks.append("●")
@@ -927,13 +1111,18 @@ class KilnApp(App):
                 disk = m["quant"]
                 ctx = kctx(m["ctx"])
                 if m["has_mtp_head"] and m["ctx_no_mtp"]:
-                    ctx += " / %s no MTP" % kctx(m["ctx_no_mtp"])
-            elif m["get"]:
-                disk = "no"
-                ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]), m["get"]["gb"])
+                    ctx += " / %s without MTP" % kctx(m["ctx_no_mtp"])
             else:
-                disk = "no"
-                ctx = "does not fit" if s["machine"]["vram_mib"] else "-"
+                # Files but no quant to start: a split quant that
+                # stopped between parts, or a head or projector left
+                # without its weights. D clears them.
+                disk = "partial" if m.get("disk") else "no"
+                if m["get"]:
+                    ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]),
+                                          m["get"]["gb"])
+                else:
+                    ctx = ("does not fit" if s["machine"]["vram_mib"]
+                           else "-")
             notes = []
             if m["uncensored"]:
                 notes.append("abliterated")
@@ -973,6 +1162,37 @@ class KilnApp(App):
         if target in self.row_ids:
             table.move_cursor(row=self.row_ids.index(target))
 
+    def show_speed(self, s):
+        title, text, when = speed_view(self.selected(), s)
+        box = self.query_one("#speed", Static)
+        box.border_title = Text(title)
+        box.border_subtitle = when
+        box.update(plain(text))
+
+    def fit_models(self):
+        """Size the Models list to what the terminal can spare, so that
+        Estimated speed and Activity keep their rows. Activity gives up
+        its rows first, down to its min-height, then Models, down to
+        MODELS_MIN. Whatever the list's height when it is asked, the
+        answer is the same, so it settles in one step."""
+        try:
+            table = self.query_one("#models", DataTable)
+            act = self.query_one("#activity")
+        except NoMatches:   # quitting
+            return
+        if not act.outer_size.height:
+            return          # not laid out yet
+        floor = act.styles.min_height
+        # Rows Activity has above its floor, less any that run off the
+        # bottom of the screen: what Models may take, or must give back.
+        spare = (act.outer_size.height - int(floor.value if floor else 0)
+                 - act.screen.max_scroll_y)
+        rows = max(MODELS_MIN,
+                   min(MODELS_ROWS, table.outer_size.height + spare))
+        if rows != self._models_rows:
+            self._models_rows = rows
+            table.styles.max_height = rows
+
     def show_server(self, s):
         srv = s["server"]
         theme = self.current_theme
@@ -985,7 +1205,7 @@ class KilnApp(App):
             head.append("  %s  ·  %s context%s" % (
                 srv["alias"], kctx(srv["ctx"]),
                 "  ·  vision" if srv["vision"] else ""))
-        tunnel = srv["tunnel"] or (
+        tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
             "cloudflared not installed, so no public URL"
             if not s["cloudflared"] else
             "opens with the server" if srv["state"] == "stopped" else "none")
@@ -1007,6 +1227,9 @@ class KilnApp(App):
             if hint:
                 value.append("   " + hint, style="dim")
             rows.append((name, value))
+        clients = self.clients_line(s, color)
+        if clients is not None:
+            rows.append(("Clients", clients))
         if self.narrow:
             rows.append(("Machine", self.machine_line(s)))
         parts = [head, facts(rows)]
@@ -1018,6 +1241,41 @@ class KilnApp(App):
             parts.append(Text(text % (srv["port"], srv["port"]),
                               style=color["error"]))
         self.query_one("#server", Static).update(Group(*parts))
+
+    CLIENT_KEYS = {"opencode": "o", "pi": "p", "cursor": "C"}
+
+    def clients_line(self, s, color):
+        """One line on the coding tools found here: which are wired to
+        kiln, and whether each starts on the model being served. None
+        when none of them is on this machine."""
+        clients = s.get("clients") or {}
+        srv = s["server"]
+        live = srv["alias"] if srv["state"] == "ready" else ""
+        line = Text()
+        for cid in control.CLIENT_ORDER:
+            c = clients.get(cid)
+            if not c or not c["here"]:
+                continue
+            if len(line):
+                line.append("  ·  ")
+            line.append(c["label"] + " ")
+            if not c["wired"]:
+                line.append("not connected, %s" % self.CLIENT_KEYS[cid],
+                            style="dim")
+            elif c.get("waiting"):
+                line.append("quit Cursor to finish", style=color["warning"])
+            elif not live or cid == "cursor":
+                line.append("✓", style=color["success"])
+            elif c["starts_on"] == "kiln/" + live:
+                line.append("✓ " + live, style=color["success"])
+            else:
+                # kiln start moves it; this one was started outside kiln,
+                # or by a kiln without that.
+                line.append("starts on %s, %s to fix"
+                            % (c["starts_on"] or "its own default",
+                               self.CLIENT_KEYS[cid]),
+                            style=color["warning"])
+        return line if len(line) else None
 
     def machine_line(self, s):
         """The machine panel in one line, for a narrow terminal."""
@@ -1059,10 +1317,13 @@ class KilnApp(App):
             if self.status:
                 self.show_models(self.status, False)
                 self.show_server(self.status)
+        self.set_timer(RESIZE_SETTLE, self.fit_models)
 
     def on_data_table_row_highlighted(self, event):
         if self.status and event.data_table.id == "models":
             self.show_server(self.status)
+            self.show_speed(self.status)
+            self.refresh_bindings()     # Download and Delete follow the row
 
     # ---- jobs -------------------------------------------------
 
@@ -1103,10 +1364,11 @@ class KilnApp(App):
         if v["text"]:
             lines = (self.partial + v["text"]).split("\n")
             self.partial = lines.pop()
+            key = opencode.read_key()
             for line in lines:
-                say(log, visible(line))
+                say(log, visible(redact(line, key)))
             self.query_one("#live", Static).update(
-                plain(visible(self.partial)))
+                plain(visible(redact(self.partial, key))))
         self.job_offset = v["offset"]
         box = self.query_one("#activity")
         if v["running"]:
@@ -1142,9 +1404,9 @@ class KilnApp(App):
 
     # App bindings stay live under every screen. These belong to the
     # main one: "s" on the benchmark screen must not start a model.
-    MAIN_ONLY = {"next_step", "start", "stop", "download", "benchmark",
-                 "copy", "toggle_mtp", "toggle_local", "simple",
-                 "cancel_job", "refresh"}
+    MAIN_ONLY = {"next_step", "start", "stop", "download", "delete_model",
+                 "benchmark", "copy", "toggle_mtp", "toggle_local",
+                 "simple", "cancel_job", "refresh"}
 
     def check_action(self, action, parameters):
         if action in self.MAIN_ONLY and len(self.screen_stack) > 1:
@@ -1153,7 +1415,17 @@ class KilnApp(App):
         if s is None:
             return True if action in ("help", "quit", "refresh") else None
         busy = self.is_busy()
-        if action in ("start", "download", "next_step", "benchmark"):
+        if action == "download":
+            m = self.selected()
+            if m and m["quant"]:
+                return False
+            return None if busy else True
+        if action == "delete_model":
+            m = self.selected()
+            if not (m and m.get("disk")):
+                return False
+            return None if busy else True
+        if action in ("start", "next_step", "benchmark"):
             return None if busy else True
         if action == "simple":
             if parameters and parameters[0] == "update" and not s[
@@ -1199,13 +1471,53 @@ class KilnApp(App):
         no_mtp = self.no_mtp and m["has_mtp_head"]
         req = {"action": "start", "variant": variant, "no_mtp": no_mtp,
                "local": self.local}
+        if control.too_old(s["llama"], m):
+            # Said before the confirm dialog: the start script refuses it
+            # anyway, after the user has said yes to a start.
+            fix = ("Press g to upgrade it" if s["features"].get("update")
+                   else "`kiln status` shows how to upgrade it")
+            self.notify("%s needs llama.cpp b%d or newer, and this is b%s. "
+                        "%s, then start again."
+                        % (m["label"], m["min_build"],
+                           s["llama"]["build"] or "?", fix),
+                        severity="warning", timeout=12)
+            return
         if not confirm:
             self.run_request(req)
             return
         parts = self.start_notes(m, no_mtp)
         self.ask("Start %s %s?" % (m["label"], m["quant"]),
                  "\n\n".join(parts) or "Serves it to Cursor on this machine.",
-                 lambda: self.run_request(req), yes="Start")
+                 lambda: self.first_start(m, req), yes="Start")
+
+    def first_start(self, m, req):
+        """Start, or, once per model, offer to benchmark it first when
+        nothing has measured it on this machine. Yes measures that model
+        alone, then starts it."""
+        s = self.status
+        n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
+        if (not OFFER_BENCH or not n or measured(m, s) or self.is_busy()
+                or m["id"] in offered()):
+            self.run_request(req)
+            return
+        self.push_screen(Confirm(
+            "Benchmark %s before starting it?" % m["label"],
+            "kiln has not timed it on this machine yet. A quick benchmark "
+            "measures it%s with real requests, about %d min, then starts "
+            "it. The numbers show in Estimated speed, under Models.\n\n"
+            "Asked once per model. b benchmarks any time."
+            % (" with and without its MTP head" if n > 1 else "",
+               bench.estimate_minutes(n, "quick")),
+            yes="Benchmark first", no="Just start"),
+            lambda ok: self.offer_answered(m["id"], req, ok))
+
+    def offer_answered(self, variant, req, ok):
+        remember_offer(variant)
+        if ok:
+            self.push_screen(BenchScreen(self.ctl, self.status, variant,
+                                         only=variant, then_start=req))
+        else:
+            self.run_request(req)
 
     def start_notes(self, m, no_mtp):
         """What to say before starting m: shared by the Start key and the
@@ -1236,10 +1548,7 @@ class KilnApp(App):
 
     def action_download(self):
         m = self.selected()
-        if m:
-            if m["quant"]:
-                self.notify("%s is already on disk." % m["label"])
-                return
+        if m and not m["quant"]:
             self.download(m["id"])
 
     def download(self, variant):
@@ -1262,6 +1571,43 @@ class KilnApp(App):
                  lambda: self.run_request({"action": "get",
                                            "variant": variant}),
                  yes="Download")
+
+    # A dialog this tall still fits a 24-row terminal.
+    DELETE_LIST = 6
+
+    def action_delete_model(self):
+        m = self.selected()
+        if not (m and m.get("disk")):
+            return
+        srv = self.status["server"]
+        if srv["state"] == "ready" and srv["alias"] == m["alias"]:
+            self.notify("%s is being served. Stop it first (x), then "
+                        "delete it." % m["label"], severity="warning")
+            return
+        if srv["state"] == "loading":
+            self.notify("The server is loading a model. Wait for it, or "
+                        "stop it (x), then delete.", severity="warning")
+            return
+        disk = m["disk"]
+        files = disk["files"]
+        shown = files[:self.DELETE_LIST]
+        if len(files) > len(shown):
+            shown = files[:self.DELETE_LIST - 1] + [
+                "and %d more" % (len(files) - self.DELETE_LIST + 1)]
+        body = ["%s GB in %d file%s, from models:" % (
+            disk["gb"], len(files), "" if len(files) == 1 else "s")]
+        body += ["  " + f for f in shown]
+        if disk.get("linked"):
+            body.append("Some are hard links to a copy kept elsewhere, so "
+                        "this frees less than that.")
+        for name, label in disk["kept"]:
+            body.append("Keeps %s: %s uses it too." % (name, label))
+        body.append("Getting it back means downloading it again (d).")
+        self.push_screen(
+            Confirm("Delete %s?" % m["label"], "\n".join(body),
+                    yes="Delete", danger=True),
+            lambda ok: ok and self.run_request({"action": "rm",
+                                                "variant": m["id"]}))
 
     def action_stop(self):
         self.ask("Stop the server?", "Stops llama-server and the Cloudflare "
@@ -1302,7 +1648,21 @@ class KilnApp(App):
                                             if self.no_mtp else "on, faster"))
         self.show_server(self.status)
 
+    def follow_cursor(self, s):
+        """The tunnel default, until the user picks with l."""
+        if self._local_chosen:
+            return
+        cur = (s.get("clients") or {}).get("cursor")
+        if cur is not None:
+            self.local = not (cur["here"] or cur["wired"])
+
     def action_toggle_local(self):
+        if self.no_tunnel_env:
+            self.notify("KILN_NO_TUNNEL is set in this shell, so starts "
+                        "have no tunnel. Unset it to allow one.",
+                        severity="warning")
+            return
+        self._local_chosen = True
         self.local = not self.local
         self.notify("Next start: %s" % ("no tunnel, so no public URL"
                                         if self.local else
@@ -1379,12 +1739,6 @@ class KilnApp(App):
             self._jobs_stopped = True
         return self.ctl.shutdown()
 
-    def quit_on_signal(self):
-        # The terminal has gone (SIGHUP), or something asked for a stop
-        # (SIGTERM). Leave the way q does, so nothing is left running.
-        self.stop_jobs()
-        self.exit()
-
     def quit_now(self):
         self.stop_jobs()
         self.exit()
@@ -1395,4 +1749,21 @@ def main(argv=None):
     # However the app ends, an uncaught error included, the jobs stop.
     atexit.register(app.stop_jobs)
     app.run()
+    note = still_serving(app.status)
+    if note:
+        print(note)
     return 0
+
+
+def still_serving(s):
+    """What q leaves behind, said once the screen is back: quitting the
+    app never stops the model, and a lazy user would not guess that a
+    public tunnel is still open."""
+    srv = (s or {}).get("server") or {}
+    if srv.get("state") != "ready":
+        return ""
+    where = "with its public tunnel open" if srv.get("tunnel") else (
+        "on %s" % srv.get("local_url") if srv.get("local_url") else "")
+    return (" kiln: %s is still serving%s. `kiln stop` stops it."
+            % (srv.get("alias") or "the model",
+               " " + where if where else ""))

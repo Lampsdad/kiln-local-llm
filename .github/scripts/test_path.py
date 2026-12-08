@@ -116,9 +116,11 @@ class SetupRunsIt(unittest.TestCase):
             return fh.read()
 
     def test_every_unix_installer(self):
-        for name in ("install_linux.sh", "install_fedora.sh", "install_mac.sh"):
-            with self.subTest(name):
-                self.assertIn("scripts/unix/kiln_path.sh", self.read("scripts", "unix", name))
+        self.assertIn("scripts/unix/kiln_path.sh", self.read("scripts", "unix", "install.sh"))
+        for plat in ("linux", "fedora", "mac"):
+            with self.subTest(plat):
+                self.assertIn('/install.sh" %s' % plat,
+                              self.read("scripts", "unix", "install_%s.sh" % plat))
 
     def test_windows_installer_and_verb(self):
         self.assertIn('"%~dp0kiln_path.ps1"', self.read("scripts", "windows", "install.bat"))

@@ -72,9 +72,8 @@ if errorlevel 1 (
     pause & exit /b 1
 )
 
-:: Last-resort context when neither hardware.py nor
-:: probe_hardware.ps1 could read the GPU at all. It assumes the
-:: 32 GB card this repo was tuned on -- wrong on anything smaller,
+:: Last-resort context when hardware.py could not read the GPU at
+:: all. It assumes the 32 GB card this repo was tuned on -- wrong on anything smaller,
 :: but it only applies when there is no information to be right
 :: with, and llama.cpp's own error is clearer than a guess at zero.
 set CTX_FALLBACK=114688
@@ -160,17 +159,6 @@ if "%USE_MTP%"=="1" if defined V_SPEC_SAMPLING if defined V_SPEC_SAMPLING_N (
     )
 )
 
-:: ---- n-gram speculation, for a family with no MTP head ----
-:: ngram-mod drafts from text already in the context and needs no
-:: model. Probed like MTP, so a build without it just goes without.
-:: No family sets one today: Inkling 2 Mini ran it until 2026-12 and
-:: is faster without (hardware.py).
-set USE_NGRAM=0
-if "%USE_MTP%"=="0" if defined V_NGRAM (
-    "%BINARY%" --help 2>&1 | findstr /C:"%V_NGRAM%" >nul
-    if not errorlevel 1 set USE_NGRAM=1
-)
-
 :: ---- vision ----
 set USE_VISION=0
 if defined MMPROJ set USE_VISION=1
@@ -184,8 +172,8 @@ if defined MMPROJ set USE_VISION=1
 :: arithmetic (a 9B distill caches half as much per token as the
 :: 27B, so reusing one constant would misjudge it by 2x) and it can
 :: say whether this machine would have picked something else.
-:: probe_hardware.ps1 stays as the no-Python fallback and assumes
-:: the 27B numbers, which is correct for what it can be asked.
+:: Without Python, llama.cpp sizes the window itself (--fit on) and
+:: picks its own thread count, as on macOS and Linux.
 set "PROBE_MTP="
 set "PROBE_MMPROJ="
 if "%USE_MTP%"=="1"    set "PROBE_MTP=%MTP%"
@@ -201,12 +189,12 @@ set REC_FAMILY=
 set REC_QUANT=
 set REC_CTX=0
 
-call :find_python
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do set "%%A=%%B"
-
-if "%CTX%"=="0" if "%PROBED%"=="0" (
-    for /f "usebackq tokens=1,2 delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0probe_hardware.ps1" -Model "%MODEL%" -Mtp "%PROBE_MTP%" -Mmproj "%PROBE_MMPROJ%" 2^>nul`) do set "%%A=%%B"
-)
+call "%~dp0lib_python.bat"
+set "HW_KEYS="
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do (set "%%A=%%B"& set "HW_KEYS=1")
+:: No Python, or hardware.py printed nothing (it failed): llama.cpp
+:: sizes the window, where probe_hardware.ps1 used to step in.
+if not defined HW_KEYS goto :sized
 
 if "%CORES%"=="0" set CORES=8
 
@@ -234,7 +222,7 @@ if "%CTX%"=="0" (
     ) else (
         if "%USE_MTP%"=="1" echo    - the MTP head costs ~3 GB; delete %MTP% to trade
         if "%USE_MTP%"=="1" echo      speed for context, or
-        echo    - use a smaller quant. See the quant table in README.md.
+        echo    - use a smaller quant. See the quant tables in docs\models.md.
     )
     echo.
     pause & exit /b 1
@@ -244,9 +232,10 @@ if %CTX% LSS 16384 (
     echo.
     echo  [WARN] only %CTX% tokens of context fit alongside these weights
     echo         in %VRAM_MIB% MiB. A smaller quant would give you a much
-    echo         larger window -- see the quant table in README.md.
+    echo         larger window -- see the quant tables in docs\models.md.
     echo.
 )
+:sized
 
 :: ---- tunnel authentication ----
 :: The quick-tunnel URL is public. Cursor makes you enter an API
@@ -263,12 +252,11 @@ echo ============================================================
 echo  %V_LABEL%
 echo ------------------------------------------------------------
 echo   weights : %MODEL%
-echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^)
+if "%CTX%"=="0" (echo   context : sized by llama.cpp ^(--fit on^)) else (echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^))
 if defined TIER_LABEL echo   hardware: %TIER_LABEL%
-echo   threads : %CORES%  ^(physical cores^)
+if not "%CORES%"=="0" echo   threads : %CORES%  ^(physical cores^)
 if "%USE_MTP%"=="1"    (echo   MTP     : enabled  ^(%MTP%^)) else (echo   MTP     : disabled)
 if defined SPEC_MODE   echo   drafts  : %SPEC_MODE%, n-max %SPEC_N%
-if "%USE_NGRAM%"=="1"  echo   n-gram  : enabled  ^(%V_NGRAM%^)
 if defined V_EFFORT    echo   effort  : %V_EFFORT%  ^(a request can ask for another^)
 if "%USE_VISION%"=="1" (echo   vision  : enabled) else (echo   vision  : disabled)
 echo   alias   : %ALIAS%
@@ -300,7 +288,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port
 :: Only the tunnel to this port; other cloudflared.exe processes are
 :: not ours. See kiln_tunnel.ps1.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port %PORT% -Stop >nul 2>&1
-call :sleep 2
+:: Both scripts wait for what they stopped to exit, so the logs can be
+:: deleted and the port taken straight away, with no sleep to guess at.
 
 del "%LOG%"    >nul 2>&1
 del "%CF_LOG%" >nul 2>&1
@@ -310,6 +299,7 @@ del "%CF_LOG%" >nul 2>&1
 :: ------------------------------------------------------------
 ::  -ngl 99            all 64 layers on GPU
 ::  -c %CTX%           sized per quant so weights+KV fit in 32 GB
+::                     (--fit on without Python: llama.cpp sizes it)
 ::  -fa auto           Flash Attention where the backend supports it.
 ::                     'auto' not 'on': gated attention with a 256
 ::                     head-dim falls back cleanly instead of erroring.
@@ -326,16 +316,14 @@ del "%CF_LOG%" >nul 2>&1
 ::                     and VRAM headroom to spare at these sizes.
 ::                     A family can pin its own ubatch (Inkling 2 Mini:
 ::                     256 off NVIDIA), since hardware.py sized its context for it.
-::  -t %CORES%         physical cores only, detected at launch. With
+::  -t %CORES%         physical cores only, detected at launch (left
+::                     to llama.cpp without Python). With
 ::                     everything on GPU the CPU just feeds batches, so
 ::                     counting SMT siblings only adds contention.
 ::  --jinja            proper tool-call parsing for agentic use.
 ::  --reasoning-format deepseek
 ::                     puts chain-of-thought in message.reasoning_content
 ::                     so thinking tokens do not land in code output.
-::  --spec-type %V_NGRAM%
-::                     model-free speculation for a family with no
-::                     MTP head (none today).
 ::  --spec-draft-n-max per family: 3 for Qwen3.8, the llama.cpp
 ::                     default and what the released head was trained
 ::                     for; 4 for Gemma 4, the setting unsloth
@@ -354,7 +342,8 @@ del "%CF_LOG%" >nul 2>&1
 
 set ARGS=--model "%MODEL%"
 set ARGS=%ARGS% --n-gpu-layers 99
-set ARGS=%ARGS% --ctx-size %CTX%
+if "%CTX%"=="0" set ARGS=%ARGS% --fit on
+if not "%CTX%"=="0" set ARGS=%ARGS% --ctx-size %CTX%
 set ARGS=%ARGS% --flash-attn auto
 set ARGS=%ARGS% --cache-type-k q8_0
 set ARGS=%ARGS% --cache-type-v q8_0
@@ -363,7 +352,7 @@ set ARGS=%ARGS% --batch-size 4096
 set "UBATCH=1024"
 if defined V_UBATCH set "UBATCH=%V_UBATCH%"
 set ARGS=%ARGS% --ubatch-size %UBATCH%
-set ARGS=%ARGS% --threads %CORES%
+if not "%CORES%"=="0" set ARGS=%ARGS% --threads %CORES%
 set ARGS=%ARGS% --jinja
 set ARGS=%ARGS% --reasoning-format deepseek
 if not defined V_SAMPLING set "V_SAMPLING=--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
@@ -381,7 +370,6 @@ if "%USE_MTP%"=="1" (
     set ARGS=!ARGS! --spec-draft-n-max %SPEC_N%
 )
 if "%USE_MTP%"=="1" if defined SPEC_MODE set ARGS=%ARGS% --spec-draft-sampling %SPEC_MODE%
-if "%USE_NGRAM%"=="1" set ARGS=%ARGS% --spec-type %V_NGRAM%
 if "%USE_VISION%"=="1" (
     set ARGS=!ARGS! --mmproj "%MMPROJ%"
 )
@@ -392,13 +380,15 @@ echo Starting llama-server...
 start /B "" "%BINARY%" %ARGS%
 
 :: ---- wait for readiness, but give up rather than spin forever ----
-echo Waiting for model to load (typically 1-3 min)...
+echo Waiting for model to load (usually under a minute)...
 echo.
+:: One tick a second, so the server is seen as ready within a second of
+:: saying so. TRIES counts those seconds: the limit below is in seconds.
 set /a TRIES=0
 :wait_loop
-call :sleep 5
+call :sleep 1
 set /a TRIES+=1
-set /a ELAPSED=TRIES*5
+set /a ELAPSED=TRIES
 :: Match "listening on http", not "server is listening". b10901 logs
 :: "llama_server: listening on http://0.0.0.0:8080" while older builds
 :: logged "main: server is listening on http://...". The substring below
@@ -413,6 +403,10 @@ if not errorlevel 1 goto ready
 :: perfectly good startup.
 :: Only the server on this port counts, so another llama-server.exe
 :: running elsewhere cannot hide this one dying. See kiln_server.ps1.
+:: The check is a PowerShell, about 0.4 s, so it runs every 5th tick:
+:: a server that died is still reported within 5 seconds.
+set /a CHECK=TRIES %% 5
+if not "%CHECK%"=="0" goto wait_limit
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port %PORT% >nul 2>&1
 if errorlevel 1 (
     echo.
@@ -429,7 +423,8 @@ if errorlevel 1 (
     echo      --spec-type block to test without speculative decoding
     pause & exit /b 1
 )
-if %TRIES% GEQ 72 (
+:wait_limit
+if %TRIES% GEQ 360 (
     echo.
     call :clearline
     echo  ERROR: timed out after 6 minutes. Check %LOG%.
@@ -450,7 +445,13 @@ echo  VRAM in use:
 for /f "usebackq delims=" %%M in (`nvidia-smi "--query-gpu=memory.used,memory.total" "--format=csv,noheader"`) do echo    %%M
 echo.
 
+:: OpenCode and pi start on this model, where kiln has set them up.
+call :clients_follow
+
 :: ---- tunnel ----
+:: Why the last start got no tunnel, for kiln tui and kiln status; this
+:: start may get one.
+del /q ".kiln\tunnel-error" >nul 2>&1
 :: KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
 :: can still reach the port. The benchmark in kiln tui sets it, so
 :: measuring a setup never puts a server on the internet.
@@ -487,12 +488,30 @@ call :sleep 3
 set /a TTRIES+=1
 findstr "https://.*trycloudflare\.com" "%CF_LOG%" >nul 2>&1
 if not errorlevel 1 goto got_tunnel
+:: Cloudflare answers a burst of quick-tunnel requests with HTTP 429, and
+:: cloudflared gives up at once: no point waiting out the two minutes.
+findstr /c:"status 429" /c:"Tunnelstore request failed" "%CF_LOG%" >nul 2>&1
+if not errorlevel 1 goto tunnel_refused
 if %TTRIES% GEQ 40 (
+    if not exist .kiln mkdir .kiln
+    > ".kiln\tunnel-error" echo cloudflared gave no URL in two minutes. See %CF_LOG%.
     echo  WARNING: tunnel did not come up. Local URL still works:
     echo    http://localhost:%PORT%/v1
     pause & exit /b 0
 )
 goto tunnel_loop
+
+:tunnel_refused
+if not exist .kiln mkdir .kiln
+> ".kiln\tunnel-error" echo Cloudflare refused a new quick tunnel (HTTP 429, too many requests). It is on Cloudflare's side and usually passes within a few minutes.
+echo.
+echo  WARNING: no tunnel. Cloudflare refused a new quick tunnel ^(HTTP 429,
+echo  too many requests^). That is on Cloudflare's side and usually passes
+echo  within a few minutes. Tools on this machine ^(OpenCode, pi^) reach the
+echo  model at http://localhost:%PORT%/v1. Cursor needs the tunnel: run
+echo  kiln start again in a few minutes to try for one.
+call :cursor_unfollow
+pause & exit /b 0
 
 :got_tunnel
 set "KILN_PS_FILE=%CD%\%CF_LOG%"
@@ -511,15 +530,20 @@ echo   API key (paste into Cursor's OpenAI API Key field):
 echo.
 echo     %API_KEY%
 echo.
-echo   Settings ^> Models ^> Base URL   (model name: %ALIAS%)
-echo.
-echo   NOTE: the URL is public and changes on every restart.
-echo   Requests without the API key above are rejected.
-echo.
-if not exist ".kiln\cursor.json" (
-    echo   kiln cursor sets Cursor up, and keeps it on each new tunnel.
+if exist ".kiln\cursor.json" (
+    rem Cursor follows: kiln wrote this URL into it just above, so a
+    rem lazy reader must not be told to paste it.
+    echo   kiln points Cursor at this URL on every start, so there is
+    echo   nothing to paste but the key, and that only once.
+) else (
+    echo   Settings ^> Models ^> Base URL   ^(model name: %ALIAS%^)
     echo.
+    echo   NOTE: the URL changes on every restart. kiln cursor sets
+    echo   Cursor up once and keeps it on each new tunnel.
 )
+echo.
+echo   The URL is public. Requests without the API key are rejected.
+echo.
 echo ============================================================
 echo.
 pause >nul
@@ -544,7 +568,7 @@ exit /b 0
 :: hardware.py knows every family's order; the checks below are the
 :: no-Python fallback.
 set "WANT="
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --pick-on-disk 2^>nul`) do if "%%A"=="VARIANT" set "WANT=%%B"
 if defined WANT exit /b 0
 set "WANT=base"
@@ -566,7 +590,7 @@ exit /b 0
 :: refusal: the server will say so itself if it really is too old.
 :check_build
 set "BUILD=0"
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
 if "%BUILD%"=="0" (
     echo  [WARN] could not read the llama.cpp build. %V_LABEL% needs
@@ -583,53 +607,63 @@ if %BUILD% LSS %V_MIN_BUILD% (
 exit /b 0
 
 :: ------------------------------------------------------------
-:: Sets PY_EXE, or leaves it undefined. "python" on a stock
-:: Windows can be the App Execution Alias stub that opens the
-:: Store and prints nothing, so check it actually answers.
-::
-:: %PY_EXE% must be used UNQUOTED inside a for/f backquote: cmd
-:: re-parses that command line, and a quoted program name followed
-:: by further quoted arguments breaks the re-parse silently.
 :: Cursor follows kiln's tunnel once kiln cursor has been run in this
 :: checkout, which leaves .kiln\cursor.json. Never fatal: the server is up
 :: whatever Cursor makes of it.
 :cursor_follow
 if not exist ".kiln\cursor.json" exit /b 0
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --follow "%~1"
 exit /b 0
 
 :cursor_unfollow
 if not exist ".kiln\cursor.json" exit /b 0
-call :find_python
+call "%~dp0lib_python.bat"
 if defined PY_EXE %PY_EXE% "%~dp0..\cursor.py" --unfollow
 exit /b 0
 
-:find_python
-set "PY_EXE="
-for %%P in (python python3 py) do (
-    if not defined PY_EXE (
-        %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
-    )
-)
+:: Once the server answers: every OpenCode and pi config kiln opencode or
+:: kiln pi set up starts on the model now served. KILN_NO_CLIENTS=1 skips
+:: it; the benchmark sets it. Never fatal, as above.
+:clients_follow
+if defined KILN_NO_CLIENTS exit /b 0
+call "%~dp0lib_python.bat"
+if defined PY_EXE %PY_EXE% "%~dp0..\clients.py"
 exit /b 0
 
 :: ------------------------------------------------------------
-:: Progress readout for the load wait, which is otherwise 1-3
-:: minutes of nothing. Redraws a single line in place where the
+:: Progress readout, so the load wait is not a silent one.
+:: Redraws a single line in place where the
 :: terminal does ANSI, and degrades to a row of dots where it
 :: does not, so nothing here depends on escape codes working.
+:: A dot every 5th tick, so a long wait is not a screenful of them.
 ::
 :: The stage comes from markers llama.cpp writes in a fixed
 :: order, tested last-wins: the furthest marker present is the
 :: current phase. Cheaper and steadier than parsing the tail of a
 :: file another process is appending to.
+::
+:: At the default verbosity current builds write few of them:
+:: "loading model", "loading draft model" for the MTP head, a
+:: load_hparams warning as a Qwen vision projector loads (other
+:: projectors print none, so that stage is skipped), and n_slots
+:: once the model is in. Older builds also wrote the loader's own
+:: lines, which keep their stages in between. Not "srv    load_model:":
+:: the server prints that first of all, so it matched from the start.
 :progress
+if not defined ESC (
+    set /a DOT=TRIES %% 5
+    if !DOT!==0 <nul set /p "=."
+    exit /b 0
+)
 set "STAGE=starting up"
+findstr /C:"load_model: loading model" "%LOG%" >nul 2>&1 && set "STAGE=loading the model"
 findstr /C:"llama_model_loader:" "%LOG%" >nul 2>&1 && set "STAGE=reading model metadata"
 findstr /C:"load_tensors:"       "%LOG%" >nul 2>&1 && set "STAGE=loading tensors onto the GPU"
 findstr /C:"llama_context:"      "%LOG%" >nul 2>&1 && set "STAGE=allocating the KV cache"
-findstr /C:"srv    load_model:"  "%LOG%" >nul 2>&1 && set "STAGE=starting the server"
+findstr /C:"loading draft model" "%LOG%" >nul 2>&1 && set "STAGE=loading the MTP draft head"
+findstr /C:"load_hparams:"       "%LOG%" >nul 2>&1 && set "STAGE=loading the vision projector"
+findstr /C:"n_slots"             "%LOG%" >nul 2>&1 && set "STAGE=starting the server"
 
 set /a SP=TRIES %% 4
 if !SP!==0 set "CH=|"
@@ -637,10 +671,6 @@ if !SP!==1 set "CH=/"
 if !SP!==2 set "CH=-"
 if !SP!==3 set "CH=\"
 
-if not defined ESC (
-    <nul set /p "=."
-    exit /b 0
-)
 <nul set /p "=%C_CLR%%C_HOME%  %C_AC%!CH!%C_0%  !STAGE!  %C_MU%!ELAPSED!s elapsed%C_0%"
 exit /b 0
 

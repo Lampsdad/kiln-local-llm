@@ -138,14 +138,10 @@ def describe(root, ref="HEAD"):
 
 
 def newest_release(tags):
-    best = None
-    for tag in tags:
-        m = RELEASE_TAG.match(tag)
-        if m:
-            key = tuple(int(x) for x in m.groups())
-            if best is None or key > best[0]:
-                best = (key, tag)
-    return best[1] if best else None
+    """The highest vX.Y.Z among tags, compared as numbers, or None."""
+    return max((t for t in tags if RELEASE_TAG.match(t)), default=None,
+               key=lambda t: tuple(int(x) for x in
+                                   RELEASE_TAG.match(t).groups()))
 
 
 def get_channel(root):
@@ -155,9 +151,7 @@ def get_channel(root):
 
 
 def channel_text(channel):
-    if channel == "main":
-        return "every change on main"
-    return "releases"
+    return {"main": "every change on main"}.get(channel, "releases")
 
 
 # ---- preconditions ------------------------------------------
@@ -221,14 +215,18 @@ def require_clean(root):
 
 # ---- what an update would move to ---------------------------
 
-def remote_target(root, channel, timeout):
-    """(label, commit) as GitHub has it now. Reads refs only, fetches nothing."""
+def remote_refs(root, timeout):
+    """{ref name: sha} for GitHub's main and its v* tags. Reads refs only."""
     out = git(root, "ls-remote", REMOTE, "refs/heads/" + BRANCH,
               "refs/tags/v*", timeout=timeout)
-    refs = {}
-    for line in out.splitlines():
-        sha, _, name = line.partition("\t")
-        refs[name] = sha
+    return {name: sha for sha, _, name in
+            (line.partition("\t") for line in out.splitlines())}
+
+
+def remote_target(root, channel, timeout, refs=None):
+    """(label, commit) as GitHub has it now. Reads refs only, fetches nothing."""
+    if refs is None:
+        refs = remote_refs(root, timeout)
     if channel == "main":
         sha = refs.get("refs/heads/" + BRANCH)
         return (BRANCH, sha) if sha else (None, None)
@@ -295,22 +293,19 @@ def notice(root):
         require_main(root)
         channel = get_channel(root)
         cache = load_cache(root)
-        fresh = (cache.get("channel") == channel
-                 and time.time() - cache.get("checked", 0) < CHECK_EVERY)
-        if fresh:
-            label, commit = cache.get("label"), cache.get("commit")
-        else:
+        known = cache.get("channel") == channel
+        fresh = known and time.time() - cache.get("checked", 0) < CHECK_EVERY
+        label, commit = ((cache.get("label"), cache.get("commit")) if known
+                         else (None, None))
+        if not fresh:
             try:
                 label, commit = remote_target(root, channel, CHECK_TIMEOUT)
             except Refused:
                 # Offline or GitHub is down. Remember that it was tried,
                 # so the board does not pay the timeout on every render,
-                # but keep what the last check found: one offline render
-                # must not hide a known update for a day.
-                if cache.get("channel") == channel:
-                    label, commit = cache.get("label"), cache.get("commit")
-                else:
-                    label, commit = None, None
+                # but keep what the last check found, read above: one
+                # offline render must not hide a known update for a day.
+                pass
             save_cache(root, channel, label, commit)
         if label and commit and behind(root, commit):
             print("KILN_UPDATE=" + board_safe(label))
@@ -322,7 +317,8 @@ def check(root, channel=None):
     require_clone(root)
     saved = get_channel(root)
     channel = channel or saved
-    label, commit = remote_target(root, channel, 30)
+    refs = remote_refs(root, 30)
+    label, commit = remote_target(root, channel, 30, refs)
     if channel == saved:
         save_cache(root, channel, label, commit)
     current = describe(root)
@@ -338,8 +334,22 @@ def check(root, channel=None):
             % (KILN, "" if channel == saved else " --" + channel))
     else:
         say("Up to date, following %s: %s." % (channel_text(channel), current))
+        main = refs.get("refs/heads/" + BRANCH)
+        if channel == "release" and main and main != commit and behind(root,
+                                                                         main):
+            say(*MAIN_AHEAD)
     say("")
     return 0
+
+
+# Said when the release channel is current but GitHub's main has moved on.
+# A simulated user who had heard of a new model on main got "Up to date"
+# from every update path and never learnt that --main existed.
+MAIN_AHEAD = ("",
+              "GitHub's main has changes that are not in a release yet,",
+              "new models among them. To follow main instead:",
+              "",
+              "    %s self-update --main" % KILN)
 
 
 def update(root, channel=None):
@@ -393,7 +403,12 @@ def fast_forward(root, channel):
     current = describe(root)
 
     if target == head:
-        say("Up to date: %s." % current, "")
+        say("Up to date: %s." % current)
+        if channel == "release" and behind(
+                root, git(root, "rev-parse",
+                          "refs/remotes/%s/%s" % (REMOTE, BRANCH))):
+            say(*MAIN_AHEAD)
+        say("")
         return 0
 
     if is_ancestor(root, target, head):
@@ -435,7 +450,7 @@ def fast_forward(root, channel):
 
     git(root, "merge", "--ff-only", "--quiet", target)
 
-    say("Updated to %s. CHANGELOG.md says what changed." % describe(root),
+    say("Updated to %s. docs/CHANGELOG.md says what changed." % describe(root),
         "If a server is running, restart it to pick the changes up:",
         "",
         "    %s stop" % KILN,
@@ -474,10 +489,7 @@ def main(argv=None):
             return check(ROOT, args.channel)
         return update(ROOT, args.channel)
     except Refused as e:
-        say("")
-        for line in str(e).splitlines():
-            say(line)
-        say("")
+        say("", *str(e).splitlines(), "")
         return 1
 
 

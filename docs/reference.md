@@ -1,0 +1,452 @@
+# Reference
+
+The detail the [README](../README.md) leaves out. Models have their own
+page, [models.md](models.md), and so do clients,
+[clients.md](clients.md).
+
+- [Commands in detail](#commands-in-detail)
+- [The full-screen app](#the-full-screen-app)
+- [Finding the right setup for your GPU](#finding-the-right-setup-for-your-gpu)
+- [Keeping kiln up to date](#keeping-kiln-up-to-date)
+- [Environment variables](#environment-variables)
+- [Tuned server settings](#tuned-server-settings)
+- [Scripts](#scripts)
+- [Requirements](#requirements)
+- [Troubleshooting](#troubleshooting)
+- [FAQ](#faq)
+
+---
+
+## Commands in detail
+
+A bare `kiln start` on Windows opens a picker that defaults to what
+`kiln hardware` recommends. On macOS and Linux it runs
+the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4
+and Inkling 2 Mini.
+
+On Windows, `kiln setup` puts `kiln` on your PATH. It writes a small `kiln.cmd`
+into `%USERPROFILE%\.local\bin` and adds that folder to your user PATH,
+with no admin rights. Open a new terminal and `kiln` works from any
+folder. `kiln path` does only that step, and `kiln path --remove` undoes
+it.
+
+On macOS and Linux, `./kiln.sh setup` links `kiln` into `~/.local/bin`
+(no sudo), so the same commands then work from any directory as `kiln`.
+If that folder is not on your PATH yet, setup prints the line that adds it.
+`./kiln.sh path` does only the linking, and `--remove` undoes it.
+The verbs are the same as on Windows, except that there is no `kiln
+update`. `kiln.sh` detects macOS, Fedora/RHEL/CentOS (from
+`/etc/os-release`) or any other Linux, and passes that to the setup
+and start scripts.
+
+Override the model and the quant with environment variables:
+
+```bash
+VARIANT=base QUANT=UD-Q4_K_XL ./kiln.sh get
+```
+
+On Windows, `kiln get base` asks for the quant instead.
+
+`kiln rm VARIANT` deletes a model's files from `models/`: every quant
+of it there, including the finished parts of a split quant whose
+download stopped. Unfinished bytes stay in `models/.cache`, so
+`kiln get` can still resume.
+It also deletes the model's MTP head and vision projector, unless
+another model on disk uses the same file (the stock and abliterated
+builds share theirs). It lists the files and asks first; `--yes` skips
+the question. It refuses while the server is serving that model, or is
+still loading one. `kiln get` brings it back.
+
+Every platform serves every model, with its MTP head and vision
+projector where it has them, behind the generated API key.
+`scripts/hardware.py` sizes the context window on all of them.
+
+### Running as a Slurm job
+
+To run the server as a Slurm job, see `scripts/unix/slurm-llama.sh`.
+It is set up for one cluster, so edit it first
+([NOTES.md](NOTES.md#slurm)).
+
+---
+
+## The full-screen app
+
+```bat
+kiln tui
+```
+
+Bare `kiln` opens this app. `kiln status` prints the board. `kiln tui`
+(`./kiln.sh tui`) is the same full-screen view of the status board.
+It shows what is installed, downloaded and running, the
+URL and key Cursor needs, what each model would cost on this GPU, and
+the same `Next:` step the board gives. Each key runs the matching kiln
+command and shows its output as it happens:
+
+```text
+n  next step     s  start      x  stop        d  download
+b  benchmark     k  copy key   u  copy URL    ?  every key
+D  delete the chosen model's files (Del too)
+m  start with or without the MTP head   l  with or without the tunnel
+```
+
+`D` takes `d`'s place on the footer once a model is on disk. It lists
+the files it would delete and asks, with Cancel as the default, and
+runs `kiln rm`. It will not delete the model being served; stop it
+first with `x`.
+
+Under the models, **Estimated speed** gives the highlighted model's
+writing and prefill speed, with and without its MTP head, as the
+benchmark measured them on this machine, and when. A model it has not
+measured says so. The first time you start a model from the app that
+nothing has measured on this machine, it asks whether to benchmark it
+first. Yes measures that model alone (a few minutes), then starts it.
+It asks once per model. The panel keeps its place in a short
+terminal: Activity gives up rows first, then the Models list, down to
+one row. The list scrolls and keeps the chosen model in view. The
+panel stays on screen down to 24 rows; under 28, the bottom of
+Activity can run off it.
+
+A model you start from it keeps serving after you quit. It opens no
+network port, so it works over SSH too.
+
+Starting a model from it, or with `kiln start`, also moves Cursor,
+OpenCode and pi onto that model, once you have connected each of them
+(`C`, `o` and `p`, or `kiln cursor`, `kiln opencode` and `kiln pi`).
+From WSL that includes OpenCode and pi on Windows. See
+[Using with OpenCode](clients.md#using-with-opencode).
+
+It needs one library that is not part of Python:
+[Textual](https://textual.textualize.io). The first `kiln tui` offers
+to install it into `.kiln/` inside this folder and nowhere else. Delete
+that folder to remove it. It needs Python 3.9 or newer. The rest of
+kiln still runs on 3.8.
+
+---
+
+## Finding the right setup for your GPU
+
+Press `b` in `kiln tui` to benchmark. It starts each downloaded model
+the way `kiln start` would, with and without the MTP head, and times
+real requests against it. The abliterated build is listed but not
+ticked unless it is the one you run: it is the same size and speed as
+the stock model, so measuring both tells you nothing about your GPU.
+
+| Column | What it measures |
+|---|---|
+| Context | the window the server actually opened |
+| Load | seconds from start to serving |
+| Prefill t/s | how fast it reads an 8K-token prompt |
+| Gen t/s | how fast it writes, which is the speed you notice in Cursor |
+| MTP accept | the share of drafted tokens the model kept |
+| Deep t/s | thorough runs only: writing speed with 32K tokens already in context |
+| VRAM | memory in use once loaded |
+
+It recommends the fastest setup that still opens at least 96K of context
+(`KILN_MIN_CTX` moves that bar), because Cursor's agent sends tens of
+thousands of tokens. MTP speed swings from run to run with how
+predictable the text is, so when another setup's runs overlap the
+pick's, it says the two are a tie rather than crowning one. Choose any
+row and press `a` to start it. It also becomes the default for `s`. A
+quick run takes about a minute and a half per setup. The tunnel stays
+off while it measures, and the server is stopped when it finishes.
+
+`p` copies the results as a markdown table, ready to paste into a
+[hardware report](https://github.com/Lampsdad/kiln-local-llm/issues/new?template=hardware_report.yml).
+The results are saved in `kiln-benchmark.json`, which also keeps each
+setup's latest speed across runs for Estimated speed. The same
+benchmark runs without the app:
+
+| Command | What it does |
+|---|---|
+| `python scripts/bench.py --list` | the setups on this machine |
+| `python scripts/bench.py` | measure the ones `--list` marks |
+| `python scripts/bench.py base-nomtp` | or name them |
+| `python scripts/bench.py --report` | the last results, as markdown |
+
+`kiln bench` is a different tool. It sweeps quants, batch sizes and KV
+precision with llama-bench, which cannot run speculative decoding, so it
+does not show what MTP is worth.
+
+---
+
+## Keeping kiln up to date
+
+| Command | What it does |
+|---|---|
+| `kiln self-update` | move to the newest release |
+| `kiln self-update --check` | only say whether there is one |
+| `kiln self-update --main` | follow every change on main instead |
+| `kiln self-update --release` | go back to releases |
+
+`./kiln.sh self-update` takes the same flags. This is not the same as
+`kiln update`, which upgrades llama.cpp.
+
+By default kiln follows **releases**. It moves only when a new `vX.Y.Z`
+is tagged, never to work in progress on `main`. With `--main` you get
+every change the day it lands, and that choice is remembered until
+`--release` switches back.
+
+The update is a git fast-forward, so `models/`, `llama-bin/` and
+`api_key.txt` are never touched. When it cannot update safely, it
+changes nothing and says why. That happens when a tracked file has local
+edits (it shows how to `git stash` them), when `main` has commits of
+your own, or when another branch is checked out. It needs the
+`git clone` install, because a "Download ZIP" copy has no history to
+update from. If a server is running, restart it afterwards.
+
+The first row of the status board shows the version you are on and
+says when a newer release is out. To find out, it asks GitHub once a day
+with `git ls-remote`, which downloads nothing, and gives up after a few
+seconds when offline. Set `KILN_NO_UPDATE_CHECK=1` to turn the check off.
+
+---
+
+## Environment variables
+
+On macOS and Linux, put the variable in front of the command:
+`KILN_NO_TUNNEL=1 ./kiln.sh start`. On Windows, set it first. It then
+lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
+`kiln start`. In PowerShell, `$env:KILN_NO_TUNNEL=1; kiln start`.
+
+| Variable | What it does |
+|---|---|
+| `KILN_MIN_CTX` | The context bar kiln sizes for, in tokens: 96K unless set. Lower favours quant quality, higher favours the window. See [models.md](models.md#trading-context-against-quality). |
+| `KILN_NO_TUNNEL=1` | `kiln start` opens no tunnel: no public URL, though the server still listens on your LAN, behind the key. Cursor cannot reach it then. `l` in the app does the same. |
+| `KILN_NO_CLIENTS=1` | `kiln start` leaves OpenCode and pi on the model they were on. The benchmark sets it. |
+| `KILN_BACKEND` | `cuda` sizes every model for CUDA, and any other value for another backend. It overrides what kiln reads from the build in `llama-bin/`. |
+| `KILN_NO_UPDATE_CHECK=1` | The status board stops asking GitHub once a day whether there is a newer release. |
+| `NO_COLOR` | Turns off colour on the Windows status board and CLI. |
+| `QUANT` | macOS and Linux: the quant `kiln get` downloads and `kiln start` loads, such as `UD-Q4_K_XL`. Name the model too, with `VARIANT` or as an argument. |
+| `VARIANT` | macOS and Linux: the model `kiln get` downloads and `kiln start` runs, by variant id (`base`, `gemma-26b`, ...), as an argument does. |
+| `PI_CODING_AGENT_DIR` | Where pi keeps `models.json`, if not `~/.pi/agent/`. `kiln pi` writes there. |
+
+---
+
+## Tuned server settings
+
+| Flag | Value | Why |
+|---|---|---|
+| `--n-gpu-layers` | 99 | every layer on the GPU |
+| `--ctx-size` | detected | computed from your VRAM by `scripts/hardware.py` on every platform. Without Python, or if `hardware.py` fails, kiln passes `--fit on` and llama.cpp sizes it. If no GPU can be read, Windows assumes a 32 GB card (114,688 tokens) and macOS/Linux pass `--fit on` |
+| `--flash-attn` | `auto` | not `on` — gated attention at 256 head-dim falls back cleanly instead of erroring |
+| `--cache-type-k/v` | `q8_0` | halves KV vs f16; **not** `q4_0`, see the [recurrent-layer note](models.md#what-makes-qwen38-27b-different) |
+| `--parallel` | `1` | **the easy win.** The default (`-1` = auto) splits the KV cache across slots, so each request gets `ctx/N`. Single-user Cursor wants the whole window in one slot. |
+| `--batch-size` / `--ubatch-size` | 4096 / 1024 | larger prefill batches; a 32 GB card has the bandwidth and headroom. Windows and Linux; macOS keeps llama.cpp's 2048 / 512. Qwen4 pins 512, and Inkling 256 off NVIDIA |
+| `--threads` | detected on Windows | Windows with Python: physical cores only — with everything on GPU, counting SMT siblings just adds contention. Windows without Python, and macOS/Linux: llama.cpp's default |
+| `--jinja` | on | correct tool-call parsing for agentic use |
+| `--reasoning-format` | `deepseek` | puts chain-of-thought in `message.reasoning_content` so thinking tokens stay out of code output |
+| sampling | per model | each model's published values. Qwen3.8 and Qwen4: temp 1.0, top-p 0.95, top-k 20, min-p 0.0. Gemma 4: the same with top-k 64. Inkling: temp 1.0 with top-p and top-k off |
+| `--api-key-file` | `api_key.txt` | see [Security](../README.md#security-in-brief) |
+
+The batch sizes and KV precision are reasoned from the architecture,
+**not measured**. `kiln bench` (`benchmark.{bat,sh}`) measures them so
+you can confirm or override.
+
+---
+
+## Scripts
+
+You only ever type `kiln` (or `./kiln.sh`). Everything below sits in
+`scripts/` and is dispatched for you — this table is a map for people
+who want to read or change it.
+
+```text
+kiln.bat / kiln.sh     the front door you type
+scripts/windows/       everything cmd.exe runs
+scripts/unix/          everything macOS and Linux run
+docs/                  models, clients and reference pages, the changelog,
+                       contributing guide, security policy, the logo, and
+                       NOTES.md: why the tuned constants are what they are
+```
+
+**The CLI**
+
+| Script | Purpose |
+|---|---|
+| `kiln.bat` | Windows front door. A shim onto `scripts/windows/kiln.bat`. |
+| `kiln.sh` | macOS/Linux front door. Detects the platform and dispatches to `scripts/unix/`. |
+| `scripts/windows/kiln.bat` | The real CLI. No arguments open the TUI; `status` prints the board. |
+
+**Windows** (`scripts/windows/`)
+
+| Script | Purpose |
+|---|---|
+| `install.bat` | One-time setup: llama.cpp binaries, cloudflared, `models/`. Takes the newest CUDA build of the newest bNNNN release, with its matching cudart. |
+| `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. |
+| `download.bat` | Finds Python and runs `download.py`, which asks for the model (argument 1 skips that) and the quant, and checks free space. Resumable. |
+| `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma and Inkling, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
+| `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. Context comes from `hardware.py`; without Python it passes `--fit on`, and with no GPU readable it assumes a 32 GB card (114,688). |
+| `benchmark.bat` | Quant speed, ubatch sweep, KV precision, throughput vs depth. |
+| `quality.bat` | KL-divergence of each Qwen3.8-27B quant against Q8_0. |
+| `cleanup.bat` | Reclaim space from superseded GGUFs. Requires typing `DELETE`. |
+| `lib_variants.bat` | Resolves a build to its repo, filename prefix, Cursor alias, MTP head, projector and launch flags. Reads the registry from `hardware.py`. |
+| `lib_api_key.bat` | Generates the API key, locks the file to your account, hands back `API_KEY`. |
+| `lib_python.bat` | Finds a Python that actually runs, skipping the Microsoft Store stub, and hands back `PY_EXE`. |
+| `lib_ui.bat` | ANSI palette for the CLI. Degrades to empty strings under `NO_COLOR`. |
+| `kiln_server.ps1` | Finds or stops kiln's own llama-server, the one on kiln's port, and no other `llama-server.exe`. Behind `kiln stop`, the status board and `start.bat`. |
+| `kiln_tunnel.ps1` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared.exe`. Behind `kiln stop` and `start.bat`. |
+| `kiln_path.ps1` | Puts `kiln` on PATH: a `kiln.cmd` shim in `%USERPROFILE%\.local\bin`, and that folder on the user PATH. Behind `kiln path` and `kiln setup`. |
+
+**Shared** (`scripts/`)
+
+| Script | Purpose |
+|---|---|
+| `hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
+| `cursor.py` | Points Cursor at kiln's tunnel, lists the models and starts the chat on the one served, keeps it on each new tunnel, and gives Cursor's own settings back. Behind `kiln cursor`, and run by `kiln start` and `kiln stop`. |
+| `opencode.py` | Writes the `kiln` provider into OpenCode's config, on both sides of WSL. Detects Windows, WSL or Linux and works out the server URL. Behind `kiln opencode`. |
+| `pi_agent.py` | Writes the `kiln` provider into pi's `models.json`, with the same server probe and context sizing as `opencode.py`. Behind `kiln pi`. |
+| `clients.py` | Run by `kiln start` once the server answers: moves every OpenCode and pi config kiln set up onto the model served. |
+| `selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
+| `control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
+| `download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
+| `tools.py` | The steps of `kiln bench`, `kiln quality` and `kiln clean`, behind `benchmark` / `quality` / `cleanup` `.sh` and `.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
+| `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
+| `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app. |
+
+**macOS and Linux** (`scripts/unix/`)
+
+| Script | Purpose |
+|---|---|
+| `install.sh` | One-time setup. `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` run it for their platform. |
+| `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh`. |
+| `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop`, `start.sh` and the Slurm job. |
+| `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, reads the tunnel's URL, and moves OpenCode and pi onto the model served. Behind `kiln stop`, the status board, `start.sh`, `benchmark.sh` and `quality.sh`. |
+| `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and `install.sh`. |
+| `download.sh` | Picks the model this GPU is sized for, then runs `download.py`. `QUANT=` and `VARIANT=` override. |
+| `start.sh` | Tuned launcher. Context comes from `hardware.py`, falling back to `--fit on`. `start_mac.sh` / `start_linux.sh` / `start_fedora.sh` run it for their platform. |
+| `slurm-llama.sh` | Run the server as a Slurm job so the GPU shows as allocated. Set up for one cluster; edit it first. |
+| `start-cloudflared-once.sh` | Bring up a tunnel on its own, for the Slurm job's port 8081, and print its URL. Run again, it prints the URL of the tunnel already up rather than starting another. Set up for one cluster; edit it first. |
+| `cursor_tunnel.sh` | Runs a quick tunnel to port 8080 on its own, for a systemd service, and points Cursor at each new URL once `kiln cursor` has been run. Turns Cursor's override off when it stops. |
+| `benchmark.sh` / `quality.sh` / `cleanup.sh` | Shell twins of the Windows tools. |
+| `lib_variants.sh` / `lib_api_key.sh` | Shell twins of the Windows libraries. |
+| `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Shared by `start.sh` and the Slurm job. |
+| `lib_python.sh` | Finds a Python that actually runs, and strips the CR that Windows Python puts on every line. |
+
+---
+
+## Requirements
+
+**Windows:** Windows 10/11, NVIDIA GPU with a CUDA 13 driver, Python 3.8+
+(3.9+ for the full-screen app that bare `kiln` opens), and git, which
+`kiln self-update` needs.
+**macOS:** macOS 13.3+, which llama.cpp's builds require. Apple Silicon runs on
+Metal. Intel runs on the CPU: llama.cpp's Intel build has no Metal. Python 3.8+
+(the Xcode Command Line Tools include one), `curl`. Without Homebrew,
+setup uses `sudo` to put cloudflared in `/usr/local/bin`.
+**Linux:** Python 3.8+ with `pip` (`kiln get` uses it to install
+`huggingface_hub`), `curl` and `tar`. With an NVIDIA driver and
+`nvidia-smi`, setup installs the CUDA build; without one, the Vulkan
+build, then the CPU build. `unzip` is needed only by `kiln quality`. On
+Fedora, setup may use `sudo` to put cloudflared in `/usr/local/bin`.
+
+Disk: Qwen4-35B-A3B's weights take 33–59 GB; `Q4_K`, kiln's pick on a
+32 GB card, is a 33 GB download. Qwen3.8-27B takes about 25 GB (21 GB of
+weights plus 4 GB for the MTP head and vision projector). Other models'
+weights take 3–10 GB (the distills), 4–35 GB (Gemma 4) and 18–28 GB
+(Inkling 2 Mini). On Windows, `kiln get` checks free space before it
+starts.
+
+---
+
+## Troubleshooting
+
+**Model loads but generation is slow.** Check that MTP actually engaged —
+`server.log` should mention the draft model. If `--spec-type draft-mtp`
+was rejected, your llama.cpp predates b9180. Run `kiln update` on
+Windows, or `mv llama-bin llama-bin-backup && ./kiln.sh setup` on
+macOS and Linux.
+
+**Out of memory at load.** The launcher sizes context to your card, but
+its estimate is not exact. Start without the MTP head (`kiln start
+--no-mtp`), or use the next quant down. kiln loads the best quant on
+disk, so on Windows download the smaller one with `kiln get` and move
+the larger file out of `models\`. On macOS and Linux, for the 27B,
+run `VARIANT=base QUANT=UD-Q4_K_XL ./kiln.sh get`, then
+`QUANT=UD-Q4_K_XL ./kiln.sh start base`. See the [quant
+tables](models.md).
+
+**"these weights do not leave room for any context" (Windows).** The
+fixed costs alone exceed your VRAM. Take a smaller quant. macOS and
+Linux pass `--fit on` instead and leave the sizing to llama.cpp.
+
+**Sudden catastrophic slowdown on Windows.** When VRAM is exceeded, the
+NVIDIA driver silently spills to system RAM instead of failing. Set
+*NVIDIA Control Panel → Manage 3D Settings → CUDA - Sysmem Fallback
+Policy* to **Prefer No Sysmem Fallback** for `llama-server.exe` so you get
+a clean OOM instead of a 50× slowdown.
+
+**Cursor says the model is unreachable.** Run `kiln status`. If the
+server is up but there is no tunnel, the tunnel did not come up
+(Cloudflare sometimes refuses a new one for a few minutes), so run
+`kiln start` again. Once you have run `kiln cursor`, every start
+updates Cursor's URL; if you set Cursor up by hand, paste the new URL
+yourself. Then check that Cursor's key matches `kiln key show`.
+
+**Requests to Qwen4-35B-A3B fail with a 400 error.** The client sent
+`reasoning_effort` as `medium`, `minimal` or `max`, which Qwen4's chat
+template does not have. Send `low`, `high`, `xhigh` or `none` instead.
+Whether Cursor sends one of those is unknown; see
+[clients.md](clients.md#qwen4-35b-a3b-in-cursor).
+
+---
+
+## FAQ
+
+The Cursor questions are in [clients.md](clients.md#cursor-questions).
+
+**Why not just use Ollama or LM Studio?**
+
+Use those if you want any model running in two minutes. Use this if you
+want *these* models running *well*:
+
+- **MTP speculative decoding, actually wired up.** Qwen trains
+  multi-token-prediction heads into Qwen3.8 and Qwen4 and ships them as
+  a separate GGUF. Loaded as a draft model, it is the single largest generation
+  speedup available for this architecture. Most front-ends do not expose
+  `--spec-type draft-mtp` at all.
+- **Settings derived from the architecture, not copied from a 7B guide.**
+  Qwen3.8 is 75% linear attention, which changes what KV precision and
+  context sizing should be. The reasoning is written down in [models.md](models.md#what-makes-qwen38-27b-different).
+- **Sized to your actual GPU, before you download it.** `kiln
+  hardware` reads your VRAM and picks the model, quant, MTP head and
+  context window that fit, rather than assuming a card you may not own.
+  On a 12 GB card that means a different *model*, not just a smaller
+  context.
+- **A measurement path, not just claims.** `kiln bench`
+  (`benchmark.{bat,sh}`) and `kiln quality` (`quality.{bat,sh}`) let you
+  check every tuning decision here against your own hardware and your
+  own copies of the files.
+- **Remote access built in.** A Cloudflare tunnel plus a generated API
+  key, so you can point Cursor at your desktop GPU from a laptop.
+
+**Will it run on a 3090, 4090 or 7900 XTX (24 GB)?** Yes. `kiln` picks
+`UD-IQ4_XS` with the smaller q4_0 MTP head, which keeps speculative
+decoding at about 104K context — you do not have to choose between them.
+Run `kiln hardware` to see it for your card.
+
+**Will it run on 16 GB, or 12 GB?** Yes, but not the 27B — `kiln` moves
+you to one of the smaller distills instead. See
+[the README's table](../README.md#which-model-your-card-gets).
+
+**Why did `kiln` pick a different model or quant than the docs show?**
+Because the docs show a few common NVIDIA cards, and yours is not one
+of them. What `kiln hardware` prints wins over any number written here;
+the tables are that same calculation run ahead of time.
+
+**How fast is it?** That depends on your card, quant and draft acceptance
+rate, so this repo ships a measurement path rather than a number. The
+benchmark in `kiln tui` (press `b`) measures each setup as `kiln start`
+runs it, MTP included. MTP speculative decoding is the single largest
+lever — confirm it engaged before comparing anything.
+
+**Why Qwen4-35B-A3B, and not the 27B?** On a 32 GB card Qwen4 fits
+228K with its MTP head and vision, where the 27B fits 112K, and on the
+5090 it generated faster ([README](../README.md#why-qwen4-35b-a3b)).
+On a 24 GB card it leaves 24K of context, too little for agentic
+coding, and off NVIDIA it has not been tuned or measured, so kiln picks
+Qwen3.8 there. Nobody has yet measured its coding against the 27B's,
+and `kiln start base` still runs the 27B. Gemma 4 and Inkling 2 Mini
+also fit, and stay opt-in.
+
+**Are the abliterated builds safe to expose?** See [what abliteration
+costs](models.md#what-abliteration-costs) and [SECURITY.md](SECURITY.md).

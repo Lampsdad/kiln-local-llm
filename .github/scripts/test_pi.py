@@ -17,6 +17,7 @@ probe is stubbed, and the port it probes is one nothing listens on.
 import contextlib
 import io
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -241,6 +242,27 @@ class SchemaTest(Base):
             self.assertEqual(self.run_cli("--url", url)[0], 0)
         self.assertEqual(violations(SCHEMA, json.loads(self.read_cfg())), [])
 
+    def test_inkling_gets_reasoning_effort_levels(self):
+        # Inkling's template ignores Qwen's enable_thinking, so pi's
+        # /thinking did nothing for it (a simulated user found "off"
+        # still thought at medium). Its entry sends reasoning_effort.
+        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"),
+             "w").close()
+        open(os.path.join(self.models,
+                          "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
+             "w").close()
+        self.assertEqual(self.run_cli()[0], 0)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(violations(SCHEMA, doc), [])
+        models = {m["id"]: m for m in doc["providers"]["kiln"]["models"]}
+        ink = models["inkling-2-mini-abliterated"]
+        self.assertEqual(ink["compat"], pi_agent.EFFORT_COMPAT)
+        self.assertEqual(ink["thinkingLevelMap"]["off"], "none")
+        self.assertEqual(ink["thinkingLevelMap"]["low"], "low")
+        qwen = models["qwen3.8-27b"]
+        self.assertNotIn("compat", qwen)
+        self.assertEqual(qwen["thinkingLevelMap"], pi_agent.THINKING_LEVELS)
+
 
 class WriteTest(Base):
     def test_creates_a_fresh_config(self):
@@ -455,13 +477,177 @@ class RemoveTest(Base):
         self.assertEqual(self.run_cli("--remove")[0], 0)
         self.assertFalse(os.path.exists(self.cfg))
 
-    def test_remove_mentions_a_kiln_default(self):
+    def test_remove_takes_out_a_kiln_default(self):
         self.run_cli()
-        self.write_cfg('{"defaultProvider": "kiln", "defaultModel": "qwen3.8-27b"}',
-                       os.path.join(os.path.dirname(self.cfg), "settings.json"))
-        code, out, _ = self.run_cli("--remove")
+        settings = os.path.join(os.path.dirname(self.cfg), "settings.json")
+        self.write_cfg('{"defaultProvider": "kiln", "defaultModel": '
+                       '"qwen3.8-27b", "theme": "dark"}', settings)
+        self.assertEqual(self.run_cli("--remove")[0], 0)
+        with open(settings, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"theme": "dark"})
+
+    def test_remove_leaves_another_default(self):
+        self.run_cli()
+        settings = os.path.join(os.path.dirname(self.cfg), "settings.json")
+        mine = '{"defaultProvider": "anthropic", "defaultModel": "x"}'
+        self.write_cfg(mine, settings)
+        self.assertEqual(self.run_cli("--remove")[0], 0)
+        with open(settings, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), mine)
+
+
+class DefaultTest(Base):
+    """The model being served is the one pi starts on: defaultProvider and
+    defaultModel in settings.json, beside models.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings = os.path.join(os.path.dirname(self.cfg), "settings.json")
+
+    def read_settings(self):
+        with open(self.settings, encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_the_model_being_served_becomes_the_default(self):
+        self.write_cfg('{"theme": "dark", "defaultProvider": "anthropic"}',
+                       self.settings)
+        with serve(FakeLlama) as url:
+            code, out, _ = self.run_cli("--url", url)
         self.assertEqual(code, 0)
-        self.assertIn("settings.json", out)
+        self.assertEqual(json.loads(self.read_settings()), {
+            "theme": "dark", "defaultProvider": "kiln",
+            "defaultModel": "qwen3.8-27b"})
+        self.assertIn("starts on this", out)
+
+    def test_with_no_server_there_is_no_default_to_set(self):
+        self.assertEqual(self.run_cli()[0], 0)
+        self.assertFalse(os.path.exists(self.settings))
+
+    def test_a_settings_json_it_cannot_read_is_named_not_fatal(self):
+        self.write_cfg("{oops", self.settings)
+        with serve(FakeLlama) as url:
+            code, out, _ = self.run_cli("--url", url)
+        self.assertEqual(code, 0)
+        self.assertIn("default model was not changed", out)
+        self.assertIn("kiln", self.kiln_block()["name"])
+        self.assertEqual(self.read_settings(), "{oops")
+
+    @unittest.skipIf(os.name == "nt", "no POSIX modes on Windows")
+    def test_a_new_settings_json_is_private(self):
+        with serve(FakeLlama) as url:
+            self.run_cli("--url", url)
+        self.assertEqual(oct(os.stat(self.settings).st_mode & 0o777),
+                         oct(0o600))
+
+
+def fake_windows(root, env=None):
+    """Windows as WSL sees it, with C:\\ at root: it names this side's
+    files //wsl.localhost/Ubuntu/..., and has env for its environment."""
+    def to_local(p):
+        m = re.match(r"^[A-Za-z]:\\(.*)$", p)
+        return os.path.join(root, *[x for x in m.group(1).split("\\") if x]) \
+            if m else ""
+    home = os.path.join(root, "Users", "me")
+    os.makedirs(home, exist_ok=True)
+    return opencode.Side(
+        "windows", home, lambda name: (env or {}).get(name), to_local,
+        lambda p: ("C:\\Users\\me" if p == home else
+                   "\\\\wsl.localhost\\Ubuntu\\"
+                   + p.replace("/", "\\").lstrip("\\")),
+        ntpath)
+
+
+class BothSidesTest(Base):
+    """From WSL, pi on Windows is written too, once pi has run there."""
+
+    def setUp(self):
+        super().setUp()
+        self.win = fake_windows(os.path.join(self.dir, "c"))
+        self.here_dir = os.path.join(self.dir, "wsl-agent")
+        for p in (mock.patch.dict(os.environ,
+                                  {"PI_CODING_AGENT_DIR": self.here_dir}),
+                  mock.patch.object(opencode, "sides",
+                                    lambda: [opencode.here(), self.win])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.win_cfg = os.path.join(self.win.home, ".pi", "agent",
+                                    "models.json")
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = pi_agent.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_windows_is_left_alone_until_pi_has_run_there(self):
+        self.assertEqual(self.cli()[0], 0)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.here_dir, "models.json")))
+        self.assertFalse(os.path.exists(os.path.dirname(self.win_cfg)))
+
+    def test_windows_reads_the_key_in_wsl(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        code, out, _ = self.cli()
+        self.assertEqual(code, 0)
+        with open(self.win_cfg, encoding="utf-8") as fh:
+            block = json.load(fh)["providers"]["kiln"]
+        self.assertEqual(block["baseUrl"],
+                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+        self.assertTrue(block["apiKey"].startswith(
+            "!cat '//wsl.localhost/Ubuntu/"), block["apiKey"])
+        self.assertIn("pi (Windows)", out)
+        self.assertEqual(violations(SCHEMA, {"providers": {"kiln": block}}),
+                         [])
+
+    def test_config_writes_this_side_only(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        self.cli("--config", self.cfg)
+        self.assertFalse(os.path.exists(self.win_cfg))
+
+    def test_remove_takes_it_out_of_both(self):
+        os.makedirs(os.path.dirname(self.win_cfg))
+        self.cli()
+        self.assertEqual(self.cli("--remove")[0], 0)
+        for p in (os.path.join(self.here_dir, "models.json"), self.win_cfg):
+            with open(p, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["providers"], {})
+
+    def test_an_agent_dir_set_on_windows_is_followed(self):
+        win = fake_windows(os.path.join(self.dir, "c"),
+                           {"PI_CODING_AGENT_DIR": "~/pi-here"})
+        self.assertEqual(pi_agent.agent_dir(win),
+                         os.path.join(win.home, "pi-here"))
+        win = fake_windows(os.path.join(self.dir, "c"),
+                           {"PI_CODING_AGENT_DIR": "/d/agents"})
+        self.assertEqual(pi_agent.agent_dir(win),
+                         os.path.join(self.dir, "c", "agents"))
+
+
+class WindowsShellFromWslTest(Base):
+    """The same rule as WindowsShellTest, read through WSL."""
+
+    def make(self, *parts):
+        path = os.path.join(self.dir, "c", *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+
+    def note(self, env):
+        return pi_agent.windows_shell_note(
+            fake_windows(os.path.join(self.dir, "c"), env))
+
+    def test_git_bash_in_program_files_is_fine(self):
+        self.make("Program Files", "Git", "bin", "bash.exe")
+        self.assertEqual(self.note({"ProgramFiles": "C:\\Program Files"}), "")
+
+    def test_wsl_bash_first_on_path_is_named(self):
+        self.make("Windows", "System32", "bash.exe")
+        note = self.note({"ProgramFiles": "C:\\Program Files",
+                          "PATH": "C:\\Nothing;C:\\Windows\\System32"})
+        self.assertIn("WSL", note)
+        self.assertIn("//wsl.localhost/Ubuntu", note)
+
+    def test_no_bash_at_all_means_cmd(self):
+        self.assertIn("cmd", self.note({"PATH": "C:\\Nothing"}))
 
 
 class ModelTest(Base):

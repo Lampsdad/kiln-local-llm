@@ -34,9 +34,21 @@ for _kp in python3 python py; do
 done
 unset _kp
 
-# kiln_read_kv VAR_PREFIX_FILTER... < stream
-# Not used directly; callers run their own case filters. This is
-# the shared sanitiser they pipe through.
 kiln_strip_cr() {
     tr -d '\r'
+}
+
+# kiln_read_kv KEY... < stream
+# Assigns each named KEY from the KEY=VALUE lines read, and nothing
+# else. printf -v, not eval, so a value is never run; a key the
+# caller did not name is never set. Every CR is dropped first, as
+# kiln_strip_cr does. A caller's `local KEY` is the one assigned.
+kiln_read_kv() {
+    local _kv_k _kv_v _kv_w _kv_cr=$'\r'
+    while IFS='=' read -r _kv_k _kv_v; do
+        _kv_k="${_kv_k//$_kv_cr/}"; _kv_v="${_kv_v//$_kv_cr/}"
+        for _kv_w in "$@"; do
+            if [ "$_kv_k" = "$_kv_w" ]; then printf -v "$_kv_k" '%s' "$_kv_v"; break; fi
+        done
+    done
 }
