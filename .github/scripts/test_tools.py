@@ -102,5 +102,110 @@ class CleanUnix(Sandbox):
         self.assertTrue(os.path.isfile(self.OLD))
 
 
+
+class Remove(Sandbox):
+    """kiln rm: lists what it would delete, asks unless --yes, and never
+    deletes while the server may be serving the model."""
+    BASE = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
+    ABLIT = "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"
+    HEAD = "mtp-Qwen3.8-27B-Q8_0.gguf"
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        os.makedirs("models")
+        for name in (self.BASE, self.ABLIT, self.HEAD, "Modelfile"):
+            with open(os.path.join("models", name), "wb") as fh:
+                fh.write(b"x")
+        self.why = ""
+        patch = mock.patch.object(tools, "serving",
+                                  lambda fam, win: self.why)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def left(self):
+        return sorted(os.listdir("models"))
+
+    def test_yes_deletes_the_model_and_keeps_what_another_uses(self):
+        rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[deleted] " + self.BASE, out)
+        self.assertIn("Kept: " + self.HEAD, out)
+        self.assertIn("./kiln.sh get base", out)
+        self.assertEqual(self.left(), sorted([self.ABLIT, self.HEAD,
+                                              "Modelfile"]))
+        # The last model using the head takes it along.
+        rc, out = self.quiet(tools.rm, True, ["abliterated", "--yes"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("kiln get ablit", out)
+        self.assertEqual(self.left(), ["Modelfile"])
+
+    def test_asks_first_and_only_yes_deletes(self):
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"n\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Cancelled", out)
+        self.assertIn(self.BASE, self.left())
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(self.BASE, self.left())
+
+    def test_no_one_to_answer_deletes_nothing(self):
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Nothing was deleted", out)
+        self.assertIn(self.BASE, self.left())
+
+    def test_the_server_can_say_no(self):
+        self.why = "Qwen3.8-27B is being served."
+        rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("being served", out)
+        self.assertEqual(len(self.left()), 4)
+
+    def test_what_is_not_a_model_is_refused(self):
+        for args in ([], ["--yes"], ["../models"], ["base", "ablit"]):
+            with self.subTest(args):
+                rc, out = self.quiet(tools.rm, False, args)
+                self.assertEqual(rc, 1, out)
+        self.assertEqual(len(self.left()), 4)
+        rc, out = self.quiet(tools.rm, False, [])
+        self.assertIn("On disk: base, ablit", out)
+
+    def test_a_model_with_nothing_on_disk(self):
+        rc, out = self.quiet(tools.rm, False, ["gemma-12b", "--yes"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Nothing to delete", out)
+
+    def test_a_file_that_cannot_be_deleted_fails_the_verb(self):
+        real = os.remove
+
+        def locked(path):
+            if path.endswith(self.BASE):
+                raise PermissionError(13, "in use")
+            real(path)
+        with mock.patch.object(tools.os, "remove", locked):
+            rc, out = self.quiet(tools.rm, True, ["base", "--yes"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[FAIL] %s: in use" % self.BASE, out)
+
+
+class Serving(unittest.TestCase):
+    """Whether kiln rm must leave a model alone, from the server itself."""
+    FAM = {"label": "Qwen3.8-27B", "alias": "qwen3.8-27b"}
+
+    def why(self, state, alias=""):
+        import control
+        facts = {"state": state, "alias": alias}
+        with mock.patch.object(control, "server_facts",
+                               lambda *a: facts):
+            return tools.serving(self.FAM, False)
+
+    def test_only_a_server_that_may_hold_the_files_stops_it(self):
+        self.assertEqual(self.why("stopped"), "")
+        self.assertEqual(self.why("foreign"), "")
+        self.assertEqual(self.why("ready", "gemma-4-12b"), "")
+        self.assertIn("being served", self.why("ready", "qwen3.8-27b"))
+        self.assertIn("cannot tell", self.why("ready", ""))
+        self.assertIn("loading", self.why("loading"))
+
 if __name__ == "__main__":
     unittest.main()

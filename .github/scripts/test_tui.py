@@ -184,7 +184,9 @@ def canned_status(state="stopped", bench_doc=None):
              "group": "qwen", "params": "27B", "uncensored": fam == "ablit",
              "third_party": False, "mtp": head, "vision": head,
              "quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp_ctx,
-             "has_mtp_head": head, "get": None, "recommended": fam == "base"}
+             "has_mtp_head": head, "get": None, "recommended": fam == "base",
+             "disk": {"files": ["%s-%s.gguf" % (label, quant)], "gb": 21.4,
+                      "kept": []} if quant else None}
         m.update(kw)
         return m
     return {
@@ -674,12 +676,74 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "get", "variant": "9b"}])
 
+    def test_delete_asks_and_enter_answers_no(self):
+        async def go(app, pilot):
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertIn("21.4 GB in 1 file", app.screen.body)
+            self.assertIn("Qwen3.8-27B-UD-Q5_K_XL.gguf", app.screen.body)
+            await pilot.press("enter")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertEqual(ctl.requests, [])
+            await pilot.press("delete")
+            await pilot.pause(0.1)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        ctl = FakeControl()
+        self.drive(go, ctl)
+        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base"}])
+
+    def test_the_model_being_served_is_not_deleted(self):
+        async def go(app, pilot):
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            # Another model on disk can go while this one serves.
+            await pilot.press("down", "D")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertEqual(app.screen.heading,
+                             "Delete Qwen3.8-27B abliterated?")
+        _, ctl = self.drive(go, FakeControl(canned_status("ready")))
+        self.assertEqual(ctl.requests, [])
+
+    def test_delete_follows_the_row(self):
+        st = canned_status()
+        # A download that stopped partway: files, but nothing to start.
+        st["models"][2]["disk"] = {"files": ["Qwen3.8-9B-Q8_0.gguf"],
+                                   "gb": 3.1, "kept": []}
+        st["models"].append(dict(st["models"][2], id="4b", disk=None))
+
+        def keys(app):
+            return (app.check_action("download", ()),
+                    app.check_action("delete_model", ()))
+
+        async def go(app, pilot):
+            table = app.query_one("#models")
+            # On disk: Delete takes Download's place on the footer.
+            self.assertEqual(keys(app), (False, True))
+            await pilot.press("down", "down")
+            await pilot.pause(0.1)
+            self.assertEqual(str(table.get_row_at(2)[2]), "partial")
+            self.assertEqual(keys(app), (True, True))
+            await pilot.press("down")
+            await pilot.pause(0.1)
+            self.assertEqual(str(table.get_row_at(3)[2]), "no")
+            self.assertEqual(keys(app), (True, False))
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests, [])
+
     def test_main_screen_keys_do_nothing_under_another_screen(self):
         async def go(app, pilot):
             await pilot.press("b")
             await pilot.pause(0.1)
             self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
-            await pilot.press("s", "x", "d", "n")
+            await pilot.press("s", "x", "d", "D", "n")
             await pilot.pause(0.2)
             self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
         _, ctl = self.drive(go)

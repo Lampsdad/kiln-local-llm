@@ -447,6 +447,64 @@ class InklingAbliterated(unittest.TestCase):
             self.assertEqual(rec["REC_SAME"], "1")
 
 
+
+class Removable(unittest.TestCase):
+    """What kiln rm deletes: a family's own files, found by their exact
+    registry names, and a shared head or projector only once no other
+    model on disk uses it."""
+
+    def touch(self, tmp, *names):
+        for name in names:
+            with open(os.path.join(tmp, name), "wb") as fh:
+                fh.write(b"x")
+
+    def test_every_part_of_every_quant_part_1_first(self):
+        fam = M["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp:
+            parts = hardware.parts_of(hardware.weights_file(fam, "Q4_K"))
+            self.touch(tmp, *parts)
+            # A quant whose download stopped after one part.
+            stray = hardware.parts_of(hardware.weights_file(fam, "Q8_0"))[1]
+            self.touch(tmp, stray)
+            names, kept = hardware.removable("qwen4-35b", tmp)
+            self.assertEqual(sorted(names), sorted(parts + [stray]))
+            self.assertEqual([n for n in names if n in parts], parts)
+            self.assertEqual(kept, [])
+
+    def test_never_the_abliterated_build_sharing_its_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            q4 = hardware.parts_of(hardware.weights_file(M["qwen4-35b"],
+                                                         "Q4_K"))
+            ablit = hardware.weights_file(M["qwen4-35b-ablit"], "Q4_K")
+            ink = hardware.weights_file(M["inkling-mini"], "IQ4_NL")
+            ink_ablit = hardware.weights_file(M["inkling-mini-ablit"],
+                                              "IQ4_NL")
+            self.touch(tmp, ablit, ink, ink_ablit, *q4)
+            self.assertNotIn(ablit, hardware.removable("qwen4-35b", tmp)[0])
+            self.assertEqual(hardware.removable("inkling-mini", tmp)[0],
+                             [ink])
+            self.assertEqual(hardware.removable("inkling-mini-ablit", tmp)[0],
+                             [ink_ablit])
+
+    def test_a_shared_head_stays_while_another_model_uses_it(self):
+        head = "mtp-Qwen3.8-27B-Q8_0.gguf"
+        proj = "mmproj-F16.gguf"
+        base = hardware.weights_file(M["base"], "UD-Q5_K_XL")
+        ablit = hardware.weights_file(M["ablit"], "UD-Q5_K_XL")
+        with tempfile.TemporaryDirectory() as tmp:
+            self.touch(tmp, base, ablit, head, proj)
+            names, kept = hardware.removable("base", tmp)
+            self.assertEqual(names, [base])
+            self.assertEqual(kept, [(head, "ablit"), (proj, "ablit")])
+            os.remove(os.path.join(tmp, ablit))
+            names, kept = hardware.removable("base", tmp)
+            self.assertEqual(names, [base, head, proj])
+            self.assertEqual(kept, [])
+
+    def test_nothing_on_disk_is_nothing_to_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(hardware.removable("gemma-12b", tmp), ([], []))
+
 class Sizing(unittest.TestCase):
     def plan(self, vram, fam=None):
         return hardware.recommend(vram, family=fam)

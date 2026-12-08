@@ -1598,15 +1598,17 @@ def cmd_size_model(args):
     return 0
 
 
+# Older names for the Qwen3.8 variants, still taken wherever one is named.
+VARIANT_ALIASES = {"stock": "base", "abliterated": "ablit",
+                   "9B": "9b", "4B": "4b"}
+
+
 def cmd_variant(args):
     """The fields lib_variants.bat / lib_variants.sh set, straight
     from the registry. Those two keep a hardcoded base/ablit copy as
     a no-Python fallback, but every other family is only defined
     here, so there is one place to add the next one."""
-    fam_id = args.variant
-    aliases = {"stock": "base", "abliterated": "ablit",
-               "9B": "9b", "4B": "4b"}
-    fam_id = aliases.get(fam_id, fam_id)
+    fam_id = VARIANT_ALIASES.get(args.variant, args.variant)
     if fam_id not in MODELS:
         print("ERROR=unknown-variant", file=sys.stderr)
         return 1
@@ -1679,6 +1681,47 @@ def on_disk(fam_id, models_dir=MODELS_DIR):
     return next((q for q, _ in fam["quants"]
                  if all(os.path.isfile(os.path.join(models_dir, f))
                         for f in weights_files(fam, q))), "")
+
+
+def _extras(fam):
+    """The local names of a family's MTP heads and projectors."""
+    return [x.local for x in list(fam["mtp_heads"].values())
+            + list(fam["mmproj"].values())]
+
+
+def removable(fam_id, models_dir=MODELS_DIR):
+    """What `kiln rm` deletes for a family, as (names, kept), both names
+    in models_dir.
+
+    names: every part of every quant of it there is, complete or not,
+    part 1 of each first, so a delete that fails partway never leaves a
+    quant the start scripts would pick up. Then each MTP head and
+    projector it lists, unless another family that lists the same file
+    still has a quant on disk. kept: those, as (name, that family).
+
+    Built from the registry's exact names, never a glob: the stock
+    Qwen4 and Inkling prefixes are also the start of their abliterated
+    builds' names."""
+    fam = MODELS[fam_id]
+
+    def here(name):
+        path = os.path.join(models_dir, name)
+        return os.path.isfile(path) or os.path.islink(path)
+
+    names = [n for q, _ in fam["quants"]
+             for n in parts_of(weights_file(fam, q)) if here(n)]
+    kept = []
+    for name in dict.fromkeys(_extras(fam)):
+        if not here(name):
+            continue
+        user = next((f for f, other in MODELS.items()
+                     if f != fam_id and name in _extras(other)
+                     and on_disk(f, models_dir)), "")
+        if user:
+            kept.append((name, user))
+        else:
+            names.append(name)
+    return names, kept
 
 
 def cmd_files(args):

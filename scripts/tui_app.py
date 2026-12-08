@@ -248,7 +248,8 @@ def copy_native(text):
 # ---------------------------------------------------------------
 
 class Confirm(ModalScreen):
-    """Yes / no. Dismisses with True or False."""
+    """Yes / no. Dismisses with True or False. With danger, for what
+    cannot be undone, Enter answers no: Yes must be chosen."""
 
     DEFAULT_CSS = """
     Confirm { align: center middle; }
@@ -263,9 +264,10 @@ class Confirm(ModalScreen):
     BINDINGS = [Binding("y", "answer(True)", "Yes"),
                 Binding("n,escape", "answer(False)", "No")]
 
-    def __init__(self, heading, body, yes="Yes", no="Cancel"):
+    def __init__(self, heading, body, yes="Yes", no="Cancel", danger=False):
         super().__init__()
         self.heading, self.body, self.yes, self.no = heading, body, yes, no
+        self.danger = danger
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
@@ -273,10 +275,11 @@ class Confirm(ModalScreen):
             yield Static(plain(self.body))
             with Horizontal(id="dialog-buttons"):
                 yield Button(self.no + "  (n)", id="no")
-                yield Button(self.yes + "  (y)", variant="primary", id="yes")
+                yield Button(self.yes + "  (y)", id="yes",
+                             variant="error" if self.danger else "primary")
 
     def on_mount(self):
-        self.query_one("#yes", Button).focus()
+        self.query_one("#no" if self.danger else "#yes", Button).focus()
 
     def on_button_pressed(self, event):
         self.dismiss(event.button.id == "yes")
@@ -291,6 +294,7 @@ On the main screen
   up/down  choose a model
   s        start the chosen model (switches if one is serving)
   d        download the chosen model
+  D / del  delete the chosen model's files (asks first)
   x        stop the server and the tunnel
   m        start with or without the MTP draft head
              (without: a larger window, roughly half the speed)
@@ -882,7 +886,11 @@ class KilnApp(App):
         Binding("n", "next_step", "Next step"),
         Binding("s", "start", "Start"),
         Binding("x", "stop", "Stop"),
+        # d and D share a place on the footer: Download while the chosen
+        # model is not on disk, Delete while it has files (both, for a
+        # download that stopped partway).
         Binding("d", "download", "Download"),
+        Binding("D,delete", "delete_model", "Delete"),
         Binding("b", "benchmark", "Benchmark"),
         Binding("k", "copy('key')", "Copy key"),
         Binding("u", "copy('url')", "Copy URL", show=False),
@@ -1076,12 +1084,16 @@ class KilnApp(App):
                 ctx = kctx(m["ctx"])
                 if m["has_mtp_head"] and m["ctx_no_mtp"]:
                     ctx += " / %s without MTP" % kctx(m["ctx_no_mtp"])
-            elif m["get"]:
-                disk = "no"
-                ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]), m["get"]["gb"])
             else:
-                disk = "no"
-                ctx = "does not fit" if s["machine"]["vram_mib"] else "-"
+                # Files but no quant to start: a download that stopped
+                # partway, which D clears.
+                disk = "partial" if m.get("disk") else "no"
+                if m["get"]:
+                    ctx = "%s, ~%s GB" % (kctx(m["get"]["ctx"]),
+                                          m["get"]["gb"])
+                else:
+                    ctx = ("does not fit" if s["machine"]["vram_mib"]
+                           else "-")
             notes = []
             if m["uncensored"]:
                 notes.append("abliterated")
@@ -1262,6 +1274,7 @@ class KilnApp(App):
         if self.status and event.data_table.id == "models":
             self.show_server(self.status)
             self.show_speed(self.status)
+            self.refresh_bindings()     # Download and Delete follow the row
 
     # ---- jobs -------------------------------------------------
 
@@ -1342,9 +1355,9 @@ class KilnApp(App):
 
     # App bindings stay live under every screen. These belong to the
     # main one: "s" on the benchmark screen must not start a model.
-    MAIN_ONLY = {"next_step", "start", "stop", "download", "benchmark",
-                 "copy", "toggle_mtp", "toggle_local", "simple",
-                 "cancel_job", "refresh"}
+    MAIN_ONLY = {"next_step", "start", "stop", "download", "delete_model",
+                 "benchmark", "copy", "toggle_mtp", "toggle_local",
+                 "simple", "cancel_job", "refresh"}
 
     def check_action(self, action, parameters):
         if action in self.MAIN_ONLY and len(self.screen_stack) > 1:
@@ -1353,7 +1366,17 @@ class KilnApp(App):
         if s is None:
             return True if action in ("help", "quit", "refresh") else None
         busy = self.is_busy()
-        if action in ("start", "download", "next_step", "benchmark"):
+        if action == "download":
+            m = self.selected()
+            if m and m["quant"]:
+                return False
+            return None if busy else True
+        if action == "delete_model":
+            m = self.selected()
+            if not (m and m.get("disk")):
+                return False
+            return None if busy else True
+        if action in ("start", "next_step", "benchmark"):
             return None if busy else True
         if action == "simple":
             if parameters and parameters[0] == "update" and not s[
@@ -1476,10 +1499,7 @@ class KilnApp(App):
 
     def action_download(self):
         m = self.selected()
-        if m:
-            if m["quant"]:
-                self.notify("%s is already on disk." % m["label"])
-                return
+        if m and not m["quant"]:
             self.download(m["id"])
 
     def download(self, variant):
@@ -1502,6 +1522,40 @@ class KilnApp(App):
                  lambda: self.run_request({"action": "get",
                                            "variant": variant}),
                  yes="Download")
+
+    # A dialog this tall still fits a 24-row terminal.
+    DELETE_LIST = 6
+
+    def action_delete_model(self):
+        m = self.selected()
+        if not (m and m.get("disk")):
+            return
+        srv = self.status["server"]
+        if srv["state"] == "ready" and srv["alias"] == m["alias"]:
+            self.notify("%s is being served. Stop it first (x), then "
+                        "delete it." % m["label"], severity="warning")
+            return
+        if srv["state"] == "loading":
+            self.notify("The server is loading a model. Wait for it, or "
+                        "stop it (x), then delete.", severity="warning")
+            return
+        disk = m["disk"]
+        files = disk["files"]
+        shown = files[:self.DELETE_LIST]
+        if len(files) > len(shown):
+            shown = files[:self.DELETE_LIST - 1] + [
+                "and %d more" % (len(files) - self.DELETE_LIST + 1)]
+        body = ["%s GB in %d file%s, from models:" % (
+            disk["gb"], len(files), "" if len(files) == 1 else "s")]
+        body += ["  " + f for f in shown]
+        for name, label in disk["kept"]:
+            body.append("Keeps %s: %s uses it too." % (name, label))
+        body.append("Getting it back means downloading it again (d).")
+        self.push_screen(
+            Confirm("Delete %s?" % m["label"], "\n".join(body),
+                    yes="Delete", danger=True),
+            lambda ok: ok and self.run_request({"action": "rm",
+                                                "variant": m["id"]}))
 
     def action_stop(self):
         self.ask("Stop the server?", "Stops llama-server and the Cloudflare "

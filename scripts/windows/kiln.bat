@@ -24,6 +24,7 @@ call "%~dp0lib_ui.bat"
 ::    kiln status          status board
 ::    kiln setup           llama.cpp + cloudflared + models\
 ::    kiln get [VARIANT|both]
+::    kiln rm VARIANT      delete a model's files
 ::    kiln start [VARIANT]
 ::    kiln stop            stop server and tunnel
 ::    kiln key [show|rotate|set <key>]
@@ -58,6 +59,9 @@ if /I "%CMD%"=="download" goto :cmd_get
 if /I "%CMD%"=="start"    goto :cmd_start
 if /I "%CMD%"=="run"      goto :cmd_start
 if /I "%CMD%"=="stop"     goto :cmd_stop
+if /I "%CMD%"=="rm"       goto :cmd_rm
+if /I "%CMD%"=="remove"   goto :cmd_rm
+if /I "%CMD%"=="delete"   goto :cmd_rm
 if /I "%CMD%"=="key"      goto :cmd_key
 if /I "%CMD%"=="update"   goto :cmd_update
 if /I "%CMD%"=="hardware" goto :cmd_hardware
@@ -484,6 +488,13 @@ exit /b %errorlevel%
 call "%~dp0launch.bat"
 exit /b %errorlevel%
 
+:: No pause, unlike cleanup.bat: kiln tui runs this too, with --yes.
+:cmd_rm
+call :need_python "to delete a model."
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\tools.py" rm windows %2 %3
+exit /b %errorlevel%
+
 :cmd_stop
 call :step "Stopping llama-server and cloudflared"
 set "HIT=0"
@@ -692,6 +703,8 @@ echo   %C_AC%setup%C_0%                   one-time: llama.cpp, cloudflared, mode
 echo   %C_AC%update%C_0%                  upgrade llama.cpp, needed for MTP
 echo   %C_AC%get%C_0%   [VARIANT^|both]    download weights; no argument takes the
 echo                           build this GPU is sized for
+echo   %C_AC%rm%C_0%    VARIANT [--yes]   delete a model's files, after asking; a head
+echo                           or projector another model on disk uses is kept
 echo   %C_AC%start%C_0% [VARIANT]         serve a model; no argument opens the picker
 echo                           add %C_AC%--no-mtp%C_0% to trade the MTP head for a
 echo                           larger context window ^(slower generation^)

@@ -230,6 +230,23 @@ def _exists(name):
     return os.path.isfile(os.path.join(opencode.MODELS_DIR, name))
 
 
+def removable(fam_id):
+    """What `kiln rm` would delete for this family, or None when it has
+    nothing on disk: the file names, their size together, and the
+    shared files it would keep, as (name, family label)."""
+    names, kept = hardware.removable(fam_id, opencode.MODELS_DIR)
+    if not names:
+        return None
+    size = 0
+    for name in names:
+        try:
+            size += os.lstat(os.path.join(opencode.MODELS_DIR, name)).st_size
+        except OSError:
+            pass
+    return {"files": names, "gb": round(size / 1e9, 1),
+            "kept": [(n, hardware.MODELS[f]["label"]) for n, f in kept]}
+
+
 def model_rows(vram, rec_family):
     """One row per family: what is on disk, the window it would open,
     and what `kiln get` would fetch for it on this card."""
@@ -272,6 +289,9 @@ def model_rows(vram, rec_family):
             "quant": quant, "ctx": ctx, "ctx_no_mtp": ctx_no_mtp,
             "has_mtp_head": bool(files and files[1]),
             "get": get, "recommended": fam_id == rec_family,
+            # Also set for a download that stopped partway, which has
+            # no quant to show but files to clear.
+            "disk": removable(fam_id),
         })
     return rows
 
@@ -605,6 +625,8 @@ def build_args(req):
         raise ValueError("unknown variant")
     if (no_mtp or local) and action != "start":
         raise ValueError("no_mtp and local are start options")
+    if action == "rm" and not variant:
+        raise ValueError("rm needs a variant")
 
     if action not in ACTIONS:
         raise ValueError("unknown action")
@@ -615,6 +637,10 @@ def build_args(req):
             raise ValueError("start needs a variant")
         args += [variant] + (["--no-mtp"] if no_mtp else [])
         return args, ({"KILN_NO_TUNNEL": "1"} if local else {})
+    if action == "rm":
+        # The front end has asked already; the verb would wait for a
+        # yes that a closed stdin cannot give.
+        return args + [variant, "--yes"], {}
     if variant and action != "get":
         raise ValueError("%s takes no variant" % action)
     return args + ([variant] if variant else []), {}
@@ -626,13 +652,14 @@ def allowed(action, plat):
     return not (action == "update" and plat != "windows")
 
 
-# action: (kiln arguments, job title). Only get and start take a
+# action: (kiln arguments, job title). Only get, start and rm take a
 # variant, which the title names where it says %s.
 ACTIONS = {
     "setup": (["setup"], "Install llama.cpp"),
     "update": (["update"], "Upgrade llama.cpp"),
     "get": (["get"], "Download %s"),
     "start": (["start"], "Start %s"),
+    "rm": (["rm"], "Delete %s"),
     "stop": (["stop"], "Stop the server"),
     "key-rotate": (["key", "rotate"], "Rotate the API key"),
     "opencode": (["opencode"], "Set up OpenCode"),

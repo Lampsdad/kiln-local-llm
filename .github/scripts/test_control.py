@@ -51,6 +51,13 @@ class BuildArgs(unittest.TestCase):
         self.ok({"action": "get"}, ["get"])
         self.ok({"action": "get", "variant": "9b"}, ["get", "9b"])
         self.ok({"action": "start", "variant": "ablit"}, ["start", "ablit"])
+        # The TUI has asked already, and the verb's own prompt would
+        # wait on a closed stdin.
+        self.ok({"action": "rm", "variant": "gemma-12b"},
+                ["rm", "gemma-12b", "--yes"])
+        self.assertEqual(control.title_for({"action": "rm",
+                                            "variant": "base"}),
+                         "Delete Qwen3.8-27B")
 
     def test_start_options(self):
         self.ok({"action": "start", "variant": "base", "no_mtp": True},
@@ -72,6 +79,9 @@ class BuildArgs(unittest.TestCase):
         self.bad({"action": "get", "no_mtp": True})
         self.bad({"action": "stop", "local": True})
         self.bad({"action": "start"})          # Windows would open a picker
+        self.bad({"action": "rm"})             # never "whatever is there"
+        self.bad({"action": "rm", "variant": "base", "no_mtp": True})
+        self.bad({"action": "rm", "variant": "../models"})
         self.bad({})
         self.bad([1, 2])
         self.bad("setup")
@@ -706,6 +716,20 @@ class ModelRows(unittest.TestCase):
         self.assertEqual((get["quant"], get["ctx"]), ("Q4_K", 24576))
         self.assertTrue(get["below_min"])
         self.assertIsNone(self.rows(16384)["qwen4-35b"]["get"])
+
+    def test_what_delete_would_remove_is_listed_with_its_size(self):
+        base = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
+        ablit = "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"
+        head = "mtp-Qwen3.8-27B-Q8_0.gguf"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.opencode, "MODELS_DIR", tmp):
+            for name, size in ((base, 1500000000), (ablit, 1), (head, 1)):
+                with open(os.path.join(tmp, name), "wb") as fh:
+                    fh.truncate(size)
+            self.assertEqual(control.removable("base"), {
+                "files": [base], "gb": 1.5,
+                "kept": [(head, "Qwen3.8-27B abliterated")]})
+            self.assertIsNone(control.removable("gemma-12b"))
 
 
 if __name__ == "__main__":

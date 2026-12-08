@@ -7,6 +7,7 @@
 #    ./kiln.sh setup          llama.cpp + cloudflared + models/
 #    ./kiln.sh hardware       what this GPU can run
 #    ./kiln.sh get [VARIANT|both]
+#    ./kiln.sh rm VARIANT     delete a model's files
 #    ./kiln.sh start [VARIANT] [--no-mtp]
 #    ./kiln.sh stop           stop server and tunnel
 #    ./kiln.sh key [show|rotate|set KEY]
@@ -377,6 +378,10 @@ usage() {
    get [VARIANT|both]
                      download weights; no argument takes the build
                      this GPU is sized for
+   rm VARIANT [--yes]
+                     delete a model's files from models/, after asking
+                     (--yes does not ask); a head or projector another
+                     model on disk uses is kept
    start [VARIANT] [--no-mtp]
                      serve a model to Cursor; --no-mtp trades the
                      MTP draft head for a larger context window
@@ -468,6 +473,11 @@ case "$CMD" in
         done
         if [ -n "$WANT" ]; then exec env VARIANT="$WANT" "$START" "$PLATFORM"; fi
         exec "$START" "$PLATFORM"
+        ;;
+    rm|remove|delete)
+        need_py "to delete a model."
+        shift
+        exec "$PY" "$ROOT/scripts/tools.py" rm unix "$@"
         ;;
     stop)
         # Only kiln's own server and tunnel, on the port the start script

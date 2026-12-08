@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""kiln bench, kiln quality and kiln clean, for both platforms:
+"""kiln bench, kiln quality, kiln clean and kiln rm, for both platforms:
 
     tools.py bench|quality unix|windows [check]
     tools.py clean unix|windows [DRIVE]
+    tools.py rm unix|windows VARIANT [--yes]
 
 Run by benchmark, quality and cleanup .sh/.bat, which stop the server
 and pause where they always did. check runs only the tests made before
-the server is stopped.
+the server is stopped. kiln.sh and kiln.bat run rm themselves.
 """
 import os
 import shutil
@@ -433,11 +434,129 @@ def clean_windows(drive):
     return 0
 
 
+# ── rm ──────────────────────────────────────────────────────
+# One model's files, the way back from kiln get. hardware.removable
+# says which: every quant of it, and its MTP head and projector unless
+# another model on disk still uses them. kiln tui runs this with --yes,
+# after its own dialog has asked.
+def serving(fam, win):
+    """Why fam's files must stay for now, or "". Asked of the server
+    itself, not of a front end's last look at it: a server serving these
+    files holds them open on Windows, and on Unix it would go on serving
+    from files that no longer free any space until it stops."""
+    import control
+    import opencode
+    plat = control.platform_id()
+    srv = control.server_facts(plat, control.server_port(plat),
+                               opencode.read_key())
+    stop = "kiln stop" if win else "./kiln.sh stop"
+    if srv["state"] == "ready" and srv["alias"] == fam["alias"]:
+        return "%s is being served. Stop it first: %s" % (fam["label"], stop)
+    if srv["state"] == "ready" and not srv["alias"]:
+        return ("The server is up, and kiln cannot tell which model it "
+                "serves. Stop it first: %s" % stop)
+    if srv["state"] == "loading":
+        return ("The server is loading a model. Wait for it to finish, or "
+                "stop it (%s), then try again." % stop)
+    return ""
+
+
+def free_gb(path):
+    try:
+        return "%.1f" % (shutil.disk_usage(path).free / 1e9)
+    except OSError:
+        return "?"
+
+
+def rm(win, args):
+    import hardware
+    kiln = "kiln" if win else "./kiln.sh"
+    yes = "--yes" in args
+    named = [a for a in args if a != "--yes"]
+    if len(named) != 1:
+        print("usage: %s rm VARIANT [--yes]" % kiln)
+        held = [f for f in hardware.MODELS
+                if hardware.removable(f, "models")[0]]
+        if held:
+            print(" On disk: " + ", ".join(held))
+        return 1
+    fam_id = hardware.VARIANT_ALIASES.get(named[0], named[0])
+    if fam_id not in hardware.MODELS:
+        print("kiln: unknown variant '%s' (use %s)"
+              % (named[0], ", ".join(hardware.MODELS)))
+        return 1
+    fam = hardware.MODELS[fam_id]
+    names, kept = hardware.removable(fam_id, "models")
+    if not names:
+        print(" %s has no files in models. Nothing to delete." % fam["label"])
+        return 0
+    why = serving(fam, win)
+    if why:
+        print(" " + why)
+        return 1
+
+    paths = [os.path.join("models", n) for n in names]
+    sizes, linked = [], False
+    for path in paths:
+        try:
+            st = os.lstat(path)
+            sizes.append(st.st_size)
+            linked = linked or st.st_nlink > 1
+        except OSError:
+            sizes.append(0)
+    width = max(len(n) for n in names)
+    say(RULE, " Delete " + fam["label"], RULE, "", " These files in models:", "")
+    for n, size in zip(names, sizes):
+        print("    %-*s  %5.1f GB" % (width, n, size / 1e9))
+    print("    %.1f GB in %d file%s" % (sum(sizes) / 1e9, len(names),
+                                        "" if len(names) == 1 else "s"))
+    if linked:
+        say("", " Some are hard links to a copy kept elsewhere, so deleting"
+                " them frees", " less than that.")
+    for n, other in kept:
+        say("", " Kept: %s" % n,
+            "   %s uses it too." % hardware.MODELS[other]["label"])
+    before = free_gb("models")
+    if not yes:
+        sys.stdout.write("\n Delete them? [y/N] ")
+        sys.stdout.flush()
+        line = sys.stdin.buffer.readline().decode(errors="replace") \
+            if sys.stdin else ""
+        if not line.endswith("\n"):     # no one to answer
+            say("", " Nothing was deleted.")
+            return 1
+        if line.strip().lower() not in ("y", "yes"):
+            say("", " Cancelled. Nothing was deleted.")
+            return 0
+    print()
+    failed = 0
+    for n, path in zip(names, paths):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            failed += 1
+            print(" [FAIL] %s: %s" % (n, e.strerror or e))
+            continue
+        print(" [deleted] " + n)
+    say("", " Free space here: %s GB  (was %s GB)" % (free_gb("models"),
+                                                    before))
+    if failed:
+        say(" %d file%s could not be deleted. Is something using it?"
+            % (failed, "" if failed == 1 else "s"))
+        return 1
+    say(" To get it back: %s get %s" % (kiln, fam_id))
+    return 0
+
+
 def main(argv):
     sys.stdout.reconfigure(line_buffering=True)
     tool, win = argv[1], argv[2] == "windows"
     extra = argv[3] if len(argv) > 3 else ""
     try:
+        if tool == "rm":
+            return rm(win, argv[3:])
         if tool == "clean":
             return clean_windows(extra) if win else clean_unix()
         return {"bench": bench, "quality": quality}[tool](win, extra == "check")

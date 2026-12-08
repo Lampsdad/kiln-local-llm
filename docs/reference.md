@@ -47,6 +47,14 @@ VARIANT=base QUANT=UD-Q4_K_XL ./kiln.sh get
 
 On Windows, `kiln get base` asks for the quant instead.
 
+`kiln rm VARIANT` deletes a model's files from `models/`: every quant
+of it there, including the parts of a download that stopped partway.
+It also deletes the model's MTP head and vision projector, unless
+another model on disk uses the same file (the stock and abliterated
+builds share theirs). It lists the files and asks first; `--yes` skips
+the question. It refuses while the server is serving that model, or is
+still loading one. `kiln get` brings it back.
+
 Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
 `scripts/hardware.py` sizes the context window on all of them.
@@ -75,8 +83,14 @@ command and shows its output as it happens:
 ```text
 n  next step     s  start      x  stop        d  download
 b  benchmark     k  copy key   u  copy URL    ?  every key
+D  delete the chosen model's files (Del too)
 m  start with or without the MTP head   l  with or without the tunnel
 ```
+
+`D` takes `d`'s place on the footer once a model is on disk. It lists
+the files it would delete and asks, with Cancel as the default, and
+runs `kiln rm`. It will not delete the model being served; stop it
+first with `x`.
 
 Under the models, **Estimated speed** gives the highlighted model's
 writing and prefill speed, with and without its MTP head, as the
@@ -280,7 +294,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
 | `control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
-| `tools.py` | The steps of `kiln bench`, `kiln quality` and `kiln clean`, behind `benchmark` / `quality` / `cleanup` `.sh` and `.bat`, which keep each platform's wording. |
+| `tools.py` | The steps of `kiln bench`, `kiln quality` and `kiln clean`, behind `benchmark` / `quality` / `cleanup` `.sh` and `.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
 | `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
 | `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app. |
 

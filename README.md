@@ -189,6 +189,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Download what kiln recommends | `kiln get` | `./kiln.sh get` |
 | Download a named model | `kiln get base` | `./kiln.sh get base` |
 | Download both Qwen3.8-27B builds | `kiln get both` | `./kiln.sh get both` |
+| Delete a model's files | `kiln rm gemma-12b` | `./kiln.sh rm gemma-12b` |
 | Serve a model | `kiln start` | `./kiln.sh start` |
 | Serve a named model | `kiln start ablit` | `./kiln.sh start ablit` |
 | Trade the MTP head for a larger window | `kiln start --no-mtp` | `./kiln.sh start --no-mtp` |
