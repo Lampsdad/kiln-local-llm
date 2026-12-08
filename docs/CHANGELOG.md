@@ -16,10 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kiln-benchmark.json` now keeps each setup's latest speed across
   runs, so measuring one model no longer drops another's numbers from
   the panel. The verdict still compares only the latest run.
-- **The TUI offers to benchmark the model kiln would start** when
-  nothing has measured it on this machine: once per model, never while
-  one is serving, and only the setups of that model. It remembers
-  which models it has offered in `.kiln/tui.json`.
+- **Starting a model in `kiln tui` that nothing has measured offers to
+  benchmark it first**, once per model. Yes measures that model alone,
+  MTP on and off, then starts it as asked; a model that fails to start
+  in the benchmark is not started. "Just start" starts it straight
+  away. It remembers which models it has offered in `.kiln/tui.json`.
 - **An abliterated Inkling 2 Mini.** `kiln get inkling-mini-ablit` and
   `kiln start inkling-mini-ablit` serve mrfakename's ablation of
   ggml-org's own `Q8_0` and `IQ4_NL`, as `inkling-2-mini-abliterated`.

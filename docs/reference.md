@@ -81,11 +81,11 @@ m  start with or without the MTP head   l  with or without the tunnel
 Under the models, **Estimated speed** gives the highlighted model's
 writing and prefill speed, with and without its MTP head, as the
 benchmark measured them on this machine, and when. A model it has not
-measured says so. The first time the app opens on a model kiln would
-start and nothing has measured yet, it offers to benchmark that model
-(a few minutes). It asks once per model, and not while one is serving.
-A terminal under 40 rows has no room for the panel, so the Models
-border carries a one-line version.
+measured says so. The first time you start a model from the app that
+nothing has measured on this machine, it asks whether to benchmark it
+first. Yes measures that model alone (a few minutes), then starts it.
+It asks once per model. A terminal under 40 rows has no room for the
+panel, so the Models border carries a one-line version.
 
 A model you start from it keeps serving after you quit. It opens no
 network port, so it works over SSH too.

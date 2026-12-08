@@ -522,67 +522,106 @@ class App(unittest.TestCase):
             self.assertIn("b10901, now b13019", self.speed_text(app)[2])
         self.drive(go, FakeControl(st))
 
-    def test_first_run_offers_to_benchmark_the_model_once(self):
+    async def start(self, app, pilot):
+        """s, then yes to the start dialog."""
+        await pilot.press("s")
+        await pilot.pause(0.1)
+        self.assertIsInstance(app.screen, self.tui_app.Confirm)
+        self.assertTrue(app.screen.heading.startswith("Start "))
+        await pilot.press("y")
+        await pilot.pause(0.1)
+
+    def test_a_first_start_offers_a_benchmark_once(self):
         self.tui_app.OFFER_BENCH = True
 
-        async def decline(app, pilot):
-            self.assertIsInstance(app.screen, self.tui_app.Confirm)
-            self.assertIn("Qwen3.8-27B", app.screen.heading)
-            await pilot.press("n")
-            await pilot.pause(0.05)
+        async def go(app, pilot):
+            # Nothing is offered when the app opens.
+            await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
-        self.drive(decline)
+            await self.start(app, pilot)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertEqual(app.screen.heading,
+                             "Benchmark Qwen3.8-27B before starting it?")
+            await pilot.press("n")             # just start
+            await pilot.pause(0.2)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            # The second start of it is not asked again.
+            await self.start(app, pilot)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go)
+        start = {"action": "start", "variant": "base", "no_mtp": False,
+                 "local": False}
+        self.assertEqual(ctl.requests, [start, start])
         self.assertEqual(self.tui_app.offered(), {"base"})
 
-        async def again(app, pilot):
-            await pilot.pause(0.1)
-            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
-        self.drive(again)
-
-    def test_no_offer_over_a_serving_model_or_measured_one(self):
+    def test_a_measured_model_starts_without_an_offer(self):
         self.tui_app.OFFER_BENCH = True
-
-        async def none(app, pilot):
-            await pilot.pause(0.1)
-            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
-        self.drive(none, FakeControl(canned_status("ready")))
         self.bench.load = lambda: self.SPEEDS
-        self.drive(none)
-        # Neither counts as asked: a later session still offers.
+
+        async def go(app, pilot):
+            await self.start(app, pilot)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        _, ctl = self.drive(go)
+        self.assertEqual([r["variant"] for r in ctl.requests], ["base"])
         self.assertEqual(self.tui_app.offered(), set())
 
-    def test_yes_benchmarks_that_model_alone(self):
+    def run_offer(self, st, error=None):
+        """Start the 27B from st, say yes to benchmarking it first, and
+        let a fake run finish. What was measured, and the controller."""
         self.tui_app.OFFER_BENCH = True
-        st = canned_status()
-        # The 9B is on disk too, and of the kind the user runs, so a
-        # plain b would tick it; the offer is about the 27B only.
-        st["models"][2].update(quant="Q8_0", ctx=262144)
         ran = []
 
         class FakeRunner:
             def __init__(self, ctl, chosen, depth, emit):
                 ran.append([c.id for c in chosen])
-                self.emit = emit
+                self.chosen, self.emit = chosen, emit
 
             def cancel(self):
                 pass
 
             def run(self):
-                self.emit("done", None, False)
+                results = [{"id": c.id, "variant": c.variant,
+                            "label": c.label, "quant": c.quant,
+                            "mtp": c.mtp, "no_mtp": c.no_mtp, "ctx": c.ctx,
+                            "gen_tps": None if error else 85.0,
+                            "error": error} for c in self.chosen]
+                self.emit("done", {"when": "now", "depth": "quick",
+                                   "machine": {}, "results": results}, False)
 
         self.bench.Runner = FakeRunner
 
         async def go(app, pilot):
+            await self.start(app, pilot)
             self.assertIsInstance(app.screen, self.tui_app.Confirm)
-            await pilot.press("y")
+            await pilot.press("y")             # benchmark first
             for _ in range(20):
                 await pilot.pause(0.05)
                 if ran:
                     break
-            self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
-        self.drive(go, FakeControl(st))
+            await pilot.pause(0.2)
+            self.screen_after = app.screen
+        _, ctl = self.drive(go, FakeControl(st))
+        return ran, ctl
+
+    def test_benchmark_first_measures_that_model_alone_then_starts_it(self):
+        st = canned_status("ready")
+        # The 9B is on disk too, and of the kind the user runs, so a
+        # plain b would tick it; this is about the 27B only. A model is
+        # serving, and the start already said it is stopped, so the run
+        # does not ask again.
+        st["models"][2].update(quant="Q8_0", ctx=262144)
+        ran, ctl = self.run_offer(st)
         self.assertEqual(ran, [["base", "base-nomtp"]])
+        self.assertNotIsInstance(self.screen_after, self.tui_app.BenchScreen)
+        self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
+                                         "no_mtp": False, "local": False}])
         self.assertEqual(self.tui_app.offered(), {"base"})
+
+    def test_a_model_that_fails_its_benchmark_is_not_started(self):
+        ran, ctl = self.run_offer(canned_status(), error="out of memory")
+        self.assertEqual(ran, [["base", "base-nomtp"]])
+        self.assertIsInstance(self.screen_after, self.tui_app.BenchScreen)
+        self.assertEqual(ctl.requests, [])
 
     def test_quitting_says_what_is_still_serving(self):
         st = canned_status("ready")

@@ -56,9 +56,9 @@ KILN_THEME = Theme(
 POLL_STATUS = 3.0
 POLL_JOB = 0.4
 
-# Once per model, kiln tui offers to benchmark the one it would start if
-# nothing has measured it on this machine. STATE_FILE remembers which
-# models it has offered. Tests turn the offer off.
+# Starting a model nothing has measured on this machine, kiln tui offers
+# once to benchmark it first. STATE_FILE remembers which models it has
+# offered. Tests turn the offer off.
 OFFER_BENCH = True
 STATE_FILE = os.path.join(control.ROOT, ".kiln", "tui.json")
 
@@ -263,16 +263,16 @@ class Confirm(ModalScreen):
     BINDINGS = [Binding("y", "answer(True)", "Yes"),
                 Binding("n,escape", "answer(False)", "No")]
 
-    def __init__(self, heading, body, yes="Yes"):
+    def __init__(self, heading, body, yes="Yes", no="Cancel"):
         super().__init__()
-        self.heading, self.body, self.yes = heading, body, yes
+        self.heading, self.body, self.yes, self.no = heading, body, yes, no
 
     def compose(self) -> ComposeResult:
         with Vertical(id="dialog"):
             yield Label(plain(self.heading), id="dialog-title")
             yield Static(plain(self.body))
             with Horizontal(id="dialog-buttons"):
-                yield Button("Cancel  (n)", id="no")
+                yield Button(self.no + "  (n)", id="no")
                 yield Button(self.yes + "  (y)", variant="primary", id="yes")
 
     def on_mount(self):
@@ -395,21 +395,22 @@ class BenchScreen(Screen):
         Binding("p", "copy_report", "Copy report"),
     ]
 
-    def __init__(self, ctl, status, preferred="", only="", run_now=False):
+    def __init__(self, ctl, status, preferred="", only="", then_start=None):
         super().__init__()
         self.ctl = ctl
         self.status = status
         self.setups = bench.setups(status)
         # The kind of build the user runs: the pick comes from those,
         # and only those are ticked to start with (see bench.recommend).
-        # `only` ticks one model's setups instead, and run_now measures
-        # them straight away: the TUI's offer to benchmark a model.
+        # `only` ticks one model's setups instead. With then_start, a
+        # start request, they are measured straight away and the model
+        # is then started: the benchmark offered on a model's first start.
         self.uncensored = bench.runs_uncensored(status, preferred)
         self.line = bench.runs_line(status, preferred)
         self.ticked = {s.id for s in (
             [s for s in self.setups if s.variant == only] if only else
             bench.default_setups(self.setups, self.uncensored, self.line))}
-        self.run_now = run_now
+        self.then_start = then_start
         self.depth = "quick"
         self.runner = None
         self.doc = bench.load()
@@ -460,7 +461,7 @@ class BenchScreen(Screen):
                 "Last run: %s (%s). Press r to measure again."
                 % (self.doc.get("when", "?"), self.doc.get("depth", "quick"))))
         self.query_one("#setups").focus()
-        if self.run_now and self.setups:
+        if self.then_start and self.setups:
             self.call_after_refresh(self.action_run)
 
     # ---- display ----------------------------------------------
@@ -599,7 +600,9 @@ class BenchScreen(Screen):
                         % busy.title, severity="warning")
             return
         state = self.app.status["server"]["state"] if self.app.status else ""
-        if state in ("ready", "loading"):
+        # A start led here, and it already said the model serving now
+        # is stopped.
+        if state in ("ready", "loading") and not self.then_start:
             self.app.push_screen(Confirm(
                 "Stop the server and benchmark?",
                 "The model serving now is stopped while each setup is "
@@ -641,6 +644,7 @@ class BenchScreen(Screen):
 
     def run_failed(self, e):
         self.runner = None
+        self.then_start = None
         self.states = {}
         self.fill_table()
         self.query_one("#progress").remove_class("running")
@@ -695,6 +699,14 @@ class BenchScreen(Screen):
                             markup=False)
             self.refresh_bindings()
             self.app.refresh_status()
+            # Measured for a start: start it, as asked. Not after a
+            # cancel, or when it did not start here (the error says why).
+            req, self.then_start = self.then_start, None
+            if req and not cancelled and doc and any(
+                    r.get("variant") == req["variant"] and not r.get("error")
+                    for r in doc["results"]):
+                self.app.pop_screen()
+                self.app.run_request(req)
 
     def action_cancel(self):
         if self.runner is not None:
@@ -1030,8 +1042,6 @@ class KilnApp(App):
         self.show_server(s)
         self.show_machine(s)
         self.refresh_bindings()
-        if first:
-            self.offer_benchmark(s)
 
     def show_next(self, s):
         box = self.query_one("#next", Static)
@@ -1120,36 +1130,6 @@ class KilnApp(App):
         box.border_subtitle = when
         box.update(plain(text))
         self.query_one("#models").border_subtitle = "" if roomy else brief
-
-    def offer_benchmark(self, s):
-        """Offer, once per model, to measure the one kiln would start
-        when nothing has measured it here. Never over a serving model
-        or a running job: the next session offers then."""
-        target = self.preferred
-        m = next((x for x in s["models"] if x["id"] == target), None)
-        if not OFFER_BENCH or not m or len(self.screen_stack) > 1:
-            return
-        if (s["server"]["state"] in ("ready", "loading") or self.is_busy()
-                or self.ctl.blocking()):
-            return
-        n = sum(1 for x in bench.setups(s) if x.variant == target)
-        if not n or measured(m, s) or target in offered():
-            return
-        self.push_screen(Confirm(
-            "Measure how fast %s runs here?" % m["label"],
-            "kiln has not timed it on this machine yet. A quick benchmark "
-            "starts it%s and times real requests: about %d min. The "
-            "numbers then show in Estimated speed, under Models.\n\n"
-            "This is only asked once. b runs a benchmark any time."
-            % (" with and without its MTP head" if n > 1 else "",
-               bench.estimate_minutes(n, "quick")), yes="Benchmark"),
-            lambda ok: self.offer_answered(target, ok))
-
-    def offer_answered(self, target, ok):
-        remember_offer(target)
-        if ok:
-            self.push_screen(BenchScreen(self.ctl, self.status, target,
-                                         only=target, run_now=True))
 
     def show_server(self, s):
         srv = s["server"]
@@ -1436,7 +1416,36 @@ class KilnApp(App):
         parts = self.start_notes(m, no_mtp)
         self.ask("Start %s %s?" % (m["label"], m["quant"]),
                  "\n\n".join(parts) or "Serves it to Cursor on this machine.",
-                 lambda: self.run_request(req), yes="Start")
+                 lambda: self.first_start(m, req), yes="Start")
+
+    def first_start(self, m, req):
+        """Start, or, once per model, offer to benchmark it first when
+        nothing has measured it on this machine. Yes measures that model
+        alone, then starts it."""
+        s = self.status
+        n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
+        if (not OFFER_BENCH or not n or measured(m, s) or self.is_busy()
+                or m["id"] in offered()):
+            self.run_request(req)
+            return
+        self.push_screen(Confirm(
+            "Benchmark %s before starting it?" % m["label"],
+            "kiln has not timed it on this machine yet. A quick benchmark "
+            "measures it%s with real requests, about %d min, then starts "
+            "it. The numbers show in Estimated speed, under Models.\n\n"
+            "Asked once per model. b benchmarks any time."
+            % (" with and without its MTP head" if n > 1 else "",
+               bench.estimate_minutes(n, "quick")),
+            yes="Benchmark first", no="Just start"),
+            lambda ok: self.offer_answered(m["id"], req, ok))
+
+    def offer_answered(self, variant, req, ok):
+        remember_offer(variant)
+        if ok:
+            self.push_screen(BenchScreen(self.ctl, self.status, variant,
+                                         only=variant, then_start=req))
+        else:
+            self.run_request(req)
 
     def start_notes(self, m, no_mtp):
         """What to say before starting m: shared by the Start key and the
