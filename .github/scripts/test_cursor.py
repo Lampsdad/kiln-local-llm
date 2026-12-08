@@ -450,6 +450,38 @@ class FindingCursor(unittest.TestCase):
                     mock.patch.object(cursor, "windows_appdata", lambda: tmp):
                 self.assertEqual(cursor.find_db(), db)
 
+    def test_a_windows_user_name_outside_ascii(self):
+        # cmd.exe's plain output is in the console's code page, where
+        # the accented e of this name is a byte UTF-8 cannot read; the
+        # environment opencode reads as UTF-16 keeps it.
+        asked = []
+
+        def wslpath(flag, path):
+            asked.append((flag, path))
+            return "/mnt/c/Users/Jos\u00e9/AppData/Roaming"
+
+        def no_shell(*a, **kw):
+            raise AssertionError("ran %r itself" % (a,))
+
+        win = "C:\\Users\\Jos\u00e9\\AppData\\Roaming"
+        with mock.patch.object(opencode, "windows_environ",
+                               lambda: {"APPDATA": win}), \
+                mock.patch.object(opencode, "wslpath", wslpath), \
+                mock.patch.object(cursor.subprocess, "run", no_shell):
+            self.assertEqual(cursor.windows_appdata(),
+                             "/mnt/c/Users/Jos\u00e9/AppData/Roaming")
+        self.assertEqual(asked, [("-u", win)])
+
+    def test_no_appdata_from_windows_means_none(self):
+        for env, converted in (({}, "/mnt/c/x"),
+                               ({"APPDATA": "C:\\x"}, "")):
+            with self.subTest(env=env), \
+                    mock.patch.object(opencode, "windows_environ",
+                                      lambda env=env: env), \
+                    mock.patch.object(opencode, "wslpath",
+                                      lambda flag, p, c=converted: c):
+                self.assertEqual(cursor.windows_appdata(), "")
+
     def test_a_database_under_mnt_belongs_to_windows(self):
         self.assertTrue(cursor.on_windows(
             "/mnt/c/Users/me/AppData/Roaming/Cursor/User/globalStorage/state.vscdb"))
@@ -484,6 +516,39 @@ class FindingCursor(unittest.TestCase):
                                  "/mnt/c/Users/me/x.vscdb")
                 self.assertEqual(cursor.local_path("/home/me/x.vscdb"),
                                  "/home/me/x.vscdb")
+
+
+class ReadingTasklist(unittest.TestCase):
+    """tasklist writes in the console's code page, so a Windows in
+    another language can print bytes such as 0x81 (u-umlaut in code
+    page 850), which neither UTF-8 (WSL) nor cp1252 (Windows' Python)
+    can decode. The lines below are made up to carry such bytes."""
+    NONE = (b"INFO: Es werden keine Tasks mit den angegebenen Kriterien "
+            b"ausgef\x81hrt.\r\n")
+    # 0xFF: a no-break space in code page 850, invalid in UTF-8.
+    ONE = b'"Cursor.exe","4242","Console","1","212\xff345 K"\r\n'
+
+    def says(self, raw):
+        real = subprocess.run
+
+        def tasklist(argv, **kw):
+            code = "import sys; sys.stdout.buffer.write(%r)" % raw
+            return real([sys.executable, "-c", code], **kw)
+        return mock.patch.object(cursor.subprocess, "run", tasklist)
+
+    def test_undecodable_bytes_are_read_not_raised(self):
+        with self.says(self.NONE):
+            out = cursor._output(["tasklist"])
+        self.assertIsNotNone(out)
+        self.assertIn("Kriterien ausgef", out.stdout)
+        self.assertIn("hrt.", out.stdout)
+
+    def test_whether_cursor_is_open_in_another_language(self):
+        db = "/mnt/c/Users/me/AppData/Roaming/Cursor/User/state.vscdb"
+        with self.says(self.NONE):
+            self.assertFalse(cursor.cursor_running(db))
+        with self.says(self.ONE):
+            self.assertTrue(cursor.cursor_running(db))
 
 
 class Wiring(unittest.TestCase):

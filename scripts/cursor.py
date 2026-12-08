@@ -115,20 +115,11 @@ def _db_under(folder):
 
 def windows_appdata():
     """%APPDATA% on the Windows side, as a WSL path, or ""."""
-    try:
-        # From /mnt/c: cmd.exe warns about, and then ignores, a Linux
-        # working directory.
-        out = subprocess.run(["cmd.exe", "/d", "/c", "echo %APPDATA%"],
-                             cwd="/mnt/c", capture_output=True, text=True,
-                             timeout=15)
-        win = out.stdout.strip()
-        if out.returncode != 0 or not win or "%" in win:
-            return ""
-        out = subprocess.run(["wslpath", "-u", win], capture_output=True,
-                             text=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
+    # Not `echo %APPDATA%`: that comes out in the console's code page,
+    # which a user name outside ASCII does not survive. opencode reads
+    # the environment as UTF-16.
+    win = opencode.windows_environ().get("APPDATA", "")
+    return opencode.wslpath("-u", win) if win else ""
 
 
 def find_db():
@@ -178,8 +169,11 @@ def on_windows(db):
 
 def _output(argv):
     try:
+        # tasklist writes in the console's code page, which is neither
+        # UTF-8 nor Python's ANSI one, so a Windows in another language
+        # can print a byte that neither decodes.
         out = subprocess.run(argv, capture_output=True, text=True,
-                             timeout=20)
+                             errors="replace", timeout=20)
     except (OSError, subprocess.SubprocessError):
         return None
     return out
