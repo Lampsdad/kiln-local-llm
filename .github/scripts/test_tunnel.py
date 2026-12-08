@@ -10,8 +10,10 @@ quick tunnel to kiln's own port, and nothing else is kiln's to stop.
 
 Hermetic: the "cloudflared" processes are shell scripts by that name,
 on a random high port, so a real tunnel on this machine is never
-matched. The Windows half (kiln_tunnel.ps1) needs Windows processes,
-so only its wiring is checked here.
+matched. The Windows half, scripts/windows/kiln_tunnel.ps1 behind
+`kiln stop` and start.bat, needs Windows processes, so it runs only
+there; its "cloudflared.exe" is a copy of cmd.exe under that name, as
+in test_windows_server.py.
 """
 import os
 import random
@@ -20,11 +22,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIB = os.path.join(ROOT, "scripts", "unix", "lib_tunnel.sh")
+TUNNEL_PS1 = os.path.join(ROOT, "scripts", "windows", "kiln_tunnel.ps1")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.dont_write_bytecode = True
 import control  # noqa: E402
@@ -119,6 +123,93 @@ class OnlyOurs(unittest.TestCase):
         self.assertTrue(control.processes("linux", self.port)[1])
 
 
+@unittest.skipUnless(sys.platform == "win32", "kiln_tunnel.ps1 needs Windows processes")
+class OnlyOursOnWindows(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.port = random.randint(50000, 59000)
+        root = os.environ.get("SystemRoot", r"C:\Windows")
+        self.fake = os.path.join(tmp.name, "cloudflared.exe")
+        shutil.copyfile(os.path.join(root, "System32", "cmd.exe"), self.fake)
+        self.procs = {}
+        self.addCleanup(self.kill_all)
+
+    def kill_all(self):
+        for p in self.procs.values():
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            p.stdin.close()
+
+    def tunnel(self, name, url, log=None):
+        # `set /p` waits for a line on stdin; `rem` swallows the arguments
+        # the script matches on. With `log`, the fake holds that file open
+        # as cloudflared holds the log start.bat sends its stderr to.
+        cmdline = '"%s" /d /c "set /p x= & rem" tunnel --url %s' % (self.fake, url)
+        err = open(log, "w") if log else subprocess.DEVNULL
+        try:
+            self.procs[name] = subprocess.Popen(cmdline, stdin=subprocess.PIPE,
+                                                stdout=subprocess.DEVNULL, stderr=err,
+                                                creationflags=subprocess.CREATE_NO_WINDOW)
+        finally:
+            if log:
+                err.close()
+        time.sleep(0.3)
+
+    def script(self, *args, **kw):
+        # kw["first"]: PowerShell to run before the script, in its session.
+        command = "%s& $env:KILN_TUNNEL_PS1 -Port %d %s; exit $LASTEXITCODE" % (
+            kw.get("first", ""), self.port, " ".join(args))
+        return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                               "-Command", command],
+                              env=dict(os.environ, KILN_TUNNEL_PS1=TUNNEL_PS1),
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=120)
+
+    def alive(self):
+        return sorted(n for n, p in self.procs.items() if p.poll() is None)
+
+    def test_stop_takes_only_kilns_tunnel(self):
+        self.tunnel("kiln", "http://localhost:%d" % self.port)
+        self.tunnel("loopback", "http://127.0.0.1:%d" % self.port)
+        self.tunnel("next", "http://localhost:%d" % (self.port + 1))
+        self.tunnel("longer", "http://localhost:%d0" % self.port)
+        self.assertEqual(self.script().returncode, 0)
+        r = self.script("-Stop")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.alive(), ["longer", "next"])
+        self.assertEqual(self.script().returncode, 1)
+        self.assertEqual(self.script("-Stop").returncode, 1)
+
+    def test_stop_returns_once_the_tunnel_has_gone(self):
+        # start.bat deletes cloudflared's log straight after the stop, and
+        # Stop-Process returns before the process has gone. Here the going
+        # takes 1.5 s: Stop-Process does nothing, and this side kills the
+        # fake then. The script must still be waiting when it does.
+        log = os.path.join(self.tmp, "cloudflared-err.log")
+        self.tunnel("kiln", "http://localhost:%d" % self.port, log)
+        late = threading.Timer(1.5, self.procs["kiln"].kill)
+        self.addCleanup(late.cancel)
+        late.start()
+        r = self.script("-Stop", first="function Stop-Process {}; ")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # No grace period here: gone on return, and its log free to delete.
+        self.assertEqual(self.alive(), [])
+        os.remove(log)
+
+    def test_a_tunnel_that_will_not_go_holds_the_stop_for_seconds_only(self):
+        self.tunnel("kiln", "http://localhost:%d" % self.port)
+        began = time.monotonic()
+        r = self.script("-Stop", first="function Stop-Process {}; ")
+        took = time.monotonic() - began
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.alive(), ["kiln"])
+        self.assertGreater(took, 4)
+        self.assertLess(took, 30)
+
+
 class NothingKillsByName(unittest.TestCase):
     """Every script goes through the rule above, on both platforms."""
 
@@ -147,6 +238,14 @@ class NothingKillsByName(unittest.TestCase):
         for f in ("kiln.bat", "start.bat"):
             with open(os.path.join(ROOT, "scripts", "windows", f)) as fh:
                 self.assertIn('"%~dp0kiln_tunnel.ps1" -Port', fh.read())
+
+    def test_kiln_tunnel_ps1_is_crlf_ascii_and_waits_after_a_stop(self):
+        with open(TUNNEL_PS1, "rb") as fh:
+            data = fh.read()
+        self.assertTrue(all(b < 0x80 for b in data))
+        self.assertNotIn(b"\n", data.replace(b"\r\n", b""))
+        # start.bat no longer sleeps after the stop, so the script waits.
+        self.assertIn(b"Get-Process -Id $ids", data)
 
 
 if __name__ == "__main__":

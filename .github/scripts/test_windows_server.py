@@ -63,8 +63,160 @@ class Wiring(unittest.TestCase):
                 self.assertIn('"%~dp0kiln_server.ps1" -Port 8080 -Stop',
                               read("scripts", "windows", f))
 
+    def test_nothing_sleeps_after_a_stop_that_waits(self):
+        # kiln_server.ps1 and kiln_tunnel.ps1 wait for what they stopped
+        # to exit, so a sleep after them only adds seconds to every run.
+        for f in ("benchmark.bat", "quality.bat"):
+            with self.subTest(f):
+                self.assertNotIn("timeout /t", read("scripts", "windows", f))
+        text = read("scripts", "windows", "start.bat")
+        stop = text.index('kiln_tunnel.ps1" -Port %PORT% -Stop')
+        between = text[stop:text.index('del "%LOG%"', stop)]
+        self.assertNotIn("call :sleep", between)
+
+    def test_start_waits_six_minutes_a_second_at_a_time(self):
+        # The wait counts ticks, so the tick and the limit go together:
+        # a 1 s tick with the old 72-tick limit would give up after 72 s.
+        text = read("scripts", "windows", "start.bat")
+        loop = text[text.index(":wait_loop\n"):text.index("\n:ready\n")]
+        self.assertIn("call :sleep 1\n", loop)
+        self.assertIn("set /a ELAPSED=TRIES\n", loop)
+        self.assertIn("if %TRIES% GEQ 360 (", loop)
+        self.assertIn("timed out after 6 minutes", loop)
+
     def test_tui_asks_the_script(self):
         self.assertIn('"kiln_server.ps1"', read("scripts", "control.py"))
+
+
+# What a load writes before "listening on http", one line per stage change,
+# and the stage start.bat should show once each line is in the log.
+# Windows, b11669, Qwen3.8-27B with its MTP head and projector, at the
+# default verbosity: the loader itself writes nothing.
+LOAD_B11669 = [
+    ("0.00.081.751 I cmn  common_param: common_params_print_info: verbosity = 3",
+     "starting up"),
+    ("0.00.104.313 I srv    load_model: loading model 'models\\Qwen3.8-27B-UD-Q5_K_XL.gguf'",
+     "loading the model"),
+    ("0.10.825.550 I cmn          init: llama threadpool init, n_threads = 12",
+     "loading the model"),
+    ("0.10.936.179 I common_speculative_init_result: loading draft model "
+     "'models\\mtp-Qwen3.8-27B-Q8_0.gguf'",
+     "loading the MTP draft head"),
+    ("0.12.398.991 W load_hparams: Qwen-VL models require at minimum 1024 image tokens",
+     "loading the vision projector"),
+    ("0.15.334.065 I srv    load_model: loaded multimodal model, 'models\\mmproj-F16.gguf'",
+     "loading the vision projector"),
+    ("0.15.375.163 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 114688",
+     "starting the server"),
+]
+# Linux, b13019, Qwen4-35B-A3B: the same few lines.
+LOAD_B13019 = [
+    ("0.00.230.622 I srv  llama_server: initializing ...",
+     "starting up"),
+    ("0.00.235.429 I srv    load_model: loading model "
+     "'./models/Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf'",
+     "loading the model"),
+    ("0.05.592.387 I common_speculative_init_result: loading draft model "
+     "'./models/mtp-Qwen4-35B-A3B-Q8_0.gguf'",
+     "loading the MTP draft head"),
+    ("0.06.190.286 W load_hparams: Qwen-VL models require at minimum 1024 image tokens",
+     "loading the vision projector"),
+    ("0.06.350.557 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 233472",
+     "starting the server"),
+]
+# b12973 at verbosity 4, which writes the loader's lines too, as older
+# builds did by default. The MTP head's loader lines must not take the
+# stage back to the main model's.
+LOAD_VERBOSE = [
+    ("0.00.231.823 I srv    load_model: loading model 'models/Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf'",
+     "loading the model"),
+    ("0.00.744.194 I llama_model_loader: loaded meta data with 63 key-value pairs and 882 tensors",
+     "reading model metadata"),
+    ("0.00.843.128 I load_tensors: loading model tensors, this can take a while... (load_mode = mmap)",
+     "loading tensors onto the GPU"),
+    ("0.04.323.789 I llama_context: constructing llama_context",
+     "allocating the KV cache"),
+    ("0.04.761.763 I common_speculative_init_result: loading draft model "
+     "'models/mtp-Qwen4-35B-A3B-Q8_0.gguf'",
+     "loading the MTP draft head"),
+    ("0.04.818.887 I llama_model_loader: loaded meta data with 51 key-value pairs and 32 tensors",
+     "loading the MTP draft head"),
+    ("0.05.016.338 I load_tensors: loading model tensors, this can take a while... (load_mode = mmap)",
+     "loading the MTP draft head"),
+    ("0.05.422.970 I llama_context: constructing llama_context",
+     "loading the MTP draft head"),
+    ("0.08.081.027 I load_hparams: projector:          qwen3vl_merger",
+     "loading the vision projector"),
+    ("0.09.214.465 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 524288",
+     "starting the server"),
+]
+
+
+@unittest.skipUnless(sys.platform == "win32", "runs start.bat's :progress under cmd.exe")
+class LoadProgress(unittest.TestCase):
+    """start.bat's :progress, cut from the file as it is, run against the
+    log of a load as it grows a line at a time."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        text = read("scripts", "windows", "start.bat")
+        lines = text.split("\n")
+        body = []
+        for line in lines[lines.index(":progress"):]:
+            if body and line.startswith(":") and not line.startswith("::"):
+                break
+            body.append(line)
+        self.progress = body
+
+    def run_cmd(self, calls, esc):
+        """Run `calls` (batch lines) with :progress below them; stdout."""
+        head = ["@echo off", "setlocal enabledelayedexpansion",
+                'set "ESC=%s"' % ("1" if esc else ""),
+                'set "C_CLR="', 'set "C_HOME="', 'set "C_AC="', 'set "C_MU="',
+                'set "C_0="']
+        script = "\r\n".join(head + calls + ["exit /b 0"] + self.progress + [""])
+        with open(os.path.join(self.tmp, "drive.cmd"), "w", newline="") as fh:
+            fh.write(script)
+        # A bare relative name: cmd /c strips quotes round a path its own way.
+        r = subprocess.run(["cmd", "/d", "/c", "drive.cmd"], cwd=self.tmp,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def stages(self, load):
+        calls = []
+        for n in range(1, len(load) + 1):
+            name = "log%d.txt" % n
+            with open(os.path.join(self.tmp, name), "w") as fh:
+                fh.write("\n".join(line for line, _ in load[:n]) + "\n")
+            calls += ['set "LOG=%s"' % name, "set /a TRIES=%d" % n,
+                      "set /a ELAPSED=TRIES", "call :progress", "echo."]
+        out = self.run_cmd(calls, esc=True).splitlines()
+        return [line.strip().split("  ")[1] for line in out]
+
+    def test_current_builds_move_through_their_stages(self):
+        for load in (LOAD_B11669, LOAD_B13019):
+            with self.subTest(load[1][0]):
+                self.assertEqual(self.stages(load), [s for _, s in load])
+
+    def test_older_builds_loader_lines_still_count(self):
+        self.assertEqual(self.stages(LOAD_VERBOSE), [s for _, s in LOAD_VERBOSE])
+
+    def test_no_log_yet_is_starting_up(self):
+        out = self.run_cmd(['set "LOG=missing.log"', "set /a TRIES=2",
+                            "set /a ELAPSED=TRIES", "call :progress"], esc=True)
+        # set /p drops leading spaces; the escape codes go first in a
+        # real terminal, so there they stay.
+        self.assertEqual(out, "-  starting up  2s elapsed")
+
+    def test_without_ansi_a_dot_every_fifth_second(self):
+        calls = ['set "LOG=missing.log"']
+        for n in range(1, 11):
+            calls += ["set /a TRIES=%d" % n, "call :progress"]
+        self.assertEqual(self.run_cmd(calls, esc=False), "..")
 
 
 @unittest.skipUnless(sys.platform == "win32", "needs Windows processes")

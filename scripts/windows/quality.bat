@@ -19,7 +19,6 @@ if errorlevel 1 (
 
 echo Stopping any running llama-server to free VRAM...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port 8080 -Stop >nul 2>&1
-timeout /t 3 >nul
 %PY_EXE% "%~dp0..\tools.py" quality windows
 set "RC=%errorlevel%"
 pause

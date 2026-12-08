@@ -12,5 +12,4 @@ echo "Stopping any running llama-server to free VRAM..."
 # kiln's own server, on the port the start scripts use.
 . ./scripts/unix/lib_server.sh
 kiln_stop_server 8080 || true
-sleep 3
 exec "$KILN_PY" scripts/tools.py quality unix

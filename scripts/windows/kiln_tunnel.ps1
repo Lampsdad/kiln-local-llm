@@ -19,9 +19,16 @@ $pattern = "\btunnel\b.*--url\s+http://(localhost|127\.0\.0\.1):$Port(\s|$)"
 # no CommandLine, so they never match.
 $ours = @(Get-CimInstance Win32_Process -Filter "Name = 'cloudflared.exe'" -ErrorAction SilentlyContinue |
           Where-Object { $_.CommandLine -match $pattern })
-if ($Stop) {
-    foreach ($p in $ours) {
-        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+if ($Stop -and $ours.Count) {
+    $ids = @($ours | ForEach-Object { $_.ProcessId })
+    foreach ($id in $ids) {
+        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+    }
+    # cloudflared holds its log open until it has gone, and start.bat
+    # deletes that log next, so wait for the process to exit.
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline -and (Get-Process -Id $ids -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Milliseconds 100
     }
 }
 if ($ours.Count) { exit 0 }

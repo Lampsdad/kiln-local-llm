@@ -288,7 +288,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port
 :: Only the tunnel to this port; other cloudflared.exe processes are
 :: not ours. See kiln_tunnel.ps1.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port %PORT% -Stop >nul 2>&1
-call :sleep 2
+:: Both scripts wait for what they stopped to exit, so the logs can be
+:: deleted and the port taken straight away, with no sleep to guess at.
 
 del "%LOG%"    >nul 2>&1
 del "%CF_LOG%" >nul 2>&1
@@ -379,13 +380,15 @@ echo Starting llama-server...
 start /B "" "%BINARY%" %ARGS%
 
 :: ---- wait for readiness, but give up rather than spin forever ----
-echo Waiting for model to load (typically 1-3 min)...
+echo Waiting for model to load (usually under a minute)...
 echo.
+:: One tick a second, so the server is seen as ready within a second of
+:: saying so. TRIES counts those seconds: the limit below is in seconds.
 set /a TRIES=0
 :wait_loop
-call :sleep 5
+call :sleep 1
 set /a TRIES+=1
-set /a ELAPSED=TRIES*5
+set /a ELAPSED=TRIES
 :: Match "listening on http", not "server is listening". b10901 logs
 :: "llama_server: listening on http://0.0.0.0:8080" while older builds
 :: logged "main: server is listening on http://...". The substring below
@@ -400,6 +403,10 @@ if not errorlevel 1 goto ready
 :: perfectly good startup.
 :: Only the server on this port counts, so another llama-server.exe
 :: running elsewhere cannot hide this one dying. See kiln_server.ps1.
+:: The check is a PowerShell, about 0.4 s, so it runs every 5th tick:
+:: a server that died is still reported within 5 seconds.
+set /a CHECK=TRIES %% 5
+if not "%CHECK%"=="0" goto wait_limit
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port %PORT% >nul 2>&1
 if errorlevel 1 (
     echo.
@@ -416,7 +423,8 @@ if errorlevel 1 (
     echo      --spec-type block to test without speculative decoding
     pause & exit /b 1
 )
-if %TRIES% GEQ 72 (
+:wait_limit
+if %TRIES% GEQ 360 (
     echo.
     call :clearline
     echo  ERROR: timed out after 6 minutes. Check %LOG%.
@@ -624,21 +632,38 @@ if defined PY_EXE %PY_EXE% "%~dp0..\clients.py"
 exit /b 0
 
 :: ------------------------------------------------------------
-:: Progress readout for the load wait, which is otherwise 1-3
-:: minutes of nothing. Redraws a single line in place where the
+:: Progress readout, so the load wait is not a silent one.
+:: Redraws a single line in place where the
 :: terminal does ANSI, and degrades to a row of dots where it
 :: does not, so nothing here depends on escape codes working.
+:: A dot every 5th tick, so a long wait is not a screenful of them.
 ::
 :: The stage comes from markers llama.cpp writes in a fixed
 :: order, tested last-wins: the furthest marker present is the
 :: current phase. Cheaper and steadier than parsing the tail of a
 :: file another process is appending to.
+::
+:: At the default verbosity current builds write few of them:
+:: "loading model", "loading draft model" for the MTP head, a
+:: load_hparams warning as a Qwen vision projector loads (other
+:: projectors print none, so that stage is skipped), and n_slots
+:: once the model is in. Older builds also wrote the loader's own
+:: lines, which keep their stages in between. Not "srv    load_model:":
+:: the server prints that first of all, so it matched from the start.
 :progress
+if not defined ESC (
+    set /a DOT=TRIES %% 5
+    if !DOT!==0 <nul set /p "=."
+    exit /b 0
+)
 set "STAGE=starting up"
+findstr /C:"load_model: loading model" "%LOG%" >nul 2>&1 && set "STAGE=loading the model"
 findstr /C:"llama_model_loader:" "%LOG%" >nul 2>&1 && set "STAGE=reading model metadata"
 findstr /C:"load_tensors:"       "%LOG%" >nul 2>&1 && set "STAGE=loading tensors onto the GPU"
 findstr /C:"llama_context:"      "%LOG%" >nul 2>&1 && set "STAGE=allocating the KV cache"
-findstr /C:"srv    load_model:"  "%LOG%" >nul 2>&1 && set "STAGE=starting the server"
+findstr /C:"loading draft model" "%LOG%" >nul 2>&1 && set "STAGE=loading the MTP draft head"
+findstr /C:"load_hparams:"       "%LOG%" >nul 2>&1 && set "STAGE=loading the vision projector"
+findstr /C:"n_slots"             "%LOG%" >nul 2>&1 && set "STAGE=starting the server"
 
 set /a SP=TRIES %% 4
 if !SP!==0 set "CH=|"
@@ -646,10 +671,6 @@ if !SP!==1 set "CH=/"
 if !SP!==2 set "CH=-"
 if !SP!==3 set "CH=\"
 
-if not defined ESC (
-    <nul set /p "=."
-    exit /b 0
-)
 <nul set /p "=%C_CLR%%C_HOME%  %C_AC%!CH!%C_0%  !STAGE!  %C_MU%!ELAPSED!s elapsed%C_0%"
 exit /b 0
 
