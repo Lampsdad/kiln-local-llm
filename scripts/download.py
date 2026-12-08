@@ -408,7 +408,7 @@ def windows(want):
             " from where it stopped.")
         return 1
     say("", RULE, " Download complete: %s" % file, "", " Launch it with:",
-        "     launch.bat            (picks between installed builds)",
+        "     kiln start            (picks between installed builds)",
         " or  kiln start %s" % vid, "",
         " The start script finds the quant on its own and sizes the",
         " context to this GPU -- nothing to edit if you did not take",

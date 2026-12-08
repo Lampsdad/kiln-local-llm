@@ -2,7 +2,8 @@
 # Sourced by the download / start scripts. Shell twin of
 # lib_variants.bat.
 #
-#   VARIANT=ablit ./start_linux.sh
+#   VARIANT=ablit scripts/unix/start.sh linux
+#   (./kiln.sh start ablit sets VARIANT and runs that)
 #
 # Sets: V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
 #       V_THIRD_PARTY V_QUANTS V_SPLIT
@@ -32,7 +33,7 @@ _kiln_py="$KILN_PY"
 #
 #   KILN_PICK=hw    download.sh -- nothing is on disk yet, so the
 #                   right default is whatever this GPU is sized for
-#   KILN_PICK=disk  start_*.sh  -- weights exist, so run the best
+#   KILN_PICK=disk  start.sh    -- weights exist, so run the best
 #                   family actually present rather than insisting
 #                   on base and failing
 #   unset           plain "base", the historical behaviour

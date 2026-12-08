@@ -98,6 +98,19 @@ class StaticChecks(unittest.TestCase):
         self.assertIn("KL-divergence of each quant vs Q8_0", section(text, ":cmd_help"))
         self.assertIn("kiln bench | quality | clean | help", text)
 
+    def test_help_names_every_self_update_flag(self):
+        # The help on both platforms once left out --release, the only way
+        # back to releases after --main. kiln.sh's help is checked here too
+        # so the two lists stay the same.
+        bat = section(read("scripts", "windows", "kiln.bat"), ":cmd_help")
+        sh = read("kiln.sh")
+        sh = sh[sh.index("   self-update       "):]
+        sh = sh[:sh.index("   tui ")]
+        for flag in ("--main", "--release", "--check"):
+            with self.subTest(flag=flag):
+                self.assertIn("%C_AC%" + flag + "%C_0%", bat)
+                self.assertIn(flag, sh)
+
     def test_unknown_command_prints_help_then_fails(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r"(?s)Unknown command:.*?\ncall :cmd_help\nexit /b 1\n")

@@ -231,9 +231,15 @@ class Install(Sandbox):
         r = self.install("auto")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("holds the Windows build", r.stdout)
-        self.assertIn("git clone https://github.com/Lampsdad/kiln-local-llm ~/kiln-local-llm",
-                      r.stdout)
-        self.assertIn("mv llama-bin llama-bin-windows", r.stdout)
+        clone = r.stdout.find(
+            "git clone https://github.com/Lampsdad/kiln-local-llm ~/kiln-local-llm")
+        self.assertIn("cd ~/kiln-local-llm && ./kiln.sh setup", r.stdout)
+        # Moving the Windows build aside is still on offer, but second and
+        # with the reason not to: models load from the Windows drive over
+        # WSL's 9p, many times slower than from WSL's own disk.
+        slower = r.stdout.find("many times slower")
+        aside = r.stdout.find("mv llama-bin llama-bin-windows")
+        self.assertTrue(0 <= clone < slower < aside, r.stdout)
         self.assertEqual(self.requests(), [])
         with open(self.bin("llama-server.exe")) as fh:
             self.assertEqual(fh.read(), "windows")

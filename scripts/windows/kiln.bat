@@ -722,6 +722,7 @@ echo   %C_AC%pi%C_0%                      the same for pi
 echo                           ^(the same %C_AC%--print%C_0%, %C_AC%--remove%C_0% and %C_AC%--url%C_0%^)
 echo   %C_AC%self-update%C_0%             update kiln itself to the newest release
 echo                           %C_AC%--main%C_0% to follow every change on main,
+echo                           %C_AC%--release%C_0% to go back to releases,
 echo                           %C_AC%--check%C_0% to only report what is available
 echo   %C_AC%tui%C_0%                     full-screen app, with an interactive benchmark
 echo                           ^(the default: kiln with no command does this^)

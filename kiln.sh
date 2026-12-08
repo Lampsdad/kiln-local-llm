@@ -399,6 +399,7 @@ usage() {
                      --url)
    self-update       update kiln itself to the newest release
                      (--main to follow every change on main,
+                     --release to go back to releases,
                      --check to only report what is available)
    tui               full-screen app, with an interactive benchmark
                      (the default: kiln with no command does this)

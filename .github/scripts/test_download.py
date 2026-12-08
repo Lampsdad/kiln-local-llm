@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""download.py's checks that run before anything is fetched."""
+"""download.py's checks that run before anything is fetched, and what it
+says once the download is done."""
 import contextlib
 import io
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -41,6 +44,40 @@ class Quant(unittest.TestCase):
                                    QUANT="Q4_K")
         self.assertEqual(rc, 1)
         self.assertNotIn("VARIANT=base", out)
+
+
+class Finish(unittest.TestCase):
+    def test_windows_names_kiln_start_not_launch_bat(self):
+        # launch.bat is in scripts\windows, not in the folder the user is
+        # in. kiln start with no argument opens the same picker.
+        def kv(*args):
+            if args[0] == "--variant":
+                return {"V_ID": "qwen4-35b", "V_LABEL": "Qwen4-35B-A3B",
+                        "V_REPO": "unsloth/Qwen4", "V_PREFIX": "Qwen4"}
+            return {}
+        cwd = os.getcwd()
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, cwd)
+        # Everything that would ask, install or fetch is stubbed.
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(download, "kv", kv), \
+                mock.patch.object(download, "lines", lambda *a: []), \
+                mock.patch.object(download, "ask", lambda prompt: ""), \
+                mock.patch.object(download, "build_too_old", lambda vid: False), \
+                mock.patch.object(download, "quant_menu",
+                                  lambda vid: ([["Q4_K", "20"]], "1", "1")), \
+                mock.patch.object(download, "space_ok", lambda gb: True), \
+                mock.patch.object(download, "fetch_windows", lambda *a: True), \
+                mock.patch.object(download.subprocess, "call", lambda *a, **k: 0), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = download.windows("qwen4-35b")
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("     kiln start            (picks between installed builds)",
+                      out.getvalue())
+        self.assertIn(" or  kiln start qwen4-35b", out.getvalue())
+        self.assertNotIn("launch.bat", out.getvalue())
 
 
 if __name__ == "__main__":
