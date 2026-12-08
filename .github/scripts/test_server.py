@@ -44,7 +44,7 @@ LOOP = "while :; do sleep 1; done"
 # only and answers /health only to KEY. With KEY "hang" it takes the
 # connection and never answers.
 STUB = r'''
-import socket, sys, time
+import socket, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 port, delay, key = int(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
 time.sleep(delay)
@@ -61,7 +61,13 @@ class Health(BaseHTTPRequestHandler):
         self.end_headers()
     def log_message(self, *args):
         pass
-HTTPServer(("127.0.0.1", port), Health).serve_forever()
+class Server(HTTPServer):
+    # HTTPServer's own bind looks 127.0.0.1 up in DNS before it listens,
+    # which on macOS runners took longer than the test's whole wait.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", port
+Server(("127.0.0.1", port), Health).serve_forever()
 '''
 
 
