@@ -727,9 +727,12 @@ class ModelRows(unittest.TestCase):
                 with open(os.path.join(tmp, name), "wb") as fh:
                     fh.truncate(size)
             self.assertEqual(control.removable("base"), {
-                "files": [base], "gb": 1.5,
+                "files": [base], "gb": 1.5, "linked": False,
                 "kept": [(head, "Qwen3.8-27B abliterated")]})
             self.assertIsNone(control.removable("gemma-12b"))
+            # A hard link frees nothing while its other name remains.
+            os.link(os.path.join(tmp, base), os.path.join(tmp, "elsewhere"))
+            self.assertTrue(control.removable("base")["linked"])
 
 
 if __name__ == "__main__":

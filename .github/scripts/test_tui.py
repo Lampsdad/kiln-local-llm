@@ -683,6 +683,7 @@ class App(unittest.TestCase):
             self.assertIsInstance(app.screen, self.tui_app.Confirm)
             self.assertIn("21.4 GB in 1 file", app.screen.body)
             self.assertIn("Qwen3.8-27B-UD-Q5_K_XL.gguf", app.screen.body)
+            self.assertNotIn("hard links", app.screen.body)
             await pilot.press("enter")
             await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
@@ -708,6 +709,16 @@ class App(unittest.TestCase):
                              "Delete Qwen3.8-27B abliterated?")
         _, ctl = self.drive(go, FakeControl(canned_status("ready")))
         self.assertEqual(ctl.requests, [])
+
+    def test_delete_says_when_it_frees_less(self):
+        st = canned_status()
+        st["models"][0]["disk"]["linked"] = True
+
+        async def go(app, pilot):
+            await pilot.press("D")
+            await pilot.pause(0.1)
+            self.assertIn("hard links", app.screen.body)
+        self.drive(go, FakeControl(st))
 
     def test_delete_follows_the_row(self):
         st = canned_status()

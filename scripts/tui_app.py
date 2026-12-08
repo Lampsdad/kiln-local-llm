@@ -1548,6 +1548,9 @@ class KilnApp(App):
         body = ["%s GB in %d file%s, from models:" % (
             disk["gb"], len(files), "" if len(files) == 1 else "s")]
         body += ["  " + f for f in shown]
+        if disk.get("linked"):
+            body.append("Some are hard links to a copy kept elsewhere, so "
+                        "this frees less than that.")
         for name, label in disk["kept"]:
             body.append("Keeps %s: %s uses it too." % (name, label))
         body.append("Getting it back means downloading it again (d).")

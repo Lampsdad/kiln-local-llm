@@ -232,18 +232,21 @@ def _exists(name):
 
 def removable(fam_id):
     """What `kiln rm` would delete for this family, or None when it has
-    nothing on disk: the file names, their size together, and the
-    shared files it would keep, as (name, family label)."""
+    nothing on disk: the file names, their size together, whether any
+    is a hard link to a copy elsewhere (deleting it frees nothing), and
+    the shared files it would keep, as (name, family label)."""
     names, kept = hardware.removable(fam_id, opencode.MODELS_DIR)
     if not names:
         return None
-    size = 0
+    size, linked = 0, False
     for name in names:
         try:
-            size += os.lstat(os.path.join(opencode.MODELS_DIR, name)).st_size
+            st = os.lstat(os.path.join(opencode.MODELS_DIR, name))
         except OSError:
-            pass
-    return {"files": names, "gb": round(size / 1e9, 1),
+            continue
+        size += st.st_size
+        linked = linked or st.st_nlink > 1
+    return {"files": names, "gb": round(size / 1e9, 1), "linked": linked,
             "kept": [(n, hardware.MODELS[f]["label"]) for n, f in kept]}
 
 
