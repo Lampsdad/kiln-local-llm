@@ -207,7 +207,10 @@ class OnlyOursOnWindows(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.alive(), ["kiln"])
         self.assertGreater(took, 4)
-        self.assertLess(took, 30)
+        # Bounded, not forever: a wait without its 5 s limit runs into the
+        # 120 s timeout above. Not tighter, since PowerShell and its process
+        # query alone took over 30 s on a GitHub Windows runner.
+        self.assertLess(took, 90)
 
 
 class NothingKillsByName(unittest.TestCase):
