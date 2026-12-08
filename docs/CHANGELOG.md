@@ -21,12 +21,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   footer once a model is on disk, and its dialog defaults to Cancel. A
   model with files but nothing that starts (a split quant stopped
   between parts, or a head left without its weights) shows as
-  `partial` under On disk, and `D` clears it. `remove` and `delete` work as names for the verb too.
+  `partial` under On disk, and `D` clears it. `remove` and `delete`
+  work as names for the verb too.
 - **Estimated speed in `kiln tui`.** A panel under Models gives the
   highlighted model's writing and prefill speed on this machine, MTP
   on and off, from the benchmark, with the date and llama.cpp build it
-  was measured on. It flags a figure taken on an older llama.cpp. Below
-  40 rows the Models border carries a one-line version instead.
+  was measured on. It flags a figure taken on an older llama.cpp. When
+  the terminal has no room for it, the Models border carries a
+  one-line version instead. Room means Activity keeps at least 6 rows
+  under it, read from the screen as laid out, so it shows from about
+  36 rows at 80 columns. It never shows under 32 rows.
   `kiln-benchmark.json` now keeps each setup's latest speed across
   runs, so measuring one model no longer drops another's numbers from
   the panel. The verdict still compares only the latest run.

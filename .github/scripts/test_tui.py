@@ -502,7 +502,7 @@ class App(unittest.TestCase):
         self.drive(go)
 
     def test_a_short_terminal_gets_the_gist_on_the_models_border(self):
-        # A 30-row terminal has no rows to spare for the panel.
+        # 26 rows leave Activity none to spare for the panel.
         self.bench.load = lambda: self.SPEEDS
 
         async def go(app, pilot):
@@ -513,7 +513,49 @@ class App(unittest.TestCase):
             await pilot.pause(0.1)
             self.assertTrue(app.query_one("#speed").display)
             self.assertFalse(app.query_one("#models").border_subtitle)
-        self.drive(go, size=(120, 30))
+        self.drive(go, size=(120, 26))
+
+    def test_estimated_speed_shows_wherever_activity_keeps_its_rows(self):
+        # 39 rows, 80 columns, twelve models: room to spare under
+        # Activity, but a fixed 40-row rule hid the panel.
+        st = canned_status()
+        st["models"] = [dict(st["models"][0], id="m%d" % i,
+                             group="g%d" % (i // 2)) for i in range(12)]
+        rows = self.tui_app.ACTIVITY_ROWS
+
+        async def go(app, pilot):
+            box = app.query_one("#speed")
+            act = app.query_one("#activity")
+            self.assertTrue(box.display)
+            for height in range(28, 44):
+                with self.subTest(height=height):
+                    await pilot.resize_terminal(80, height)
+                    await pilot.pause(0.15)
+                    if app.screen.has_class("-short"):
+                        # Never under 32 rows, so it does not come and go
+                        # as the terminal grows a row.
+                        self.assertFalse(box.display)
+                        continue
+                    if box.display:
+                        self.assertGreaterEqual(act.outer_size.height, rows)
+                        self.assertEqual(app.screen.max_scroll_y, 0)
+                        continue
+                    # Hidden only where showing it would squeeze Activity
+                    # or push something off the screen. Shown by hand,
+                    # with the fitting held off while it is looked at.
+                    scrolled = app.screen.max_scroll_y
+                    with mock.patch.object(app, "fit_speed", lambda: None):
+                        box.display = True
+                        await pilot.pause(0.15)
+                        squeezed = (act.outer_size.height < rows or
+                                    app.screen.max_scroll_y > scrolled)
+                        box.display = False
+                        await pilot.pause(0.15)
+                    self.assertTrue(squeezed)
+                    app.show_speed(app.status)
+                    await pilot.pause(0.15)
+                    self.assertFalse(box.display)
+        self.drive(go, FakeControl(st), size=(80, 39))
 
     def test_estimated_speed_says_when_llama_cpp_has_moved_on(self):
         st = canned_status()
