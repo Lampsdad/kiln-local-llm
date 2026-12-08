@@ -366,6 +366,28 @@ class ProbeTest(Base):
                          [("/v1/models", False), ("/v1/models", True),
                           ("/props", True)])
 
+    def test_a_guarded_build_gets_the_key_first_once_known(self):
+        # Asking bare on every poll drew a 401 each time, which llama-server
+        # logs as "unauthorized: Invalid API Key" -- every 3 s in kiln tui.
+        handler = type("Old", (OldLlama,), {"seen": []})
+        with serve(handler) as url:
+            first = opencode.probe(url, KEY)
+            again = opencode.probe(url, KEY)
+        self.assertEqual(first, again)
+        self.assertEqual([(p, a is not None) for p, a in handler.seen],
+                         [("/v1/models", False), ("/v1/models", True),
+                          ("/props", True),
+                          ("/v1/models", True), ("/props", True)])
+
+    def test_a_base_where_nothing_answers_is_asked_bare_again(self):
+        url = "http://127.0.0.1:%d/v1" % free_port()
+        opencode._AUTHED.add(url)
+        self.assertIsNone(opencode.probe(url, KEY))
+        self.assertNotIn(url, opencode._AUTHED)
+        opencode._AUTHED.add(url)
+        opencode.forget(url)
+        self.assertNotIn(url, opencode._AUTHED)
+
     def test_older_build_with_a_wrong_key(self):
         with serve(OldLlama) as url:
             self.assertEqual(opencode.probe(url, "wrong"), {"auth": False})

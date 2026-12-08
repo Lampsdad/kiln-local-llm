@@ -210,6 +210,7 @@ class FindingTheServer(unittest.TestCase):
         port = _free_port()
         both = set(control.roots("windows", port))
         control._KEYED.update(both)
+        control.opencode._AUTHED.update(r + "/v1" for r in both)
         with mock.patch.object(control, "processes",
                                return_value=(False, False)), \
                 mock.patch.object(control.opencode, "_get",
@@ -219,6 +220,8 @@ class FindingTheServer(unittest.TestCase):
                          ("stopped", False))
         self.assertEqual(get.call_count, 0)
         self.assertFalse(control._KEYED & both)
+        self.assertFalse(control.opencode._AUTHED
+                         & {r + "/v1" for r in both})
 
     def test_llama_server_on_the_port_is_asked_bare_only_once(self):
         # Checking for a program in the way sent llama-server itself a

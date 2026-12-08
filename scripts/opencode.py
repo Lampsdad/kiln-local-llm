@@ -346,6 +346,21 @@ def _served_alias(status, doc):
     return str(ours[0].get("id", "")) if ours else None
 
 
+# Bases where llama-server has refused a bare /v1/models with its own
+# authentication error, so it is known to be there and to want the key.
+# Later probes send the key first: asking bare every time drew a 401 that
+# llama-server logs as "unauthorized: Invalid API Key", once per kiln tui
+# poll. A probe that finds anything else there, or nothing, forgets the
+# base, and so does forget(), so whatever takes the port next is asked
+# bare again. control._KEYED does the same for /health.
+_AUTHED = set()
+
+
+def forget(base):
+    """Ask base bare again: nothing answers there now."""
+    _AUTHED.discard(base)
+
+
 def probe(base, key):
     """What answers at base (ending /v1): None if it is not llama-server,
     else a dict with "auth" and, when authorised, "alias", "ctx", "vision".
@@ -355,19 +370,23 @@ def probe(base, key):
     writing its address into OpenCode would fail on the first prompt.
 
     The key is held back until a reply has shown what is listening. Whatever
-    else holds the port gets a bare request. llama-server leaves /v1/models
-    public; an older build that guards it answers with an authentication
-    error, the one reply worth repeating with the key.
+    else holds the port gets a bare request. A build that guards /v1/models
+    answers it with an authentication error, the one reply worth repeating
+    with the key -- and from then on the key goes first (see _AUTHED).
     """
-    status, body = _get(base + "/models", "")
+    sent = key if key and base in _AUTHED else ""
+    status, body = _get(base + "/models", sent)
     doc = _json(body)
     if status == 401 and _auth_error(doc):
-        status, body = _get(base + "/models", key)
-        doc = _json(body)
+        _AUTHED.add(base)
+        if not sent:
+            status, body = _get(base + "/models", key)
+            doc = _json(body)
         if status == 401 and _auth_error(doc):
             return {"auth": False}
     alias = _served_alias(status, doc)
     if alias is None:
+        _AUTHED.discard(base)
         return None
 
     # /props sits at the root, not under /v1, and needs the key.

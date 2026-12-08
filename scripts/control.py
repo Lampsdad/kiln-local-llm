@@ -430,6 +430,7 @@ def _locate(plat, port, key):
         # Nothing answered anywhere, so every address forgets the key.
         for root in candidates:
             _KEYED.discard(root)
+            opencode.forget(root + "/v1")
         return candidates[0], 0, False
     status = llama_health(candidates[0], key)
     if status:
