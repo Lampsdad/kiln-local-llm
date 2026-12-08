@@ -117,16 +117,20 @@ class Ports(unittest.TestCase):
 class Stub(http.server.BaseHTTPRequestHandler):
     """/health the way llama-server, or some other program, answers. With
     guarded, it wants the key, as an older llama-server does. When a test
-    sets seen to a list, each request's Authorization header is added."""
+    sets seen to a list, each request's Authorization header is added;
+    heard gets (path, header)."""
     reply = (200, '{"status": "ok"}')
     ctype = "application/json"
     guarded = False
     seen = None
+    heard = None
 
     def do_GET(self):
         auth = self.headers.get("Authorization")
         if self.seen is not None:
             self.seen.append(auth)
+        if self.heard is not None:
+            self.heard.append((self.path, auth))
         code, body = self.reply
         if self.guarded and auth != "Bearer " + KEY:
             code, body = 401, ('{"error": {"code": 401, "message": '
@@ -163,9 +167,9 @@ class FindingTheServer(unittest.TestCase):
         self.assertEqual(control.llama_health(url % other_json, ""), 0)
         # Something other than llama-server holding the port is called
         # out; llama-server itself, or nothing at all, is not.
-        self.assertTrue(control.shadowed(other, ""))
-        self.assertFalse(control.shadowed(ok, ""))
-        self.assertFalse(control.shadowed(_free_port(), ""))
+        self.assertTrue(control._locate("linux", other, "")[2])
+        self.assertFalse(control._locate("linux", ok, "")[2])
+        self.assertFalse(control._locate("linux", _free_port(), "")[2])
 
     def test_windows_also_looks_by_machine_name(self):
         self.assertEqual(control.roots("linux", 8081),
@@ -186,6 +190,52 @@ class FindingTheServer(unittest.TestCase):
         self.assertEqual(facts["local_url"], "http://%s:%d/v1"
                          % (socket.gethostname(), port))
 
+    def test_past_another_program_the_machine_name_is_asked(self):
+        port = self.serve((200, "<html>OpenTDF</html>"))
+        loopback, by_name = control.roots("windows", port)
+        real = control.llama_health
+        # Standing in for llama-server on 0.0.0.0: a test server must not
+        # listen beyond 127.0.0.1.
+        with mock.patch.object(control, "llama_health", side_effect=lambda
+                               root, key: 200 if root == by_name
+                               else real(root, key)):
+            self.assertEqual(control._locate("windows", port, ""),
+                             (by_name, 200, True))
+
+    def test_nothing_on_the_port_is_asked_nothing_and_forgets_the_key(self):
+        # kiln's server binds 0.0.0.0, so a free 127.0.0.1 means it is not
+        # running, and Windows took 16 s to say so by asking anyway. The
+        # addresses skipped forget the key all the same, or whatever takes
+        # the port next would be sent it.
+        port = _free_port()
+        both = set(control.roots("windows", port))
+        control._KEYED.update(both)
+        with mock.patch.object(control, "processes",
+                               return_value=(False, False)), \
+                mock.patch.object(control.opencode, "_get",
+                                  return_value=(0, b"")) as get:
+            facts = control.server_facts("windows", port, KEY)
+        self.assertEqual((facts["state"], facts["shadowed"]),
+                         ("stopped", False))
+        self.assertEqual(get.call_count, 0)
+        self.assertFalse(control._KEYED & both)
+
+    def test_llama_server_on_the_port_is_asked_bare_only_once(self):
+        # Checking for a program in the way sent llama-server itself a
+        # keyless /health every poll, which a guarded one logs as an
+        # invalid key: one line every 3 s with kiln tui open.
+        heard = []
+        port = self.serve((200, '{"status": "ok"}'), guarded=True,
+                          heard=heard)
+        with mock.patch.object(control, "processes",
+                               return_value=(True, False)):
+            for _ in range(3):
+                facts = control.server_facts("windows", port, KEY)
+                self.assertFalse(facts["shadowed"])
+        health = [auth is not None for path, auth in heard
+                  if path == "/health"]
+        self.assertEqual(health, [False, True, True, True])
+
     def test_locate_reports_where_it_answered(self):
         port = self.serve((200, '{"status": "ok"}'))
         self.assertEqual(control.locate("linux", port, ""),
@@ -201,7 +251,7 @@ class FindingTheServer(unittest.TestCase):
                 port = self.serve(reply, ctype=ctype, seen=seen)
                 root = "http://127.0.0.1:%d" % port
                 self.assertEqual(control.llama_health(root, KEY), 0)
-                self.assertTrue(control.shadowed(port, KEY))
+                self.assertTrue(control._locate("linux", port, KEY)[2])
                 self.assertTrue(seen)
                 self.assertFalse(any(seen), "the key went out")
 
@@ -210,7 +260,7 @@ class FindingTheServer(unittest.TestCase):
         port = self.serve((200, '{"status": "ok"}'), seen=seen)
         root = "http://127.0.0.1:%d" % port
         self.assertEqual(control.llama_health(root, KEY), 200)
-        self.assertFalse(control.shadowed(port, KEY))
+        self.assertFalse(control._locate("linux", port, KEY)[2])
         self.assertTrue(seen)
         self.assertFalse(any(seen), "the key went out")
 

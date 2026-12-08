@@ -390,6 +390,35 @@ class ProbeTest(Base):
         self.assertFalse(opencode.occupied(url))
 
 
+class WindowsByNameTest(Base):
+    """On Windows, kiln asks by the machine's name when another program
+    holds 127.0.0.1:8080. That costs about 2 s per address the name
+    resolves to, so it is asked only then."""
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        saved = opencode.probe
+        self.addCleanup(setattr, opencode, "probe", saved)
+        opencode.probe = lambda url, key: self.asked.append(url)
+
+    def test_nothing_on_the_port_is_not_asked_by_name(self):
+        notes = []
+        self.assertEqual(opencode.choose_url("windows", KEY, notes),
+                         ("http://127.0.0.1:%d/v1" % opencode.PORT, None))
+        self.assertEqual((self.asked, notes), ([], []))
+
+    def test_another_program_on_the_port_still_sends_it_by_name(self):
+        with serve(OtherService) as url:
+            opencode.PORT = int(url.rsplit(":", 1)[1].split("/")[0])
+            notes = []
+            got = opencode.choose_url("windows", KEY, notes)
+        by_name = "http://%s:%d/v1" % (socket.gethostname(), opencode.PORT)
+        self.assertEqual(got, (by_name, None))
+        self.assertIn(by_name, self.asked)
+        self.assertEqual(notes, [opencode._shadowed_warning("OpenCode")])
+
+
 class ContextTest(Base):
     def setUp(self):
         super().setUp()

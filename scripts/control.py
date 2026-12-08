@@ -417,36 +417,49 @@ def llama_health(root, key):
     return 0
 
 
+def _locate(plat, port, key):
+    """locate's (root, status), and whether something other than
+    llama-server answers on 127.0.0.1:<port>. Cursor pointed at localhost,
+    and the Cloudflare tunnel, which forwards to localhost, would reach
+    that program."""
+    candidates = roots(plat, port)
+    if not opencode.listening(port):
+        # kiln's server binds 0.0.0.0, which includes 127.0.0.1, so it is
+        # not running. Asking anyway took Windows 16 s: 2 s to refuse on
+        # 127.0.0.1, and 2 s for each address the machine's name has.
+        # Nothing answered anywhere, so every address forgets the key.
+        for root in candidates:
+            _KEYED.discard(root)
+        return candidates[0], 0, False
+    status = llama_health(candidates[0], key)
+    if status:
+        # llama-server holds 127.0.0.1, so nothing is in the way. Checking
+        # anyway sent it a keyless /health every poll, which a guarded one
+        # logs as an invalid key.
+        return candidates[0], status, False
+    in_the_way = opencode._get(candidates[0] + "/health", "")[0] != 0
+    for root in candidates[1:]:
+        status = llama_health(root, key)
+        if status:
+            return root, status, in_the_way
+    return candidates[0], 0, in_the_way
+
+
 def locate(plat, port, key):
     """(root, status): the first address llama-server answers on and its
     /health status, or (the loopback address, 0) when it answers nowhere."""
-    candidates = roots(plat, port)
-    for root in candidates:
-        status = llama_health(root, key)
-        if status:
-            return root, status
-    return candidates[0], 0
-
-
-def shadowed(port, key):
-    """True when something other than llama-server answers on
-    127.0.0.1:<port>. Cursor pointed at localhost, and the Cloudflare
-    tunnel, which forwards to localhost, would reach that program."""
-    root = "http://127.0.0.1:%d" % port
-    return (opencode._get(root + "/health", "")[0] != 0
-            and llama_health(root, key) == 0)
+    return _locate(plat, port, key)[:2]
 
 
 def server_facts(plat, port, key):
     """stopped, loading, ready, or foreign -- something else answers."""
     llama_up, cf_up = processes(plat, port)
-    root, status = locate(plat, port, key)
+    root, status, in_the_way = _locate(plat, port, key)
     info = opencode.probe(root + "/v1", key) if status == 200 else None
     if status == 200:
         state = "ready" if info is not None else "foreign"
     else:
         state = "loading" if llama_up or status == 503 else "stopped"
-    in_the_way = shadowed(port, key)
     if in_the_way and not status:
         # Not up yet: show the URL that will get past the program in
         # the way once it is (by machine name, on Windows).

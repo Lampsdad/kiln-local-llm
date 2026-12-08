@@ -103,7 +103,7 @@ CLOSING = (" Restart OpenCode, the desktop app included, to load this.",
 AFTER_REMOVE = " Restart OpenCode to drop it from the model list."
 side_note = None
 
-# Must match PORT in start.bat and the start_*.sh scripts.
+# Must match PORT in start.bat and start.sh.
 PORT = 8080
 KEY_FILE = os.path.join(ROOT, "api_key.txt")
 MODELS_DIR = os.path.join(ROOT, "models")
@@ -119,6 +119,10 @@ FALLBACK_CTX = 32768
 MAX_OUTPUT = 32768
 
 PROBE_TIMEOUT = 2
+# Anything listening on 127.0.0.1 completes the handshake at once, busy or
+# not. Windows takes about 2 s to report that nothing is, and asking by
+# the machine's name adds about 2 s for each address the name resolves to.
+LISTEN_TIMEOUT = 0.3
 
 
 class Refused(Exception):
@@ -391,11 +395,25 @@ def occupied(base):
     return _get(base + "/models", "")[0] != 0
 
 
+def listening(port):
+    """Something takes connections on 127.0.0.1:port. A connection only,
+    since _get cannot tell a refusal from a timeout or a stranger."""
+    try:
+        socket.create_connection(("127.0.0.1", port), LISTEN_TIMEOUT).close()
+    except OSError:
+        return False
+    return True
+
+
 def choose_url(env, key, notes, client="OpenCode"):
     """(base URL, live server info or None). client names the program
     being configured, for the notes."""
     local = "http://127.0.0.1:%d/v1" % PORT
     by_name = "http://%s:%d/v1" % (socket.gethostname(), PORT)
+    if env == "windows" and not listening(PORT):
+        # kiln's server binds 0.0.0.0, which includes 127.0.0.1, so it
+        # is not running. Asking below anyway took Windows 16 s.
+        return local, None
     candidates = [local]
     mode = host = ""
     if env == "windows":
