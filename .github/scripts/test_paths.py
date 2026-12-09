@@ -25,9 +25,9 @@ sys.dont_write_bytecode = True
 # it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
 import kiln.__main__ as entry  # noqa: E402
-from kiln.core import control, download, hardware, paths  # noqa: E402
-from kiln.features import (bench, cursor, opencode, selfupdate,  # noqa: E402
-                           tui)
+from kiln.core import (control, download, hardware, paths,  # noqa: E402
+                       plan, platform, server)
+from kiln.features import bench, cursor, selfupdate, tui  # noqa: E402
 
 
 def norm(path):
@@ -42,8 +42,8 @@ class Root(unittest.TestCase):
     def test_every_module_finds_this_checkout(self):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "kiln.sh")))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "kiln.bat")))
-        for mod in (paths, control, download, hardware, bench, cursor,
-                    opencode, selfupdate, tui):
+        for mod in (paths, control, download, hardware, platform, bench,
+                    cursor, selfupdate, tui):
             with self.subTest(mod.__name__):
                 self.assertEqual(norm(mod.ROOT), norm(ROOT))
 
@@ -52,11 +52,11 @@ class Root(unittest.TestCase):
         # off would read as "nothing here" and write a second copy.
         for name, got, want in (
                 ("hardware.MODELS_DIR", hardware.MODELS_DIR, ("models",)),
-                ("opencode.MODELS_DIR", opencode.MODELS_DIR, ("models",)),
+                ("plan.MODELS_DIR", plan.MODELS_DIR, ("models",)),
                 ("hardware.LLAMA_BIN", hardware.LLAMA_BIN, ("llama-bin",)),
                 ("control.llama_binary()", os.path.dirname(control.llama_binary()),
                  ("llama-bin",)),
-                ("opencode.KEY_FILE", opencode.KEY_FILE, ("api_key.txt",)),
+                ("server.KEY_FILE", server.KEY_FILE, ("api_key.txt",)),
                 ("cursor.STATE", cursor.STATE, (".kiln",)),
                 ("control.CURSOR_RECORD", control.CURSOR_RECORD,
                  (".kiln", "cursor.json")),
@@ -81,7 +81,7 @@ class Root(unittest.TestCase):
                 stdout='"llama-server.exe","1"\n"cloudflared.exe","2"\n',
                 stderr="", returncode=0)
 
-        with mock.patch.object(control, "_run", run):
+        with mock.patch.object(control, "run", run):
             self.assertEqual(control.processes("windows", 8080), (True, True))
         scripts = [a[a.index("-File") + 1] for a in ran if "-File" in a]
         self.assertEqual([os.path.basename(s) for s in scripts],

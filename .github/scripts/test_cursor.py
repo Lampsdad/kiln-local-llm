@@ -26,8 +26,8 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+from kiln.core import platform, server  # noqa: E402
 from kiln.features import cursor  # noqa: E402
-from kiln.features import opencode  # noqa: E402
 
 TUNNEL = "https://first-quick-tunnel.trycloudflare.com/v1"
 NEXT = "https://second-quick-tunnel.trycloudflare.com/v1"
@@ -70,7 +70,7 @@ class Sandbox(unittest.TestCase):
             p = mock.patch.object(cursor, target, value)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(opencode, "read_key", lambda: self.key)
+        p = mock.patch.object(server, "read_key", lambda: self.key)
         p.start()
         self.addCleanup(p.stop)
         p = mock.patch.object(cursor.subprocess, "Popen",
@@ -446,14 +446,14 @@ class FindingCursor(unittest.TestCase):
             db = cursor._db_under(tmp)
             os.makedirs(os.path.dirname(db))
             open(db, "w").close()
-            with mock.patch.object(opencode, "environment", lambda: "wsl"), \
+            with mock.patch.object(platform, "environment", lambda: "wsl"), \
                     mock.patch.object(cursor, "windows_appdata", lambda: tmp):
                 self.assertEqual(cursor.find_db(), db)
 
     def test_a_windows_user_name_outside_ascii(self):
         # cmd.exe's plain output is in the console's code page, where
         # the accented e of this name is a byte UTF-8 cannot read; the
-        # environment opencode reads as UTF-16 keeps it.
+        # environment platform reads as UTF-16 keeps it.
         asked = []
 
         def wslpath(flag, path):
@@ -464,9 +464,9 @@ class FindingCursor(unittest.TestCase):
             raise AssertionError("ran %r itself" % (a,))
 
         win = "C:\\Users\\Jos\u00e9\\AppData\\Roaming"
-        with mock.patch.object(opencode, "windows_environ",
+        with mock.patch.object(platform, "windows_environ",
                                lambda: {"APPDATA": win}), \
-                mock.patch.object(opencode, "wslpath", wslpath), \
+                mock.patch.object(platform, "wslpath", wslpath), \
                 mock.patch.object(cursor.subprocess, "run", no_shell):
             self.assertEqual(cursor.windows_appdata(),
                              "/mnt/c/Users/Jos\u00e9/AppData/Roaming")
@@ -476,9 +476,9 @@ class FindingCursor(unittest.TestCase):
         for env, converted in (({}, "/mnt/c/x"),
                                ({"APPDATA": "C:\\x"}, "")):
             with self.subTest(env=env), \
-                    mock.patch.object(opencode, "windows_environ",
+                    mock.patch.object(platform, "windows_environ",
                                       lambda env=env: env), \
-                    mock.patch.object(opencode, "wslpath",
+                    mock.patch.object(platform, "wslpath",
                                       lambda flag, p, c=converted: c):
                 self.assertEqual(cursor.windows_appdata(), "")
 
@@ -498,7 +498,7 @@ class FindingCursor(unittest.TestCase):
                 os.makedirs(os.path.dirname(db), exist_ok=True)
                 open(db, "w").close()
                 with self.subTest(env), \
-                        mock.patch.object(opencode, "environment",
+                        mock.patch.object(platform, "environment",
                                           lambda env=env: env), \
                         mock.patch.object(cursor.os.path, "expanduser",
                                           lambda p: p.replace("~", home, 1)), \
@@ -511,7 +511,7 @@ class FindingCursor(unittest.TestCase):
             self.assertEqual(cursor.local_path("/mnt/c/Users/me/x.vscdb"),
                              "C:\\Users\\me\\x.vscdb")
         if os.name != "nt":
-            with mock.patch.object(opencode, "environment", lambda: "wsl"):
+            with mock.patch.object(platform, "environment", lambda: "wsl"):
                 self.assertEqual(cursor.local_path("C:\\Users\\me\\x.vscdb"),
                                  "/mnt/c/Users/me/x.vscdb")
                 self.assertEqual(cursor.local_path("/home/me/x.vscdb"),

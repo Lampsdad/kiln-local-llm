@@ -30,6 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 from kiln.features import bench  # noqa: E402
+from kiln.core import plan, platform, server  # noqa: E402
 from kiln.features import clients  # noqa: E402
 from kiln.features import opencode  # noqa: E402
 
@@ -75,7 +76,7 @@ def fake_windows(root):
             if m else ""
     home = os.path.join(root, "Users", "me")
     os.makedirs(home, exist_ok=True)
-    return opencode.Side(
+    return platform.Side(
         "windows", home, lambda name: None, to_local,
         lambda p: ("\\\\wsl.localhost\\Ubuntu\\"
                    + p.replace("/", "\\").lstrip("\\")),
@@ -111,17 +112,17 @@ class Base(unittest.TestCase):
         self.xdg = os.path.join(self.dir, "xdg")
         self.agent = os.path.join(self.dir, "agent")
         for p in (
-                mock.patch.object(opencode, "KEY_FILE",
+                mock.patch.object(server, "KEY_FILE",
                                   os.path.join(repo, "api_key.txt")),
-                mock.patch.object(opencode, "MODELS_DIR",
+                mock.patch.object(plan, "MODELS_DIR",
                                   os.path.join(repo, "models")),
-                mock.patch.object(opencode, "ROOT", repo),
-                mock.patch.object(opencode, "PORT",
+                mock.patch.object(platform, "ROOT", repo),
+                mock.patch.object(server, "PORT",
                                   self.srv.server_address[1]),
-                mock.patch.object(opencode, "environment", lambda: "linux"),
-                mock.patch.object(opencode, "planned_ctx",
+                mock.patch.object(platform, "environment", lambda: "linux"),
+                mock.patch.object(plan, "planned_ctx",
                                   lambda *a: PLANNED),
-                mock.patch.object(opencode.hardware, "detect_gpu",
+                mock.patch.object(plan.hardware, "detect_gpu",
                                   lambda: (32768, "GPU", "nvidia")),
                 mock.patch.dict(os.environ, {
                     "XDG_CONFIG_HOME": self.xdg,
@@ -168,7 +169,7 @@ class Following(Base):
                          OLD_OPENCODE["provider"]["other"])
         kiln = doc["provider"]["kiln"]
         self.assertEqual(kiln["options"]["baseURL"],
-                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+                         "http://127.0.0.1:%d/v1" % server.PORT)
         self.assertEqual(kiln["models"][ALIAS]["limit"]["context"], OPENED)
 
         doc = self.read(self.pi)
@@ -231,7 +232,7 @@ class Following(Base):
 
         def boom(*a, **kw):
             raise RuntimeError("unexpected")
-        with mock.patch.object(opencode, "local_models", boom):
+        with mock.patch.object(plan, "local_models", boom):
             code, out = self.run_main()
         self.assertEqual(code, 0)
         self.assertIn("were not updated: unexpected", out)
@@ -241,8 +242,8 @@ class FromWsl(Base):
     def setUp(self):
         super().setUp()
         self.win = fake_windows(os.path.join(self.dir, "c"))
-        p = mock.patch.object(opencode, "sides",
-                              lambda: [opencode.here(), self.win])
+        p = mock.patch.object(platform, "sides",
+                              lambda: [platform.here(), self.win])
         p.start()
         self.addCleanup(p.stop)
         self.win_oc = os.path.join(self.win.home, ".config", "opencode",
@@ -257,7 +258,7 @@ class FromWsl(Base):
             self.put(path, doc)
         code, out = self.run_main()
         self.assertEqual(code, 0, out)
-        url = "http://127.0.0.1:%d/v1" % opencode.PORT
+        url = "http://127.0.0.1:%d/v1" % server.PORT
         kiln = self.read(self.win_oc)["provider"]["kiln"]
         self.assertEqual(kiln["options"]["baseURL"], url)
         self.assertTrue(kiln["options"]["apiKey"].startswith(

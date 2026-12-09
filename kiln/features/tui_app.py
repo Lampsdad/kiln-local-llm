@@ -39,7 +39,7 @@ from textual.widgets.selection_list import Selection
 sys.dont_write_bytecode = True
 from kiln.features import bench  # noqa: E402
 from kiln.core import control  # noqa: E402
-from kiln.features import opencode  # noqa: E402
+from kiln.core import server  # noqa: E402
 # Windows and figures read as they do in the benchmark's report.
 from kiln.features.bench import _num, kctx  # noqa: E402
 
@@ -259,7 +259,7 @@ def copy_native(text):
         return subprocess.run(cmd, input=text.encode("utf-8"), timeout=5,
                               stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL,
-                              **control._quiet()).returncode == 0
+                              **control.quiet()).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -1362,7 +1362,7 @@ class KilnApp(App):
         if v["text"]:
             lines = (self.partial + v["text"]).split("\n")
             self.partial = lines.pop()
-            key = opencode.read_key()
+            key = server.read_key()
             for line in lines:
                 say(log, visible(redact(line, key)))
             self.query_one("#live", Static).update(
@@ -1675,7 +1675,7 @@ class KilnApp(App):
     def action_copy(self, what):
         srv = self.status["server"]
         if what == "key":
-            key = opencode.read_key()
+            key = server.read_key()
             if not key:
                 self.notify("No key yet: one is made on the first start.",
                             severity="warning")

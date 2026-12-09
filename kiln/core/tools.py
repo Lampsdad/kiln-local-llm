@@ -483,10 +483,10 @@ def serving(fam, win):
     files holds them open on Windows, and on Unix it would go on serving
     from files that no longer free any space until it stops."""
     from kiln.core import control
-    from kiln.features import opencode
+    from kiln.core import server
     plat = control.platform_id()
     srv = control.server_facts(plat, control.server_port(plat),
-                               opencode.read_key())
+                               server.read_key())
     stop = "kiln stop" if win else "./kiln.sh stop"
     if srv["state"] == "ready" and srv["alias"] == fam["alias"]:
         return "%s is being served. Stop it first: %s" % (fam["label"], stop)

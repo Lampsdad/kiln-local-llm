@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for kiln/features/opencode.py, the `kiln opencode` backend.
+"""Tests for kiln/features/opencode.py, the `kiln opencode` backend, and
+the shared code it runs on: kiln/core/{server,plan,platform}.py and
+kiln/features/client_config.py.
 
 It edits a config file other tools depend on, so the failure modes are
 the part worth pinning: never overwrite a file it cannot parse, never
@@ -27,6 +29,8 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+from kiln.core import plan, platform, server, util  # noqa: E402
+from kiln.features import client_config  # noqa: E402
 from kiln.features import opencode  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
@@ -161,20 +165,22 @@ class Base(unittest.TestCase):
             fh.write(KEY)
         self.cfg = os.path.join(self.dir, "cfg", "opencode.jsonc")
 
-        self.saved = {n: getattr(opencode, n) for n in
-                      ("KEY_FILE", "MODELS_DIR", "ROOT", "PORT", "environment")}
-        self.saved_gpu = opencode.hardware.detect_gpu
-        opencode.KEY_FILE = self.key_file
-        opencode.MODELS_DIR = self.models
-        opencode.ROOT = os.path.join(self.dir, "repo")
-        opencode.PORT = free_port()
-        opencode.environment = lambda: "linux"
-        opencode.hardware.detect_gpu = lambda: (0, "", "unknown")
+        self.saved = [(m, n, getattr(m, n)) for m, n in
+                      ((server, "KEY_FILE"), (plan, "MODELS_DIR"),
+                       (platform, "ROOT"), (server, "PORT"),
+                       (platform, "environment"))]
+        self.saved_gpu = plan.hardware.detect_gpu
+        server.KEY_FILE = self.key_file
+        plan.MODELS_DIR = self.models
+        platform.ROOT = os.path.join(self.dir, "repo")
+        server.PORT = free_port()
+        platform.environment = lambda: "linux"
+        plan.hardware.detect_gpu = lambda: (0, "", "unknown")
 
     def tearDown(self):
-        for n, v in self.saved.items():
-            setattr(opencode, n, v)
-        opencode.hardware.detect_gpu = self.saved_gpu
+        for m, n, v in self.saved:
+            setattr(m, n, v)
+        plan.hardware.detect_gpu = self.saved_gpu
         self.tmp.cleanup()
 
     def run_cli(self, *argv):
@@ -201,7 +207,7 @@ class JsoncTest(unittest.TestCase):
           "b": [1, 2, ],
           "c": {"d": "say \\"hi\\" // not a comment", }, /* before brace */
         }"""
-        self.assertEqual(json.loads(opencode.strip_jsonc(src)), {
+        self.assertEqual(json.loads(client_config.strip_jsonc(src)), {
             "a": "http://keep//this", "b": [1, 2],
             "c": {"d": 'say "hi" // not a comment'}})
 
@@ -303,7 +309,7 @@ class RefuseTest(Base):
         os.makedirs(os.path.dirname(odd))
         with open(odd, "w") as fh:
             fh.write(KEY)
-        opencode.KEY_FILE = odd
+        server.KEY_FILE = odd
         self.assertIn("{file:}", self.assert_refused())
 
     def test_url_without_scheme(self):
@@ -327,13 +333,13 @@ class RemoveTest(Base):
 class ProbeTest(Base):
     def test_llama_server(self):
         with serve(FakeLlama) as url:
-            info = opencode.probe(url, KEY)
+            info = server.probe(url, KEY)
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
                                 "ctx": 212992, "vision": True})
 
     def test_wrong_key_is_still_recognised(self):
         with serve(FakeLlama) as url:
-            self.assertEqual(opencode.probe(url, "wrong"), {"auth": False})
+            self.assertEqual(server.probe(url, "wrong"), {"auth": False})
 
     def test_key_is_not_sent_to_a_stranger(self):
         strangers = [(200, "application/json", b'{"hello": 1}'),
@@ -344,14 +350,14 @@ class ProbeTest(Base):
                 handler = type("Stranger", (Recorder,),
                                {"reply": reply, "seen": []})
                 with serve(handler) as url:
-                    self.assertIsNone(opencode.probe(url, KEY))
+                    self.assertIsNone(server.probe(url, KEY))
                 self.assertTrue(handler.seen)
                 self.assertFalse(any(handler.seen), "the key went out")
 
     def test_key_follows_the_identification(self):
         handler = type("Llama", (FakeLlama,), {"seen": []})
         with serve(handler) as url:
-            opencode.probe(url, KEY)
+            server.probe(url, KEY)
         # The model list is public, so it goes bare; only /props gets the key.
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
                          [("/v1/models", False), ("/props", True)])
@@ -359,7 +365,7 @@ class ProbeTest(Base):
     def test_older_build_is_asked_for_the_key_on_its_model_list(self):
         handler = type("Old", (OldLlama,), {"seen": []})
         with serve(handler) as url:
-            info = opencode.probe(url, KEY)
+            info = server.probe(url, KEY)
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
                                 "ctx": 212992, "vision": True})
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
@@ -371,8 +377,8 @@ class ProbeTest(Base):
         # logs as "unauthorized: Invalid API Key" -- every 3 s in kiln tui.
         handler = type("Old", (OldLlama,), {"seen": []})
         with serve(handler) as url:
-            first = opencode.probe(url, KEY)
-            again = opencode.probe(url, KEY)
+            first = server.probe(url, KEY)
+            again = server.probe(url, KEY)
         self.assertEqual(first, again)
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
                          [("/v1/models", False), ("/v1/models", True),
@@ -381,35 +387,35 @@ class ProbeTest(Base):
 
     def test_a_base_where_nothing_answers_is_asked_bare_again(self):
         url = "http://127.0.0.1:%d/v1" % free_port()
-        opencode._AUTHED.add(url)
-        self.assertIsNone(opencode.probe(url, KEY))
-        self.assertNotIn(url, opencode._AUTHED)
-        opencode._AUTHED.add(url)
-        opencode.forget(url)
-        self.assertNotIn(url, opencode._AUTHED)
+        server._AUTHED.add(url)
+        self.assertIsNone(server.probe(url, KEY))
+        self.assertNotIn(url, server._AUTHED)
+        server._AUTHED.add(url)
+        server.forget(url)
+        self.assertNotIn(url, server._AUTHED)
 
     def test_older_build_with_a_wrong_key(self):
         with serve(OldLlama) as url:
-            self.assertEqual(opencode.probe(url, "wrong"), {"auth": False})
-            self.assertEqual(opencode.probe(url, ""), {"auth": False})
+            self.assertEqual(server.probe(url, "wrong"), {"auth": False})
+            self.assertEqual(server.probe(url, ""), {"auth": False})
 
     def test_other_service_on_the_port(self):
         with serve(OtherService) as url:
-            self.assertIsNone(opencode.probe(url, KEY))
-            self.assertTrue(opencode.occupied(url))
+            self.assertIsNone(server.probe(url, KEY))
+            self.assertTrue(server.occupied(url))
 
     def test_non_http_service_on_the_port(self):
         t = NotHttp()
         t.start()
         try:
-            self.assertIsNone(opencode.probe(t.url, KEY))
+            self.assertIsNone(server.probe(t.url, KEY))
         finally:
             t.sock.close()
 
     def test_nothing_listening(self):
         url = "http://127.0.0.1:%d/v1" % free_port()
-        self.assertIsNone(opencode.probe(url, KEY))
-        self.assertFalse(opencode.occupied(url))
+        self.assertIsNone(server.probe(url, KEY))
+        self.assertFalse(server.occupied(url))
 
 
 class WindowsByNameTest(Base):
@@ -420,42 +426,42 @@ class WindowsByNameTest(Base):
     def setUp(self):
         super().setUp()
         self.asked = []
-        saved = opencode.probe
-        self.addCleanup(setattr, opencode, "probe", saved)
-        opencode.probe = lambda url, key: self.asked.append(url)
+        saved = server.probe
+        self.addCleanup(setattr, server, "probe", saved)
+        server.probe = lambda url, key: self.asked.append(url)
 
     def test_nothing_on_the_port_is_not_asked_by_name(self):
         notes = []
-        self.assertEqual(opencode.choose_url("windows", KEY, notes),
-                         ("http://127.0.0.1:%d/v1" % opencode.PORT, None))
+        self.assertEqual(server.choose_url("windows", KEY, notes),
+                         ("http://127.0.0.1:%d/v1" % server.PORT, None))
         self.assertEqual((self.asked, notes), ([], []))
 
     def test_another_program_on_the_port_still_sends_it_by_name(self):
         with serve(OtherService) as url:
-            opencode.PORT = int(url.rsplit(":", 1)[1].split("/")[0])
+            server.PORT = int(url.rsplit(":", 1)[1].split("/")[0])
             notes = []
-            got = opencode.choose_url("windows", KEY, notes)
-        by_name = "http://%s:%d/v1" % (socket.gethostname(), opencode.PORT)
+            got = server.choose_url("windows", KEY, notes)
+        by_name = "http://%s:%d/v1" % (socket.gethostname(), server.PORT)
         self.assertEqual(got, (by_name, None))
         self.assertIn(by_name, self.asked)
-        self.assertEqual(notes, [opencode._shadowed_warning("OpenCode")])
+        self.assertEqual(notes, [server._shadowed_warning("OpenCode")])
 
 
 class ContextTest(Base):
     def setUp(self):
         super().setUp()
         open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
-        self.saved_plan = opencode.planned_ctx
-        opencode.planned_ctx = lambda *a: 114688
+        self.saved_plan = plan.planned_ctx
+        plan.planned_ctx = lambda *a: 114688
 
     def tearDown(self):
-        opencode.planned_ctx = self.saved_plan
+        plan.planned_ctx = self.saved_plan
         super().tearDown()
 
     def ctx_for(self, live_ctx):
         live = {"auth": True, "alias": "qwen3.8-27b", "ctx": live_ctx,
                 "vision": False}
-        models = opencode.models_for(opencode.local_models(live, []))
+        models = opencode.models_for(plan.local_models(live, []))
         return models["qwen3.8-27b"]["limit"]
 
     def test_larger_live_window_is_capped_to_the_planned_one(self):
@@ -469,7 +475,7 @@ class ContextTest(Base):
         # window of a --no-mtp start is safe to use.
         live = {"auth": True, "alias": "qwen3.8-27b", "ctx": 212992,
                 "vision": False}
-        local = opencode.local_models(live, [], exact=True)
+        local = plan.local_models(live, [], exact=True)
         self.assertEqual(local[0]["ctx"], 212992)
 
     def test_output_leaves_room_for_input(self):
@@ -512,7 +518,7 @@ class FollowTest(Base):
 
     def follow(self):
         notes = []
-        path = opencode.follow(opencode.here(), "http://127.0.0.1:9/v1",
+        path = opencode.follow(platform.here(), "http://127.0.0.1:9/v1",
                                LOCAL, "qwen3.8-27b", notes)
         return path, notes
 
@@ -552,7 +558,7 @@ def fake_windows(root):
             if m else ""
     home = os.path.join(root, "Users", "me")
     os.makedirs(home, exist_ok=True)
-    return opencode.Side(
+    return platform.Side(
         "windows", home, lambda name: None, to_local,
         lambda p: ("\\\\wsl.localhost\\Ubuntu\\"
                    + p.replace("/", "\\").lstrip("\\")),
@@ -567,8 +573,8 @@ class BothSidesTest(Base):
         self.win = fake_windows(os.path.join(self.dir, "c"))
         xdg = os.path.join(self.dir, "xdg")
         for p in (mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}),
-                  mock.patch.object(opencode, "sides",
-                                    lambda: [opencode.here(), self.win])):
+                  mock.patch.object(platform, "sides",
+                                    lambda: [platform.here(), self.win])):
             p.start()
             self.addCleanup(p.stop)
         self.here_cfg = os.path.join(xdg, "opencode", "opencode.json")
@@ -596,7 +602,7 @@ class BothSidesTest(Base):
         self.assertEqual(code, 0)
         opts = self.read(self.win_cfg)["provider"]["kiln"]["options"]
         self.assertEqual(opts["baseURL"],
-                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+                         "http://127.0.0.1:%d/v1" % server.PORT)
         self.assertTrue(opts["apiKey"].startswith(
             "{file://wsl.localhost/Ubuntu/"), opts["apiKey"])
         self.assertIn("OpenCode (Windows)", out)
@@ -631,21 +637,21 @@ class WindowsFromWslTest(unittest.TestCase):
         text = ("USERPROFILE=C:\\Users\\Zo\u00eb\r\nPath=C:\\a;C:\\b\r\n"
                 "=C:=C:\\\r\n")
         done = subprocess.CompletedProcess([], 0, text.encode("utf-16-le"), b"")
-        with mock.patch.object(opencode.subprocess, "run",
+        with mock.patch.object(platform.subprocess, "run",
                                lambda *a, **kw: done):
-            env = opencode.windows_environ()
+            env = platform.windows_environ()
         self.assertEqual(env["USERPROFILE"], "C:\\Users\\Zo\u00eb")
         self.assertEqual(env["PATH"], "C:\\a;C:\\b")
         self.assertNotIn("", env)
 
     def test_no_windows_means_no_other_side(self):
-        with mock.patch.object(opencode, "windows_environ", lambda: {}):
-            self.assertIsNone(opencode.windows_side())
+        with mock.patch.object(platform, "windows_environ", lambda: {}):
+            self.assertIsNone(platform.windows_side())
 
     def test_a_key_windows_cannot_name_is_refused(self):
-        side = opencode.Side("windows", "/nowhere", lambda n: None,
+        side = platform.Side("windows", "/nowhere", lambda n: None,
                              lambda p: "", lambda p: "", ntpath)
-        with self.assertRaises(opencode.Refused):
+        with self.assertRaises(util.Refused):
             opencode.key_reference(side)
 
 

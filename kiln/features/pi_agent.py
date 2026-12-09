@@ -72,10 +72,13 @@ import re
 import shutil
 import sys
 
-# Importing opencode.py would otherwise leave __pycache__ in the checkout.
+# Importing the kiln modules would otherwise leave __pycache__ in the
+# checkout.
 sys.dont_write_bytecode = True
-# opencode: the probe, the URL and the sizing.
-from kiln.features import opencode  # noqa: E402
+# client_config: reading and writing the config, and the command line.
+# plan: the output budget. platform: this side. util: Refused.
+from kiln.core import plan, platform, util  # noqa: E402
+from kiln.features import client_config  # noqa: E402
 
 PROVIDER_ID = "kiln"
 SCHEMA = "https://pi.dev/schemas/models.schema.json"
@@ -96,7 +99,7 @@ CLOSING = (" pi reads this whenever /model opens, so a running pi needs no",
            "   pi --model %s/%s")
 AFTER_REMOVE = ""
 
-Refused = opencode.Refused
+Refused = util.Refused
 
 # What pi's own llama.cpp provider sends to llama-server, which is
 # OpenAI-compatible but not OpenAI: no developer role, no store field,
@@ -139,7 +142,7 @@ def key_command(side=None):
     Single quotes keep spaces and $ literal in sh and Git Bash alike,
     so the only path that cannot be quoted is one containing a quote.
     """
-    path = opencode.key_path(side)
+    path = client_config.key_path(side)
     if "'" in path or not path.isprintable():
         raise Refused("pi cannot be pointed at %s: the path contains a"
                       " character the key command cannot quote. Move the"
@@ -166,7 +169,7 @@ def windows_shell_note(side=None):
     bashes (MSYS2, Cygwin) read a C:/ path; WSL's bash.exe and cmd
     cannot.
     """
-    side = side or opencode.here()
+    side = side or platform.here()
     for var in ("ProgramFiles", "ProgramFiles(x86)"):
         base = side.getenv(var)
         exe = side.path.join(base, "Git", "bin", "bash.exe") if base else ""
@@ -181,7 +184,8 @@ def windows_shell_note(side=None):
     if re.match(r"^[a-z]:\\windows\\(system32|sysnative)\\bash\.exe$",
                 bash.replace("/", "\\").lower()):
         return ("pi would run the key command in WSL's bash (%s), which"
-                " cannot read %s." % (bash, opencode.key_path(side)) + fix)
+                " cannot read %s." % (bash, client_config.key_path(side))
+                + fix)
     return ""
 
 
@@ -193,7 +197,7 @@ def model_entry(m):
         "thinkingLevelMap": dict(THINKING_LEVELS),
         "input": ["text", "image"] if m["vision"] else ["text"],
         "contextWindow": m["ctx"],
-        "maxTokens": opencode.output_budget(m["ctx"]),
+        "maxTokens": plan.output_budget(m["ctx"]),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     if m.get("effort"):
@@ -220,14 +224,14 @@ def provider_block(base_url, local, side=None):
 #  The config file
 # ---------------------------------------------------------------
 
-windows_shell_path = opencode.windows_shell_path
+windows_shell_path = platform.windows_shell_path
 
 
 def agent_dir(side=None):
     """Where pi reads models.json from, worked out the way pi does it,
     so a PI_CODING_AGENT_DIR exported from Git Bash or WSL names the
     same directory here."""
-    side = side or opencode.here()
+    side = side or platform.here()
     windows = side.env == "windows"
     d = side.getenv("PI_CODING_AGENT_DIR")
     if d:
@@ -252,7 +256,7 @@ def load_config(path):
     pi strips comments before parsing, so a file may hold them; they do
     not survive the rewrite, which is what the .kiln.bak is for.
     """
-    return opencode.load_config(path, {"$schema": SCHEMA, KEY: {}}, KEY)
+    return client_config.load_config(path, {"$schema": SCHEMA, KEY: {}}, KEY)
 
 
 def settings_path(path):
@@ -267,7 +271,7 @@ def load_settings(path):
     try:
         with open(path, encoding="utf-8-sig") as fh:
             raw = fh.read()
-        doc = json.loads(opencode.strip_jsonc(raw)) if raw.strip() else {}
+        doc = json.loads(client_config.strip_jsonc(raw)) if raw.strip() else {}
     except (OSError, ValueError) as e:
         raise Refused("cannot read %s (%s)" % (path, e)) from None
     if not isinstance(doc, dict):
@@ -288,14 +292,14 @@ def put(path, block, alias, notes):
     if doc.get("providers") is None:
         doc["providers"] = {}
     doc["providers"][PROVIDER_ID] = block
-    backup = opencode.save_config(path, doc, raw, private=True)
+    backup = client_config.save_config(path, doc, raw, private=True)
     if alias in [m["id"] for m in block["models"]]:
         settings = settings_path(path)
         try:
             doc, raw = load_settings(settings)
             doc["defaultProvider"] = PROVIDER_ID
             doc["defaultModel"] = alias
-            opencode.save_config(settings, doc, raw, private=True)
+            client_config.save_config(settings, doc, raw, private=True)
         except Refused as e:
             notes.append("pi's default model was not changed: %s" % e)
     return backup
@@ -310,14 +314,14 @@ def take_out(path, notes):
         return False
     # "providers" stays, even empty: pi requires it.
     del providers[PROVIDER_ID]
-    opencode.save_config(path, doc, raw, private=True)
+    client_config.save_config(path, doc, raw, private=True)
     settings = settings_path(path)
     try:
         doc, raw = load_settings(settings)
         if doc.get("defaultProvider") == PROVIDER_ID:
             del doc["defaultProvider"]
             doc.pop("defaultModel", None)
-            opencode.save_config(settings, doc, raw, private=True)
+            client_config.save_config(settings, doc, raw, private=True)
     except Refused as e:
         notes.append("pi may still start on a kiln model: %s" % e)
     return True
@@ -328,11 +332,12 @@ def take_out(path, notes):
 # ---------------------------------------------------------------
 
 def follow(side, url, local, alias, notes):
-    return opencode.follow_config(sys.modules[__name__], side, url, local, alias, notes)
+    return client_config.follow_config(sys.modules[__name__], side, url,
+                                       local, alias, notes)
 
 
 def main(argv=None):
-    return opencode.client_main(sys.modules[__name__], argv)
+    return client_config.client_main(sys.modules[__name__], argv)
 
 
 if __name__ == "__main__":

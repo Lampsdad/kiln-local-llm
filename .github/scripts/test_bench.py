@@ -25,7 +25,8 @@ sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 from kiln.features import bench  # noqa: E402
 from kiln.core import control  # noqa: E402
-from kiln.features import opencode  # noqa: E402
+# As core_server: the tests below call their fake llama-server `server`.
+from kiln.core import server as core_server  # noqa: E402
 
 
 def model(fam, quant="UD-Q5_K_XL", head=True, ctx=114688, ctx_no_mtp=204800):
@@ -452,21 +453,21 @@ class Run(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = (bench.RESULTS_FILE, bench.machine, bench._post,
-                      bench.vram_used_mib, control.locate, opencode.probe)
+                      bench.vram_used_mib, control.locate, core_server.probe)
         bench.RESULTS_FILE = os.path.join(self.tmp.name, "b.json")
         bench.machine = lambda: {"gpu": "test"}
         bench.vram_used_mib = lambda: 30000
 
     def tearDown(self):
         (bench.RESULTS_FILE, bench.machine, bench._post, bench.vram_used_mib,
-         control.locate, opencode.probe) = self.saved
+         control.locate, core_server.probe) = self.saved
         self.tmp.cleanup()
 
     def run_bench(self, server, setups, depth="quick", cancel_after=None,
                   says="kiln says hi"):
         bench._post = server.post
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server, says=says)
         events = []
 
@@ -543,11 +544,11 @@ class Run(unittest.TestCase):
     def test_the_key_stays_out_of_a_failed_setups_log(self):
         # start.bat prints the key, and the failing setup's last lines are
         # saved to disk and can be copied from the benchmark screen.
-        saved = opencode.KEY_FILE
-        self.addCleanup(setattr, opencode, "KEY_FILE", saved)
-        opencode.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
+        saved = core_server.KEY_FILE
+        self.addCleanup(setattr, core_server, "KEY_FILE", saved)
+        core_server.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
         secret = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-        with open(opencode.KEY_FILE, "w") as fh:
+        with open(core_server.KEY_FILE, "w") as fh:
             fh.write(secret)
         server = FakeServer(fail={"base"})
         _, _, doc = self.run_bench(server, self.setups()[:1],
@@ -593,7 +594,7 @@ class Run(unittest.TestCase):
 
         bench._post = dies_under_cancel
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
         runner = bench.Runner(ctl, self.setups(), "quick")
         self.assertIsNone(runner.run())
@@ -601,15 +602,15 @@ class Run(unittest.TestCase):
         self.assertEqual(ctl.calls[-1][0], "stop")
 
     def test_the_key_is_read_after_the_first_start_makes_it(self):
-        saved = opencode.KEY_FILE
-        self.addCleanup(setattr, opencode, "KEY_FILE", saved)
-        opencode.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
+        saved = core_server.KEY_FILE
+        self.addCleanup(setattr, core_server, "KEY_FILE", saved)
+        core_server.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
         server = FakeServer()
         started, post = server.started, server.post
 
         def makes_the_key(args, env):
-            if not os.path.exists(opencode.KEY_FILE):
-                with open(opencode.KEY_FILE, "w") as fh:
+            if not os.path.exists(core_server.KEY_FILE):
+                with open(core_server.KEY_FILE, "w") as fh:
                     fh.write("k3y")
             started(args, env)
 
@@ -628,7 +629,7 @@ class Run(unittest.TestCase):
         server = FakeServer()
         bench._post = server.post
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
 
         def gone(kind, *a):
@@ -653,7 +654,7 @@ class Run(unittest.TestCase):
 
         bench._post = interrupted
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
         ctl.status = lambda: status([model("base")])
         real = control.Control
@@ -694,7 +695,7 @@ class Run(unittest.TestCase):
         server = FakeServer()
         bench._post = server.post
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
         ctl.status = lambda: status([model("base")])
         real = control.Control

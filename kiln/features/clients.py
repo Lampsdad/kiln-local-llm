@@ -40,6 +40,8 @@ import shutil
 import sys
 
 sys.dont_write_bytecode = True
+from kiln.core import plan, platform, server, util  # noqa: E402
+from kiln.features import client_config  # noqa: E402
 from kiln.features import opencode  # noqa: E402
 from kiln.features import pi_agent  # noqa: E402
 
@@ -49,30 +51,31 @@ TOOLS = (opencode, pi_agent)
 def follow():
     """Rewrite every kept config for the server now running. Returns
     the lines to print."""
-    key = opencode.read_key()
-    env = opencode.environment()
-    url, live = opencode.choose_url(env, key, [])
-    alias = opencode.served_alias(live)
+    key = server.read_key()
+    env = platform.environment()
+    url, live = server.choose_url(env, key, [])
+    alias = plan.served_alias(live)
     if not alias:
         return []
-    local = opencode.local_models(live, [], exact=True)
+    local = plan.local_models(live, [], exact=True)
     served = next((m for m in local if m["alias"] == alias), None)
     if not served:
         return []
 
     lines, written = [], []
-    for side in opencode.sides():
-        side_url = url if side.is_here else opencode.windows_url()
+    for side in platform.sides():
+        side_url = url if side.is_here else server.windows_url()
         for tool in TOOLS:
             what = "%s (%s)" % (tool.NAME, side.label)
             notes = []
             try:
                 path = tool.follow(side, side_url, local, alias, notes)
-            except opencode.Refused as e:
+            except util.Refused as e:
                 lines.append(" %-19s not updated: %s" % (what, e))
                 continue
             if path:
-                lines.append(" %-19s %s" % (what, opencode.shown(side, path)))
+                lines.append(" %-19s %s"
+                             % (what, client_config.shown(side, path)))
                 written.append(tool)
             lines += ["   note: " + n for n in notes]
     if written:
@@ -92,7 +95,7 @@ def follow():
 
 
 def main(argv=None):
-    opencode.utf8_stdout()
+    util.utf8_stdout()
     if os.environ.get("KILN_NO_CLIENTS"):
         return 0
     try:

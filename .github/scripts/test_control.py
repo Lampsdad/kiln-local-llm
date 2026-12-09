@@ -105,10 +105,10 @@ class Ports(unittest.TestCase):
         # kiln opencode and kiln pi write this port into their configs.
         # start_linux.sh once served on 8081 and every WSL and Linux
         # client config pointed at nothing.
-        from kiln.features import opencode
+        from kiln.core import server
         for plat in ("windows", "mac", "fedora", "linux"):
             with self.subTest(plat):
-                self.assertEqual(control.server_port(plat), opencode.PORT)
+                self.assertEqual(control.server_port(plat), server.PORT)
 
     def test_missing_script_falls_back(self):
         self.assertEqual(control.server_port("plan9"), 8080)
@@ -210,17 +210,17 @@ class FindingTheServer(unittest.TestCase):
         port = _free_port()
         both = set(control.roots("windows", port))
         control._KEYED.update(both)
-        control.opencode._AUTHED.update(r + "/v1" for r in both)
+        control.server._AUTHED.update(r + "/v1" for r in both)
         with mock.patch.object(control, "processes",
                                return_value=(False, False)), \
-                mock.patch.object(control.opencode, "_get",
+                mock.patch.object(control.server, "get",
                                   return_value=(0, b"")) as get:
             facts = control.server_facts("windows", port, KEY)
         self.assertEqual((facts["state"], facts["shadowed"]),
                          ("stopped", False))
         self.assertEqual(get.call_count, 0)
         self.assertFalse(control._KEYED & both)
-        self.assertFalse(control.opencode._AUTHED
+        self.assertFalse(control.server._AUTHED
                          & {r + "/v1" for r in both})
 
     def test_llama_server_on_the_port_is_asked_bare_only_once(self):
@@ -314,7 +314,7 @@ class Processes(unittest.TestCase):
             out = answers(argv)
             return None if out is None else mock.Mock(
                 returncode=0 if out else 1, stdout=out, stderr="")
-        mock.patch.object(control, "_run", run).start()
+        mock.patch.object(control, "run", run).start()
         self.addCleanup(mock.patch.stopall)
         return calls
 
@@ -737,7 +737,7 @@ class ModelRows(unittest.TestCase):
     """The TUI's per-model row says what `kiln get <family>` would fetch."""
 
     def rows(self, vram):
-        with mock.patch.object(control.opencode, "on_disk", return_value=None), \
+        with mock.patch.object(control.plan, "on_disk", return_value=None), \
                 mock.patch.object(control, "_exists", return_value=False):
             return {r["id"]: r for r in control.model_rows(vram, "base")}
 
@@ -775,7 +775,7 @@ class ModelRows(unittest.TestCase):
         ablit = "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"
         head = "mtp-Qwen3.8-27B-Q8_0.gguf"
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(control.opencode, "MODELS_DIR", tmp):
+                mock.patch.object(control.plan, "MODELS_DIR", tmp):
             for name, size in ((base, 1500000000), (ablit, 1), (head, 1)):
                 with open(os.path.join(tmp, name), "wb") as fh:
                     fh.truncate(size)

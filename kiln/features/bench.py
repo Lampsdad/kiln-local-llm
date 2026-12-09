@@ -60,8 +60,8 @@ import urllib.request
 sys.dont_write_bytecode = True
 from kiln.core import control  # noqa: E402
 from kiln.core import hardware  # noqa: E402
+from kiln.core import server  # noqa: E402
 from kiln.core.paths import ROOT  # noqa: E402
-from kiln.features import opencode  # noqa: E402
 
 RESULTS_FILE = os.path.join(ROOT, "kiln-benchmark.json")
 
@@ -263,10 +263,10 @@ def corpus():
 def vram_used_mib():
     """Memory in use on the largest NVIDIA card, or 0 when there is no
     way to ask."""
-    out = control._run(["nvidia-smi", "--query-gpu=memory.used,memory.total",
-                        "--format=csv,noheader,nounits"])
+    out = control.run(["nvidia-smi", "--query-gpu=memory.used,memory.total",
+                       "--format=csv,noheader,nounits"])
     best_total, used = 0, 0
-    for line in control._output(out).splitlines():
+    for line in control.output(out).splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
             if int(parts[1]) > best_total:
@@ -323,7 +323,7 @@ class Runner:
         self._cancel = threading.Event()
         self._job = None
         self._offset = 0
-        self.key = opencode.read_key()
+        self.key = server.read_key()
         self.base = "http://127.0.0.1:%d" % ctl.port
 
     def cancel(self):
@@ -415,8 +415,8 @@ class Runner:
             result["load_s"] = round(time.time() - started, 1)
             # Read now, not when the run began: on a machine that has
             # never served, this first kiln start is what made the key.
-            self.key = opencode.read_key()
-            info = opencode.probe(self.base + "/v1", self.key) or {}
+            self.key = server.read_key()
+            info = server.probe(self.base + "/v1", self.key) or {}
             result["ctx"] = info.get("ctx", 0)
             result["vram_used_mib"] = vram_used_mib()
             result.update(self._requests(result["ctx"]))
@@ -430,7 +430,7 @@ class Runner:
                 text = "\n".join(tail)
                 # start.bat prints the API key, and this report is saved to
                 # disk and can be copied, so the key comes out of it here.
-                key = opencode.read_key()
+                key = server.read_key()
                 if key:
                     text = text.replace(key, "<api key>")
                 result["log_tail"] = text

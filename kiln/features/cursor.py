@@ -71,7 +71,9 @@ from urllib.parse import urlparse
 
 sys.dont_write_bytecode = True
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
-from kiln.features import opencode  # noqa: E402  (the key, the models on disk)
+# platform: where this runs. server: the key and what answers.
+# plan: the models on disk. util: UTF-8 output.
+from kiln.core import plan, platform, server, util  # noqa: E402
 
 # Cursor's settings live in one JSON value of this row in state.vscdb.
 KEY = ("src.vs.platform.reactivestorage.browser."
@@ -114,15 +116,15 @@ def _db_under(folder):
 def windows_appdata():
     """%APPDATA% on the Windows side, as a WSL path, or ""."""
     # Not `echo %APPDATA%`: that comes out in the console's code page,
-    # which a user name outside ASCII does not survive. opencode reads
+    # which a user name outside ASCII does not survive. platform reads
     # the environment as UTF-16.
-    win = opencode.windows_environ().get("APPDATA", "")
-    return opencode.wslpath("-u", win) if win else ""
+    win = platform.windows_environ().get("APPDATA", "")
+    return platform.wslpath("-u", win) if win else ""
 
 
 def find_db():
     """Cursor's state.vscdb, or "" when Cursor has never run here."""
-    env = opencode.environment()
+    env = platform.environment()
     home = os.path.expanduser("~")
     if env == "windows":
         folders = [os.environ.get("APPDATA")
@@ -150,8 +152,8 @@ def local_path(db):
     Windows and WSL keeps one record, written by whichever side ran
     `kiln cursor`, so a path in it may be in the other side's form."""
     if os.name == "nt":
-        return opencode.windows_shell_path(db, wsl_only=True)
-    if opencode.environment() == "wsl":
+        return platform.windows_shell_path(db, wsl_only=True)
+    if platform.environment() == "wsl":
         m = re.match(r"^([a-zA-Z]):[\\/](.*)$", db)
         if m:
             return "/mnt/%s/%s" % (m.group(1).lower(),
@@ -565,7 +567,7 @@ def to_clipboard(text):
         tools = [["clip"]]
     elif sys.platform == "darwin":
         tools = [["pbcopy"]]
-    elif opencode.environment() == "wsl":
+    elif platform.environment() == "wsl":
         tools = [["clip.exe"]]
     else:
         tools = [["wl-copy"], ["xclip", "-selection", "clipboard"],
@@ -587,7 +589,7 @@ def to_clipboard(text):
 def key_step(rec, always):
     """Ask for the key to be pasted when Cursor has not been given this one
     yet. Returns the lines to print; records the key as given."""
-    key = opencode.read_key()
+    key = server.read_key()
     if not key:
         return []
     tag = key_tag(key)
@@ -620,7 +622,7 @@ def live_server():
     from kiln.core import control  # noqa: E402
     plat = control.platform_id()
     facts = control.server_facts(plat, control.server_port(plat),
-                                 opencode.read_key())
+                                 server.read_key())
     return facts.get("tunnel", ""), facts
 
 
@@ -628,8 +630,8 @@ def served():
     """What answers where this side reaches kiln's server: the probe's
     alias, ctx and vision, or None. Quicker than live_server, for kiln
     start, which knows the tunnel already."""
-    env = opencode.environment()
-    return opencode.choose_url(env, opencode.read_key(), [])[1]
+    env = platform.environment()
+    return server.choose_url(env, server.read_key(), [])[1]
 
 
 def model_names(facts=None):
@@ -637,7 +639,7 @@ def model_names(facts=None):
     if facts and facts.get("alias"):
         live = {"alias": facts["alias"], "ctx": facts.get("ctx", 0),
                 "vision": facts.get("vision", False)}
-    return [m["alias"] for m in opencode.local_models(live, [])]
+    return [m["alias"] for m in plan.local_models(live, [])]
 
 
 # ---------------------------------------------------------------
@@ -668,7 +670,7 @@ def cmd_connect(db, url, dry, wait):
     tunnel, facts = live_server() if not url else ("", served())
     url = normalize(url) if url else tunnel
     models = model_names(facts)
-    serving = opencode.served_alias(facts)
+    serving = plan.served_alias(facts)
     rec = load_record() or {}
     if rec.get("db") and local_path(rec["db"]) != db:
         rec = {}
@@ -743,7 +745,7 @@ def cmd_follow(url):
     url = normalize(url)
     db = local_path(rec["db"])
     info = served()
-    serving = opencode.served_alias(info)
+    serving = plan.served_alias(info)
     change = {"op": "connect", "db": db, "url": url,
               "models": model_names(info), "serving": serving}
     lines = key_step(rec, False)
@@ -806,7 +808,7 @@ def cmd_status(db):
 
 
 def main(argv=None):
-    opencode.utf8_stdout()
+    util.utf8_stdout()
 
     p = argparse.ArgumentParser(
         prog="kiln cursor", description=__doc__,

@@ -34,7 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from kiln.features import opencode  # noqa: E402
+from kiln.core import plan, platform, server  # noqa: E402
 from kiln.features import pi_agent  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
@@ -177,20 +177,22 @@ class Base(unittest.TestCase):
             fh.write(KEY)
         self.cfg = os.path.join(self.dir, "agent", "models.json")
 
-        self.saved = {n: getattr(opencode, n) for n in
-                      ("KEY_FILE", "MODELS_DIR", "ROOT", "PORT", "environment")}
-        self.saved_gpu = opencode.hardware.detect_gpu
-        opencode.KEY_FILE = self.key_file
-        opencode.MODELS_DIR = self.models
-        opencode.ROOT = os.path.join(self.dir, "repo")
-        opencode.PORT = free_port()
-        opencode.environment = lambda: "linux"
-        opencode.hardware.detect_gpu = lambda: (0, "", "unknown")
+        self.saved = [(m, n, getattr(m, n)) for m, n in
+                      ((server, "KEY_FILE"), (plan, "MODELS_DIR"),
+                       (platform, "ROOT"), (server, "PORT"),
+                       (platform, "environment"))]
+        self.saved_gpu = plan.hardware.detect_gpu
+        server.KEY_FILE = self.key_file
+        plan.MODELS_DIR = self.models
+        platform.ROOT = os.path.join(self.dir, "repo")
+        server.PORT = free_port()
+        platform.environment = lambda: "linux"
+        plan.hardware.detect_gpu = lambda: (0, "", "unknown")
 
     def tearDown(self):
-        for n, v in self.saved.items():
-            setattr(opencode, n, v)
-        opencode.hardware.detect_gpu = self.saved_gpu
+        for m, n, v in self.saved:
+            setattr(m, n, v)
+        plan.hardware.detect_gpu = self.saved_gpu
         self.tmp.cleanup()
 
     def run_cli(self, *argv):
@@ -384,7 +386,7 @@ class KeyCommandTest(Base):
         os.makedirs(os.path.dirname(odd))
         with open(odd, "w") as fh:
             fh.write(KEY)
-        opencode.KEY_FILE = odd
+        server.KEY_FILE = odd
         cmd = pi_agent.key_command()
         self.assertTrue(cmd.startswith("!"))
         out = subprocess.run(["sh", "-c", cmd[1:]], capture_output=True,
@@ -450,7 +452,7 @@ class RefuseTest(Base):
         os.makedirs(os.path.dirname(odd))
         with open(odd, "w") as fh:
             fh.write(KEY)
-        opencode.KEY_FILE = odd
+        server.KEY_FILE = odd
         self.assertIn("cannot quote", self.assert_refused())
 
     def test_url_without_scheme(self):
@@ -549,7 +551,7 @@ def fake_windows(root, env=None):
             if m else ""
     home = os.path.join(root, "Users", "me")
     os.makedirs(home, exist_ok=True)
-    return opencode.Side(
+    return platform.Side(
         "windows", home, lambda name: (env or {}).get(name), to_local,
         lambda p: ("C:\\Users\\me" if p == home else
                    "\\\\wsl.localhost\\Ubuntu\\"
@@ -566,8 +568,8 @@ class BothSidesTest(Base):
         self.here_dir = os.path.join(self.dir, "wsl-agent")
         for p in (mock.patch.dict(os.environ,
                                   {"PI_CODING_AGENT_DIR": self.here_dir}),
-                  mock.patch.object(opencode, "sides",
-                                    lambda: [opencode.here(), self.win])):
+                  mock.patch.object(platform, "sides",
+                                    lambda: [platform.here(), self.win])):
             p.start()
             self.addCleanup(p.stop)
         self.win_cfg = os.path.join(self.win.home, ".pi", "agent",
@@ -592,7 +594,7 @@ class BothSidesTest(Base):
         with open(self.win_cfg, encoding="utf-8") as fh:
             block = json.load(fh)["providers"]["kiln"]
         self.assertEqual(block["baseUrl"],
-                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+                         "http://127.0.0.1:%d/v1" % server.PORT)
         self.assertTrue(block["apiKey"].startswith(
             "!cat '//wsl.localhost/Ubuntu/"), block["apiKey"])
         self.assertIn("pi (Windows)", out)
@@ -654,11 +656,11 @@ class ModelTest(Base):
     def setUp(self):
         super().setUp()
         open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
-        self.saved_plan = opencode.planned_ctx
-        opencode.planned_ctx = lambda *a: 114688
+        self.saved_plan = plan.planned_ctx
+        plan.planned_ctx = lambda *a: 114688
 
     def tearDown(self):
-        opencode.planned_ctx = self.saved_plan
+        plan.planned_ctx = self.saved_plan
         super().tearDown()
 
     def entry(self, alias="qwen3.8-27b"):

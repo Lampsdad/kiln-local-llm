@@ -1,0 +1,133 @@
+"""What kiln would serve from this checkout: the files on disk for each
+family, the window `kiln start` would open for them, and the list of
+models a client config should offer.
+
+MODELS_DIR is read here at call time, by this module and by control, so
+a test patches plan.MODELS_DIR.
+"""
+import os
+
+# hardware: the registry and the sizing arithmetic. It never imports this.
+from kiln.core import hardware
+from kiln.core.paths import MODELS_DIR
+
+# Used only when neither the GPU nor a running server can say what the
+# window is. Too large is the failure that matters: OpenCode compacts
+# against this number, and a prompt past the real window is a hard error
+# from llama-server rather than a slow answer.
+FALLBACK_CTX = 32768
+
+# Qwen's published output budget for most tasks.
+MAX_OUTPUT = 32768
+
+
+def _first(names):
+    for n in names:
+        p = os.path.join(MODELS_DIR, n)
+        if os.path.isfile(p):
+            return p
+    return ""
+
+
+def on_disk(fam_id):
+    """(weights, MTP head, vision projector) exactly as lib_select.sh and
+    start.bat pick them, or None when the family is not downloaded."""
+    fam = hardware.MODELS[fam_id]
+    quant = hardware.on_disk(fam_id, MODELS_DIR)
+    if not quant:
+        return None
+    weights = os.path.join(MODELS_DIR, hardware.weights_file(fam, quant))
+    mtp = _first(h.local for h in fam["mtp_heads"].values())
+    mm = _first(p.local for p in fam["mmproj"].values())
+    return weights, mtp, mm
+
+
+def planned_ctx(fam_id, files, vram):
+    """The window `kiln start` would open for these files on this card."""
+    if not vram:
+        return 0
+    fam = hardware.MODELS[fam_id]
+
+    def size(path):
+        try:
+            return hardware.mib(os.path.getsize(path)) if path else 0
+        except OSError:
+            return 0
+
+    weights, mtp, mm = files
+    try:
+        on_gpu = hardware.gpu_mib(fam, hardware.quant_of(fam, weights),
+                                  hardware.weights_bytes(weights))
+    except OSError:
+        on_gpu = 0
+    return hardware.fam_context(fam, vram, on_gpu, size(mtp), size(mm))
+
+
+def output_budget(ctx):
+    """Tokens a reply may use: Qwen's budget, but never so much of the
+    window that a long prompt has no room left."""
+    return min(MAX_OUTPUT, ctx // 4)
+
+
+def local_models(live, notes, exact=False):
+    """What to list, for any client: dicts of alias, name, ctx and
+    vision, one per downloaded build, plus whatever is serving. exact
+    lists the served build at the window it opened, for a caller that
+    writes it again on every start."""
+    vram = hardware.detect_gpu()[0]
+    models = []
+    guessed = False
+
+    fams = [f for f in hardware.MODELS if on_disk(f)]
+    live_alias = live.get("alias", "") if live else ""
+    by_alias = {m["alias"]: f for f, m in hardware.MODELS.items()}
+    if live_alias in by_alias and by_alias[live_alias] not in fams:
+        fams.append(by_alias[live_alias])
+    if not fams:
+        rec = hardware.recommend(vram) if vram else None
+        fams = [rec["family"] if rec else "base"]
+        notes.append("No weights downloaded yet. Listed %s, which is what"
+                     " `kiln get` would fetch for this GPU."
+                     % hardware.MODELS[fams[0]]["label"])
+
+    for fam_id in fams:
+        fam = hardware.MODELS[fam_id]
+        files = on_disk(fam_id)
+        ctx = planned_ctx(fam_id, files, vram) if files else 0
+        vision = bool(files and files[2])
+        if live_alias == fam["alias"] and live.get("ctx"):
+            # The running window can be larger than the planned one
+            # (start --no-mtp), and the client keeps whichever is
+            # written here across restarts -- so take the smaller,
+            # unless the next start will write it again.
+            ctx = (live["ctx"] if exact or not ctx
+                   else min(ctx, live["ctx"]))
+            vision = vision or live.get("vision", False)
+        if not ctx:
+            ctx = FALLBACK_CTX
+            guessed = True
+        name = fam["label"] + " (local)"
+        if fam.get("third_party"):
+            name = fam["label"] + " (local, third-party)"
+        # effort: the build takes reasoning_effort (Inkling), not Qwen's
+        # enable_thinking switch, so a client's levels must be sent as that.
+        models.append({"alias": fam["alias"], "name": name, "ctx": ctx,
+                       "vision": vision, "effort": bool(fam.get("effort"))})
+
+    # Someone serving an alias the registry does not know.
+    if (live_alias and live.get("ctx")
+            and live_alias not in [m["alias"] for m in models]):
+        models.append({"alias": live_alias, "name": live_alias + " (local)",
+                       "ctx": live["ctx"],
+                       "vision": live.get("vision", False), "effort": False})
+
+    if guessed:
+        notes.append("Could not read the GPU, so context is set to %dK. Start"
+                     " the server and re-run this to use the real window."
+                     % (FALLBACK_CTX // 1024))
+    return models
+
+
+def served_alias(live):
+    """The model a server that took the key is serving, or ""."""
+    return live.get("alias", "") if live and live.get("auth") else ""
