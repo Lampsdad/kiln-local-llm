@@ -2,7 +2,7 @@
 # ============================================================
 #  kiln's own Cloudflare quick tunnel, and no one else's.
 #
-#  Sourced by kiln.sh, the start scripts and slurm-llama.sh.
+#  Sourced by kiln.sh and the start scripts.
 #
 #    kiln_tunnel_pids PORT   cloudflared processes forwarding to
 #                            PORT, one PID a line

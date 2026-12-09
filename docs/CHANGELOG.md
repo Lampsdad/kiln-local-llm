@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Removed
+
+- **The Slurm launch path.** `scripts/unix/slurm-llama.sh` and its
+  tunnel helper `scripts/unix/start-cloudflared-once.sh` are gone. They
+  were set up for one cluster (a hard-coded checkout path under the
+  old repo name, port 8081, six threads), kept a third copy of the
+  llama-server command line that had already drifted from the start
+  scripts, and nothing tested them. To serve from a batch job, run
+  `kiln start` from the job script instead.
+
 ## [1.4.1] — 2026-12-07
 
 ### Added

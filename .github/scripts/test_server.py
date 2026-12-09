@@ -584,16 +584,6 @@ class MtpProbe(Sandbox):
         self.assertNotIn(warn, self.select(V_PREFIX="Inkling-2-Mini",
                                            V_ID="inkling-mini", V_UNCENSORED="0"))
 
-    def test_slurm_passes_one_ubatch(self):
-        # llama.cpp warns when --ubatch-size comes twice, and lib_select.sh
-        # adds the family's own (Inkling off NVIDIA: 256).
-        with open(os.path.join(ROOT, "scripts", "unix", "slurm-llama.sh"), encoding="utf-8") as fh:
-            text = fh.read()
-        code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
-        self.assertEqual(sum(l.count("--ubatch-size") for l in code), 1)
-        self.assertIn("UBATCH_ARGS=(--ubatch-size 1024)", text)
-        self.assertIn('if [ -n "${V_UBATCH:-}" ]; then', text)
-
 
 @unittest.skipIf(sys.platform == "win32", "kiln.sh is the Unix front door")
 class StatusBoard(unittest.TestCase):

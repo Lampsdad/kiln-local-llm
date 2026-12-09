@@ -2,7 +2,7 @@
 # ============================================================
 #  Resolve what to load and how big to size it.
 #
-#  Sourced by start.sh and slurm-llama.sh
+#  Sourced by start.sh
 #  AFTER lib_variants.sh, which supplies V_PREFIX / V_QUANTS /
 #  V_MTP_FILES / V_MMPROJ_FILES.
 #
@@ -204,8 +204,8 @@ kiln_model_args() {
         echo "Reasoning effort: $V_EFFORT (a request can ask for another)"
     fi
     # The context was sized for this ubatch (Inkling's compute buffer
-    # grows with it). slurm-llama.sh drops its own --ubatch-size when
-    # this is set, so the flag appears once.
+    # grows with it). start.sh drops its own --ubatch-size when this
+    # is set, so the flag appears once.
     if [ -n "${V_UBATCH:-}" ]; then
         EXTRA+=(--ubatch-size "$V_UBATCH")
     fi

@@ -820,15 +820,6 @@ worth knowing:
   produced by `kiln quality` (`quality.{bat,sh}`) are large. Delete them once you
   have settled on a quant.
 
-## Slurm
-
-`scripts/unix/slurm-llama.sh` hardcodes `${HOME}/research/Local-LLM-setup-for-cursor`
-as its working directory and requests `--gres=gpu:rtx5090:1` on the
-`debug` partition. Both are site-specific; edit them for your cluster.
-
-Do not start it while a manual `llama-server` is already running — they
-will double-book the GPU.
-
 ## Superseded
 
 Qwen3.6-35B-A3B was the previous default. It was replaced by Qwen3.8-27B

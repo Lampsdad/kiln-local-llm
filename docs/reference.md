@@ -61,12 +61,6 @@ Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
 `scripts/hardware.py` sizes the context window on all of them.
 
-### Running as a Slurm job
-
-To run the server as a Slurm job, see `scripts/unix/slurm-llama.sh`.
-It is set up for one cluster, so edit it first
-([NOTES.md](NOTES.md#slurm)).
-
 ---
 
 ## The full-screen app
@@ -309,17 +303,15 @@ docs/                  models, clients and reference pages, the changelog,
 |---|---|
 | `install.sh` | One-time setup. `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` run it for their platform. |
 | `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh`. |
-| `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop`, `start.sh` and the Slurm job. |
+| `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop` and `start.sh`. |
 | `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, reads the tunnel's URL, and moves OpenCode and pi onto the model served. Behind `kiln stop`, the status board, `start.sh`, `benchmark.sh` and `quality.sh`. |
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and `install.sh`. |
 | `download.sh` | Picks the model this GPU is sized for, then runs `download.py`. `QUANT=` and `VARIANT=` override. |
 | `start.sh` | Tuned launcher. Context comes from `hardware.py`, falling back to `--fit on`. `start_mac.sh` / `start_linux.sh` / `start_fedora.sh` run it for their platform. |
-| `slurm-llama.sh` | Run the server as a Slurm job so the GPU shows as allocated. Set up for one cluster; edit it first. |
-| `start-cloudflared-once.sh` | Bring up a tunnel on its own, for the Slurm job's port 8081, and print its URL. Run again, it prints the URL of the tunnel already up rather than starting another. Set up for one cluster; edit it first. |
 | `cursor_tunnel.sh` | Runs a quick tunnel to port 8080 on its own, for a systemd service, and points Cursor at each new URL once `kiln cursor` has been run. Turns Cursor's override off when it stops. |
 | `benchmark.sh` / `quality.sh` / `cleanup.sh` | Shell twins of the Windows tools. |
 | `lib_variants.sh` / `lib_api_key.sh` | Shell twins of the Windows libraries. |
-| `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Shared by `start.sh` and the Slurm job. |
+| `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Used by `start.sh`. |
 | `lib_python.sh` | Finds a Python that actually runs, and strips the CR that Windows Python puts on every line. |
 
 ---

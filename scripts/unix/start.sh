@@ -28,8 +28,6 @@ echo "  build   : ${V_LABEL}"
 BINARY="./llama-bin/llama-server"
 # 8080 on every platform: kiln opencode, kiln pi and the Cursor tunnel
 # all assume it, and kiln.sh and control.py read it from this line.
-# slurm-llama.sh keeps 8081 for the cluster, with
-# start-cloudflared-once.sh to match.
 PORT=8080
 LOG="./server.log"
 CF_LOG="./cloudflared.log"
@@ -71,7 +69,7 @@ fi
 # ── start llama-server ───────────────────────────────────────
 # No tunnel yet. The trap below reads CF_PID when Ctrl+C arrives.
 CF_PID=""
-# -b 4096 -ub 1024, as start.bat and slurm-llama.sh pass, and as
+# -b 4096 -ub 1024, as start.bat passes, and as
 # hardware.py sizes the compute buffer (COMPUTE_BUF_MIB). Without them
 # llama.cpp's 2048/512 applied here: on the 5090 (b12973), Qwen3.8-27B
 # at its 112K plan prefilled 3.5-4% slower, with the same generation
