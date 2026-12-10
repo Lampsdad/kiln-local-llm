@@ -511,12 +511,11 @@ def next_step(plat, llama, models, state, rec, clients=None,
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
                         + (" and cloudflared" if plat == "windows" else "")}
-    if plat == "windows" and not llama["mtp"]:
+    if not llama["mtp"]:
         return {"action": "update", "label": "Upgrade",
                 "text": "Upgrade llama.cpp for MTP speculative decoding"}
-    # kiln.sh has no update verb, so elsewhere the model row says it.
     old = [m for m in models if m["quant"] and too_old(llama, m)]
-    if plat == "windows" and old:
+    if old:
         return {"action": "update", "label": "Upgrade",
                 "text": "Upgrade llama.cpp: %s needs b%d or newer"
                         % (old[0]["label"], old[0]["min_build"])}
@@ -661,12 +660,6 @@ def build_args(req):
     if variant and action != "get":
         raise ValueError("%s takes no variant" % action)
     return args + ([variant] if variant else []), {}
-
-
-def allowed(action, plat):
-    """kiln.sh has no update verb: llama.cpp is upgraded by re-running
-    setup there."""
-    return not (action == "update" and plat != "windows")
 
 
 # action: (kiln arguments, job title). Only get, start and rm take a
@@ -944,7 +937,6 @@ class Control:
                               server.get("alias", "")),
             "start_default": first_on_disk(models),
             "busy": busy.summary() if busy else None,
-            "features": {"update": allowed("update", self.plat)},
         })
         return out
 
@@ -989,8 +981,6 @@ class Control:
 
     def run(self, req):
         args, env = build_args(req)
-        if not allowed(req["action"], self.plat):
-            raise ValueError("%s is not available here" % req["action"])
         # Stop is always allowed: it is how a stuck start is undone.
         if req["action"] != "stop":
             busy = self.blocking()

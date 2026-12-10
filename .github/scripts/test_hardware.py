@@ -950,15 +950,22 @@ class Build(unittest.TestCase):
             name = "llama-server.exe" if os.name == "nt" else "llama-server"
             answers = {"--variant": {"V_MIN_BUILD": "13005"},
                        "--build": {"BUILD": "12973"}}
-            with mock.patch.object(download, "HW",
-                                   os.path.join(tmp, "scripts", "hardware.py")), \
+            updates = []
+            # ROOT, not HW: llama-bin/ is found from the checkout's root,
+            # and kiln update is stubbed so the real one never runs.
+            with mock.patch.object(download, "ROOT", tmp), \
                     mock.patch.object(download, "kv",
                                       lambda *a: dict(answers[a[0]])), \
+                    mock.patch.object(download.subprocess, "call",
+                                      lambda cmd, **kw: updates.append(cmd) or 1), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 # No llama-server yet: setup comes first, not this check.
                 self.assertFalse(download.build_too_old("qwen4-35b"))
+                self.assertEqual(updates, [])
                 open(os.path.join(tmp, "llama-bin", name), "w").close()
+                # kiln update fails, so nothing downloads.
                 self.assertTrue(download.build_too_old("qwen4-35b"))
+                self.assertEqual(len(updates), 1)
                 self.assertIn("b13005", out.getvalue())
                 answers["--build"]["BUILD"] = "13019"
                 self.assertFalse(download.build_too_old("qwen4-35b"))

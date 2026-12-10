@@ -63,9 +63,9 @@ static class Stub {
                               + v + "-x64.zip cudart-llama-bin-win-cuda-" + v + "-x64.zip");
             return 0;
         }
-        // Anything else is the download.
+        // Anything else is the download, which fails unless asked not to.
         Console.WriteLine("STUB-DOWNLOAD");
-        return 1;
+        return Env("STUB_DOWNLOAD") == "ok" ? 0 : 1;
     }
 }
 """
@@ -172,6 +172,24 @@ class Update(unittest.TestCase):
 
     def test_no_install_is_installed_whatever_the_environment_says(self):
         self.assertReinstalls(*self.update(CURRENT="13056 (abcdef0)"))
+
+    def test_a_llama_bin_in_use_is_left_as_it_was(self):
+        # A running llama-server holds its folder, so Windows will not
+        # move it. A file held open in it does the same. kiln get runs
+        # this while another model may be serving.
+        self.install()
+        held = open(os.path.join(self.root, "llama-bin", "ggml-cuda.dll"), "rb")
+        try:
+            code, out = self.update("13055 (abcdef0)", STUB_DOWNLOAD="ok")
+        finally:
+            held.close()
+        self.assertEqual(code, 1, out)
+        self.assertIn("could not be moved aside, so nothing was changed", out)
+        self.assertIn("kiln stop", out)
+        self.assertNotIn("Extracting", out)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "llama-bin"))),
+                         sorted(DLLS + ("llama-server.exe",)))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
 
     def test_the_dlls_are_the_ones_for_the_cuda_version_picked(self):
         cuda12 = ("ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")

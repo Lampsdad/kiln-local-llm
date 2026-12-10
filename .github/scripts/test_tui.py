@@ -214,7 +214,6 @@ def canned_status(state="stopped", bench_doc=None):
         "next": {"action": "start", "variant": "base", "label": "Start",
                  "text": "Serve a model to Cursor"},
         "start_default": "base", "busy": None,
-        "features": {"update": False},
     }
 
 
@@ -714,6 +713,63 @@ class App(unittest.TestCase):
             await pilot.pause(0.2)
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "get", "variant": "9b"}])
+
+    def test_a_download_too_new_for_llama_cpp_says_it_upgrades_first(self):
+        # kiln get upgrades llama.cpp itself, on every platform, so the
+        # download is still the one request.
+        st = canned_status()
+        st["llama"]["build"] = "11355"
+        st["models"][2]["min_build"] = 13005
+
+        async def go(app, pilot):
+            await pilot.press("down", "down", "d")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertIn("needs llama.cpp b13005 or newer and this is b11355",
+                          app.screen.body)
+            self.assertIn("llama-bin-backup", app.screen.body)
+            self.assertNotIn("stop the server first", app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests, [{"action": "get", "variant": "9b"}])
+
+    def test_windows_says_to_stop_the_server_before_it_upgrades(self):
+        st = canned_status(state="ready")
+        st["platform"] = "windows"
+        st["llama"]["build"] = "11355"
+        st["models"][2]["min_build"] = 13005
+
+        async def go(app, pilot):
+            await pilot.press("down", "down", "d")
+            await pilot.pause(0.1)
+            self.assertIn("stop the server first (x)", app.screen.body)
+        self.drive(go, FakeControl(st))
+
+    def test_a_download_llama_cpp_can_run_does_not_mention_it(self):
+        st = canned_status()
+        st["models"][2]["min_build"] = 10000
+
+        async def go(app, pilot):
+            await pilot.press("down", "down", "d")
+            await pilot.pause(0.1)
+            self.assertNotIn("upgraded first", app.screen.body)
+        self.drive(go, FakeControl(st))
+
+    def test_g_upgrades_llama_cpp_on_every_platform(self):
+        for plat in ("linux", "mac", "windows"):
+            with self.subTest(plat=plat):
+                st = canned_status()
+                st["platform"] = plat
+
+                async def go(app, pilot):
+                    await pilot.press("g")
+                    await pilot.pause(0.1)
+                    self.assertIsInstance(app.screen, self.tui_app.Confirm)
+                    await pilot.press("y")
+                    await pilot.pause(0.2)
+                _, ctl = self.drive(go, FakeControl(st))
+                self.assertEqual(ctl.requests, [{"action": "update"}])
 
     def test_delete_asks_and_enter_answers_no(self):
         async def go(app, pilot):

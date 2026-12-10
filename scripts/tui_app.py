@@ -332,7 +332,8 @@ On the main screen
   p        the same for pi
   C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
-  g        upgrade llama.cpp (Windows)
+  g        upgrade llama.cpp (d does it first for a model
+             that needs a newer build)
   U        update kiln itself
   R        rotate the API key
   c        cancel what is running
@@ -1425,12 +1426,7 @@ class KilnApp(App):
             if not (m and m.get("disk")):
                 return False
             return None if busy else True
-        if action in ("start", "next_step", "benchmark"):
-            return None if busy else True
-        if action == "simple":
-            if parameters and parameters[0] == "update" and not s[
-                    "features"]["update"]:
-                return False
+        if action in ("start", "next_step", "benchmark", "simple"):
             return None if busy else True
         if action == "stop":
             return True if s["server"]["state"] != "stopped" else None
@@ -1474,12 +1470,10 @@ class KilnApp(App):
         if control.too_old(s["llama"], m):
             # Said before the confirm dialog: the start script refuses it
             # anyway, after the user has said yes to a start.
-            fix = ("Press g to upgrade it" if s["features"].get("update")
-                   else "`kiln status` shows how to upgrade it")
             self.notify("%s needs llama.cpp b%d or newer, and this is b%s. "
-                        "%s, then start again."
+                        "Press g to upgrade it, then start again."
                         % (m["label"], m["min_build"],
-                           s["llama"]["build"] or "?", fix),
+                           s["llama"]["build"] or "?"),
                         severity="warning", timeout=12)
             return
         if not confirm:
@@ -1566,6 +1560,15 @@ class KilnApp(App):
             body = "kiln does not expect it to fit this GPU."
         else:
             body = "kiln picks the quant this machine is sized for."
+        if m and control.too_old(self.status["llama"], m):
+            body += ("\n\nIt needs llama.cpp b%d or newer and this is b%s, so "
+                     "llama.cpp is upgraded first. The current build is kept "
+                     "in llama-bin-backup." % (m["min_build"],
+                                               self.status["llama"]["build"]))
+            if (self.status["platform"] == "windows"
+                    and self.status["server"]["state"] != "stopped"):
+                body += (" Windows will not replace it while the server runs "
+                         "from it, so stop the server first (x).")
         self.ask("Download %s?" % (m["label"] if m else
                                    "the recommended build"), body,
                  lambda: self.run_request({"action": "get",

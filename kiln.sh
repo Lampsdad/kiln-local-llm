@@ -5,6 +5,7 @@
 #    ./kiln.sh                full-screen TUI
 #    ./kiln.sh status         status board
 #    ./kiln.sh setup          llama.cpp + cloudflared + models/
+#    ./kiln.sh update         upgrade llama.cpp
 #    ./kiln.sh hardware       what this GPU can run
 #    ./kiln.sh get [VARIANT|both]
 #    ./kiln.sh rm VARIANT     delete a model's files
@@ -161,7 +162,7 @@ status() {
         printf '  %-14s %s\n' "kiln" "${KILN_VERSION:-unknown}"
     fi
 
-    local build=0
+    local build=0 mtp=1
     if [ -x "$bin" ]; then
         if [ -n "$PY" ]; then
             build="$("$PY" "$ROOT/scripts/hardware.py" --build "$bin" 2>/dev/null |
@@ -179,6 +180,7 @@ status() {
             *draft-mtp*)
                 printf '  %-14s %s\n' "MTP support" "available" ;;
             *)
+                mtp=0
                 printf '  %-14s %s\n' "MTP support" "unavailable  build predates b9180" ;;
         esac
     else
@@ -309,10 +311,10 @@ status() {
         if [ "${_min:-0}" -gt "$gmin" ]; then gmin="$_min"; gname="Qwen4-35B-A3B"; fi
     fi
     if   [ ! -x "$bin" ];   then echo " Next:  ./kiln.sh setup    install llama.cpp"
+    elif [ "$mtp" = 0 ];    then echo " Next:  ./kiln.sh update   upgrade llama.cpp for MTP speculative decoding"
     elif [ "$found" = 0 ];  then echo " Next:  ./kiln.sh get      download the weights"
     elif [ "${build:-0}" -gt 0 ] && [ "${build:-0}" -lt "${gmin:-0}" ]; then
-        echo " Next:  mv llama-bin llama-bin-backup && ./kiln.sh setup"
-        echo "        ${gname} needs llama.cpp b${gmin} or newer; this is b${build}."
+        echo " Next:  ./kiln.sh update   ${gname} needs llama.cpp b${gmin} or newer; this is b${build}"
     elif [ -z "$running" ]; then
                                  echo " Next:  ./kiln.sh start    start a model"
     elif unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
@@ -374,6 +376,9 @@ usage() {
    status            print the status board: what is installed,
                      downloaded and running
    setup             llama.cpp, cloudflared and models/
+   update            upgrade llama.cpp to the newest build, keeping the
+                     old one in llama-bin-backup/ (kiln get does this
+                     itself for a model that needs a newer build)
    hardware          what this GPU can run, and at what context
    get [VARIANT|both]
                      download weights; no argument takes the build
@@ -438,6 +443,7 @@ case "$CMD" in
     "")         open_tui ;;
     status)     status ;;
     setup)      exec "$UNIX/install.sh" "$PLATFORM" ;;
+    update)     exec "$UNIX/update.sh" "$PLATFORM" ;;
     get)
         case "$ARG" in
             both)

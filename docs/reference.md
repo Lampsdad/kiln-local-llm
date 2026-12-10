@@ -34,10 +34,21 @@ On macOS and Linux, `./kiln.sh setup` links `kiln` into `~/.local/bin`
 (no sudo), so the same commands then work from any directory as `kiln`.
 If that folder is not on your PATH yet, setup prints the line that adds it.
 `./kiln.sh path` does only the linking, and `--remove` undoes it.
-The verbs are the same as on Windows, except that there is no `kiln
-update`. `kiln.sh` detects macOS, Fedora/RHEL/CentOS (from
-`/etc/os-release`) or any other Linux, and passes that to the setup
-and start scripts.
+The verbs are the same as on Windows. `kiln.sh` detects macOS,
+Fedora/RHEL/CentOS (from `/etc/os-release`) or any other Linux, WSL
+included, and passes that to the setup, update and start scripts.
+
+`kiln update` replaces `llama-bin/` with the newest llama.cpp build
+for this machine, picked as setup picks it, and keeps the build it
+replaces in `llama-bin-backup/`. It downloads nothing when the newest
+build is already installed and whole. Like every verb, it acts on the
+kiln checkout, whichever folder you type it in. `kiln get` runs it
+first when the model you ask for needs a newer build than
+`llama-bin/` holds, so the download does not stop to ask. On macOS and
+Linux a model already serving keeps running on the old build until its
+next start. On Windows, stop the server first (`kiln stop`): Windows
+will not move `llama-bin\` while a server is running from it, and the
+update stops without changing anything.
 
 Override the model and the quant with environment variables:
 
@@ -272,7 +283,7 @@ docs/                  models, clients and reference pages, the changelog,
 | Script | Purpose |
 |---|---|
 | `install.bat` | One-time setup: llama.cpp binaries, cloudflared, `models/`. Takes the newest CUDA build of the newest bNNNN release, with its matching cudart. |
-| `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. |
+| `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. Behind `kiln update`, and `kiln get` for a model that needs a newer build. |
 | `download.bat` | Finds Python and runs `download.py`, which asks for the model (argument 1 skips that) and the quant, and checks free space. Resumable. |
 | `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma and Inkling, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. Context comes from `hardware.py`; without Python it passes `--fit on`, and with no GPU readable it assumes a 32 GB card (114,688). |
@@ -308,7 +319,8 @@ docs/                  models, clients and reference pages, the changelog,
 | Script | Purpose |
 |---|---|
 | `install.sh` | One-time setup. `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` run it for their platform. |
-| `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh`. |
+| `update.sh` | `kiln update`: the newest llama.cpp build into `llama-bin/`, keeping the old one in `llama-bin-backup/`. `kiln get` runs it for a model that needs a newer build. |
+| `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh` and `update.sh`. |
 | `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop`, `start.sh` and the Slurm job. |
 | `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, reads the tunnel's URL, and moves OpenCode and pi onto the model served. Behind `kiln stop`, the status board, `start.sh`, `benchmark.sh` and `quality.sh`. |
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and `install.sh`. |
@@ -352,9 +364,7 @@ starts.
 
 **Model loads but generation is slow.** Check that MTP actually engaged —
 `server.log` should mention the draft model. If `--spec-type draft-mtp`
-was rejected, your llama.cpp predates b9180. Run `kiln update` on
-Windows, or `mv llama-bin llama-bin-backup && ./kiln.sh setup` on
-macOS and Linux.
+was rejected, your llama.cpp predates b9180. Run `kiln update`.
 
 **Out of memory at load.** The launcher sizes context to your card, but
 its estimate is not exact. Start without the MTP head (`kiln start

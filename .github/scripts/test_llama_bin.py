@@ -144,13 +144,18 @@ class Sandbox(unittest.TestCase):
         with open(os.path.join(self.fix, "releases.json"), "w") as fh:
             json.dump(rels, fh)
 
-    def install(self, *args):
-        env = dict(os.environ, FIXTURES=self.fix,
-                   PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
+    def env(self):
+        return dict(os.environ, FIXTURES=self.fix,
+                    PATH=self.stubs + os.pathsep + os.environ.get("PATH", ""))
+
+    def install(self, *args, fn="kiln_install_llama_bin"):
         return subprocess.run(
-            ["bash", "-c", 'set -euo pipefail; . "$1"; shift; kiln_install_llama_bin "$@"',
-             "_", LIB, *args],
-            cwd=self.root, env=env, capture_output=True, text=True, timeout=120)
+            ["bash", "-c", 'set -euo pipefail; . "$1"; fn="$2"; shift 2; "$fn" "$@"',
+             "_", LIB, fn, *args],
+            cwd=self.root, env=self.env(), capture_output=True, text=True, timeout=120)
+
+    def update(self, *args):
+        return self.install(*args, fn="kiln_update_llama_bin")
 
     def requests(self):
         try:
@@ -359,6 +364,216 @@ class CudaChoice(Sandbox):
         self.assertEqual(self.fetched()[0], "llama-b12600-bin-ubuntu-cuda-12.8-x64.tar.gz")
 
 
+def versioned(tag):
+    """A llama-server stub that also answers --version, as the real one
+    does, on stderr, so an update can tell which build it is."""
+    return ("#!/bin/sh\n"
+            "echo 'version: 0.7.0-dev (build %s, commit 0000000)' >&2\n"
+            "echo '  --spec-type [none|ngram|draft-mtp]'\n" % tag[1:])
+
+
+class UpdateSandbox(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.versioned_tarballs()
+
+    def versioned_tarballs(self):
+        for name in os.listdir(self.fix):
+            if name.endswith(".tar.gz"):
+                build_tarball(os.path.join(self.fix, name), name,
+                              server=versioned(name.split("-")[1]))
+
+    def installed(self, tag, libs=(), root=None):
+        """llama-bin/ holding build tag, its libs, and a marker to follow."""
+        d = os.path.join(root or self.root, "llama-bin")
+        os.makedirs(d)
+        for name, data, mode in ([("llama-server", versioned(tag), 0o755),
+                                  ("old.txt", tag, 0o644)]
+                                 + [(lib, "", 0o644) for lib in libs]):
+            path = os.path.join(d, name)
+            with open(path, "w") as fh:
+                fh.write(data)
+            os.chmod(path, mode)
+
+    def downloads(self):
+        return [u for u in self.requests() if "/releases/download/" in u]
+
+    def build_in(self, *parts):
+        with open(os.path.join(self.root, *parts)) as fh:
+            return fh.read()
+
+
+@unittest.skipIf(sys.platform == "win32", "lib_llama_bin.sh is the macOS/Linux half")
+class Update(UpdateSandbox):
+    """kiln update on macOS and Linux: the newest build over the one there,
+    which is kept in llama-bin-backup/, as update.bat keeps it on Windows."""
+
+    def test_an_older_build_is_replaced_and_kept_in_llama_bin_backup(self):
+        self.installed("b11000", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Installed: llama.cpp b11000", r.stdout)
+        self.assertIn("b11670 (vulkan)", r.stdout)
+        self.assertIn("(build 11670,", self.build_in("llama-bin", "llama-server"))
+        self.assertFalse(os.path.exists(self.bin("old.txt")))
+        self.assertEqual(self.build_in("llama-bin-backup", "old.txt"), "b11000")
+        self.assertIn("The build it replaced is in llama-bin-backup/", r.stdout)
+        self.assertEqual(sorted(n for n in os.listdir(self.root) if n.startswith("llama-bin")),
+                         ["llama-bin", "llama-bin-backup"])
+
+    def test_the_backup_from_last_time_makes_way(self):
+        os.makedirs(os.path.join(self.root, "llama-bin-backup"))
+        with open(os.path.join(self.root, "llama-bin-backup", "older.txt"), "w") as fh:
+            fh.write("b10000")
+        self.installed("b11000", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "llama-bin-backup"))),
+                         ["libggml-vulkan.so", "llama-server", "old.txt"])
+
+    def test_the_newest_build_whole_is_left_alone(self):
+        self.installed("b11670", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Already on the newest llama.cpp build (b11670)", r.stdout)
+        self.assertEqual(self.downloads(), [])
+        self.assertTrue(os.path.exists(self.bin("old.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
+
+    def test_the_newest_build_without_its_backend_is_reinstalled(self):
+        # kiln update is how a damaged llama-bin/ gets repaired too.
+        self.installed("b11670")
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Already on the newest", r.stdout)
+        self.assertEqual(self.downloads(),
+                         [URL % ("b11670", "llama-b11670-bin-ubuntu-vulkan-x64.tar.gz")])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "llama-bin-backup", "old.txt")))
+
+    def test_a_mac_keeps_metal_through_an_update(self):
+        self.installed("b11000", ["libggml-metal.dylib"])
+        r = self.update("macos", "arm64")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("b11669 (metal)", r.stdout)
+        self.assertTrue(os.path.lexists(self.bin("libggml-metal.dylib")))
+        # Whole now, so a second update downloads nothing.
+        r = self.update("macos", "arm64")
+        self.assertIn("Already on the newest llama.cpp build (b11669)", r.stdout)
+        self.assertEqual(len(self.downloads()), 1)
+
+    def test_nothing_installed_is_installed_with_no_backup(self):
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(self.bin("llama-server")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
+        self.assertNotIn("The build it replaced", r.stdout)
+
+    def test_a_new_build_that_will_not_run_leaves_the_old_one(self):
+        build_tarball(os.path.join(self.fix, "llama-b11670-bin-ubuntu-vulkan-x64.tar.gz"),
+                      "llama-b11670-bin-ubuntu-vulkan-x64.tar.gz",
+                      server="#!/bin/sh\necho 'error while loading shared libraries' >&2\nexit 127\n")
+        self.installed("b11000", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the new llama-server will not run on this machine", r.stdout)
+        self.assertIn("error while loading shared libraries", r.stdout)
+        self.assertEqual(self.build_in("llama-bin", "old.txt"), "b11000")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
+
+    def test_a_failed_move_puts_the_old_build_back(self):
+        self.write_stub("mv", MV % shutil.which("mv"))
+        with open(os.path.join(self.fix, "fail-mv"), "w"):
+            pass
+        self.installed("b11000", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("The previous llama-bin/ is back in place", r.stdout)
+        self.assertEqual(self.build_in("llama-bin", "old.txt"), "b11000")
+
+    def test_a_windows_build_is_refused_before_any_download(self):
+        os.makedirs(self.bin())
+        with open(self.bin("llama-server.exe"), "w") as fh:
+            fh.write("windows")
+        r = self.update("auto")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("holds the Windows build", r.stdout)
+        self.assertEqual(self.requests(), [])
+
+
+@unittest.skipIf(sys.platform == "win32", "lib_llama_bin.sh is the macOS/Linux half")
+class UpdateCuda(UpdateSandbox):
+    """A CUDA build is whole when its cudart is the major the plan picks,
+    so a driver that has moved from CUDA 12 to 13 gets the 13 build."""
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        self.releases([release("b12600", B12600_CUDA)])
+        for name in B12600_CUDA:
+            build_tarball(os.path.join(self.fix, name), name)
+        self.versioned_tarballs()
+        self.write_stub("nvidia-smi", "#!/bin/sh\n"
+                        "echo '| NVIDIA-SMI 616.64   KMD Version: 616.64   "
+                        "CUDA UMD Version: 13.4 |'\n")
+
+    def test_the_cudart_for_the_driver_counts_as_whole(self):
+        self.installed("b12600", ["libggml-cuda.so", "libcudart.so.13"])
+        r = self.update("auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Already on the newest llama.cpp build (b12600)", r.stdout)
+        self.assertEqual(self.downloads(), [])
+
+    def test_the_cuda_12_build_under_a_13_driver_is_replaced(self):
+        self.installed("b12600", ["libggml-cuda.so", "libcudart.so.12"])
+        r = self.update("auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([u.rsplit("/", 1)[1] for u in self.downloads()],
+                         ["llama-b12600-bin-ubuntu-cuda-13.5-x64.tar.gz",
+                          "cudart-llama-b12600-bin-ubuntu-cuda-13.5-x64.tar.gz"])
+
+    def test_the_build_without_ggml_cuda_is_replaced(self):
+        self.installed("b12600", ["libcudart.so.13"])
+        r = self.update("auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Already on the newest", r.stdout)
+
+
+@unittest.skipIf(sys.platform == "win32", "kiln.sh is the macOS/Linux front door")
+class UpdateFromAnyDirectory(UpdateSandbox):
+    """kiln update is typed wherever the user happens to be, through the
+    ~/.local/bin/kiln link setup makes. It acts on the checkout's own
+    llama-bin/, never on one in the current directory."""
+
+    def setUp(self):
+        super().setUp()
+        shutil.copy2(os.path.join(ROOT, "kiln.sh"), self.root)
+        shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(self.root, "scripts"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.elsewhere = os.path.join(os.path.dirname(self.root), "elsewhere")
+        os.makedirs(self.elsewhere)
+        self.link = os.path.join(os.path.dirname(self.root), "bin", "kiln")
+        os.makedirs(os.path.dirname(self.link))
+        os.symlink(os.path.join(self.root, "kiln.sh"), self.link)
+
+    def test_kiln_update_from_another_directory(self):
+        self.installed("b11000")
+        r = subprocess.run([self.link, "update"], cwd=self.elsewhere, env=self.env(),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Update llama.cpp", r.stdout)
+        self.assertIn("installed to llama-bin/", r.stdout)
+        self.assertEqual(self.build_in("llama-bin-backup", "old.txt"), "b11000")
+        self.assertNotIn("(build 11000,", self.build_in("llama-bin", "llama-server"))
+        self.assertEqual(os.listdir(self.elsewhere), [])
+
+    def test_help_names_update(self):
+        r = subprocess.run([self.link, "help"], cwd=self.elsewhere, env=self.env(),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("   update            upgrade llama.cpp", r.stdout)
+
+
 class SetupUsesIt(unittest.TestCase):
     """Every Unix installer goes through the one bNNNN lookup."""
 
@@ -370,10 +585,26 @@ class SetupUsesIt(unittest.TestCase):
         # install.sh is the one installer; install_{linux,fedora,mac}.sh
         # only run it.
         text = self.read("install.sh")
-        for call in ("kiln_install_llama_bin auto", 'kiln_install_llama_bin macos "$ARCH"'):
+        for call in ("kiln_install_llama_bin auto", 'kiln_install_llama_bin macos "$ARCH"',
+                     'ARCH="$(kiln_mac_arch)"'):
             with self.subTest(call):
                 self.assertIn(call, text)
         self.assertNotIn("llama.cpp/releases/latest", text)
+
+    def test_update_takes_the_same_builds(self):
+        text = self.read("update.sh")
+        for call in ("kiln_update_llama_bin auto",
+                     'kiln_update_llama_bin macos "$(kiln_mac_arch)"'):
+            with self.subTest(call):
+                self.assertIn(call, text)
+
+    def test_no_message_still_says_to_move_llama_bin_by_hand(self):
+        # Typed outside the checkout, a relative mv finds no llama-bin.
+        for parts in (("kiln.sh",), ("scripts", "download.py"),
+                      ("scripts", "unix", "lib_select.sh")):
+            with self.subTest(parts=parts):
+                with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+                    self.assertNotIn("mv llama-bin llama-bin-backup", fh.read())
 
 
 if __name__ == "__main__":

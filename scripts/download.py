@@ -15,6 +15,7 @@ import sys
 import traceback
 
 HW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardware.py")
+ROOT = os.path.dirname(os.path.dirname(HW))
 PY = sys.executable
 RULE = "=" * 60
 # Which head and projector, and from where, is per family in hardware.py.
@@ -63,23 +64,48 @@ print(f"    saved: {path} ({os.path.getsize(path)/1e9:.1f} GB)")
 '''
 
 
+def update_command():
+    """kiln update for this platform, by full path, so it runs from any
+    directory: update.bat on Windows, kiln.sh update elsewhere (macOS,
+    Linux, WSL)."""
+    if os.name == "nt":
+        # /s strips exactly the outer pair of quotes, keeping the inner
+        # ones around a path with spaces or parentheses, as control.py
+        # runs kiln.bat.
+        return 'cmd.exe /d /s /c ""%s""' % os.path.join(ROOT, "scripts", "windows",
+                                                        "update.bat")
+    return ["bash", os.path.join(ROOT, "kiln.sh"), "update"]
+
+
 def build_too_old(vid):
     """True, having said why, when the llama.cpp in llama-bin/ is older
-    than this model needs. kiln start would refuse it, so the download
-    would only be wasted disk. A build that is missing or cannot be read
-    is let through: kiln start says the rest."""
+    than this model needs and kiln update could not bring it up to date.
+    kiln start would refuse it, so the download would only be wasted
+    disk. A build that is missing or cannot be read is let through:
+    kiln start says the rest."""
     need = int(kv("--variant", vid).get("V_MIN_BUILD") or 0)
-    exe = os.path.join(os.path.dirname(os.path.dirname(HW)), "llama-bin",
+    exe = os.path.join(ROOT, "llama-bin",
                        "llama-server.exe" if os.name == "nt" else "llama-server")
     if not need or not os.path.isfile(exe):
         return False
     have = int(kv("--build", exe).get("BUILD") or 0)
     if not have or have >= need:
         return False
-    fix = ("kiln update" if os.name == "nt"
-           else "mv llama-bin llama-bin-backup && ./kiln.sh setup")
     say(" This model needs llama.cpp b%d or newer, and this one is b%d." % (need, have),
-        " Update it first, then download again:", "     " + fix)
+        " Upgrading llama.cpp first; the current build is kept in llama-bin-backup.", "")
+    # No stdin: update.bat ends on a pause, which would hold the
+    # download up until a key was pressed.
+    rc = subprocess.call(update_command(), stdin=subprocess.DEVNULL)
+    if rc == 0:
+        have = int(kv("--build", exe).get("BUILD") or 0)
+        if not have or have >= need:
+            say("", " llama.cpp is up to date. On to the download.", "")
+            return False
+        say("", " The newest llama.cpp is b%d, still older than b%d. Nothing was" % (have, need),
+            " downloaded. Try again once llama.cpp has published a newer build.")
+        return True
+    say("", " llama.cpp could not be upgraded, so nothing was downloaded. Once",
+        " what is said above is fixed, run kiln update, then download again.")
     return True
 
 

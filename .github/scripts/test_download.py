@@ -46,6 +46,74 @@ class Quant(unittest.TestCase):
         self.assertNotIn("VARIANT=base", out)
 
 
+class Upgrade(unittest.TestCase):
+    """A model that needs a newer llama.cpp than llama-bin/ holds upgrades
+    it before anything downloads, on every platform. kiln update runs by
+    the checkout's full path, since kiln is typed from any directory."""
+
+    def check(self, builds, rc=0, nt=False):
+        """build_too_old for Qwen4 (b13005), with llama-bin's build read as
+        each of builds in turn and kiln update exiting rc. Returns (result,
+        the commands run, what was said)."""
+        reads = list(builds)
+        calls = []
+
+        def kv(*args):
+            if args[0] == "--variant":
+                return {"V_MIN_BUILD": "13005"}
+            if args[0] == "--build":
+                return {"BUILD": str(reads.pop(0))}
+            return {}
+
+        def call(cmd, **kw):
+            calls.append((cmd, kw))
+            return rc
+        with mock.patch.object(download, "kv", kv), \
+                mock.patch.object(download.os.path, "isfile", lambda p: True), \
+                mock.patch.object(download.os, "name", "nt" if nt else "posix"), \
+                mock.patch.object(download.subprocess, "call", call), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            got = download.build_too_old("qwen4-35b")
+        return got, calls, out.getvalue()
+
+    def test_an_old_build_is_upgraded_and_the_download_goes_on(self):
+        got, calls, out = self.check([11355, 13050])
+        self.assertFalse(got, out)
+        self.assertEqual(calls, [(["bash", os.path.join(ROOT, "kiln.sh"), "update"],
+                                  {"stdin": download.subprocess.DEVNULL})])
+        self.assertIn("needs llama.cpp b13005 or newer, and this one is b11355", out)
+        self.assertIn("kept in llama-bin-backup", out)
+        self.assertIn("On to the download", out)
+        self.assertNotIn("mv llama-bin", out)
+
+    def test_windows_runs_update_bat_with_no_stdin_for_its_pause(self):
+        got, calls, out = self.check([11355, 13050], nt=True)
+        self.assertFalse(got, out)
+        bat = os.path.join(ROOT, "scripts", "windows", "update.bat")
+        self.assertEqual(calls, [('cmd.exe /d /s /c ""%s""' % bat,
+                                  {"stdin": download.subprocess.DEVNULL})])
+
+    def test_an_upgrade_that_fails_stops_before_any_download(self):
+        got, calls, out = self.check([11355], rc=1)
+        self.assertTrue(got)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("could not be upgraded, so nothing was downloaded", out)
+        self.assertIn("run kiln update, then download again", out)
+
+    def test_the_newest_build_still_too_old_stops(self):
+        got, _, out = self.check([11355, 12999])
+        self.assertTrue(got)
+        self.assertIn("The newest llama.cpp is b12999, still older than b13005", out)
+
+    def test_a_build_new_enough_runs_nothing(self):
+        for build in (13005, 13100, 0):
+            with self.subTest(build=build):
+                got, calls, out = self.check([build])
+                self.assertFalse(got)
+                self.assertEqual(calls, [])
+                self.assertEqual(out, "")
+
+
 class Finish(unittest.TestCase):
     def test_windows_names_kiln_start_not_launch_bat(self):
         # launch.bat is in scripts\windows, not in the folder the user is

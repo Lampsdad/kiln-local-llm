@@ -141,10 +141,22 @@ if errorlevel 1 (
 )
 
 :: ---- back up the existing install ----
+:: Windows will not move a folder while a llama-server from it is
+:: running. The extraction below would then write over that build in
+:: place, and its restore delete what it could of it, so stop here
+:: with llama-bin\ untouched. kiln get runs this for a model that
+:: needs a newer build, often while another model is being served.
 if exist "llama-bin\llama-server.exe" (
     echo  Backing up current llama-bin\ to %BACKUP%\ ...
     if exist "%BACKUP%" rmdir /S /Q "%BACKUP%"
     move /Y "llama-bin" "%BACKUP%" >nul
+)
+if exist "llama-bin\llama-server.exe" (
+    echo  ERROR: llama-bin\ could not be moved aside, so nothing was changed.
+    echo  A running llama-server holds it: stop it with kiln stop, then
+    echo  run kiln update again.
+    del "%TEMP%\%ZIP%" >nul 2>&1
+    pause & exit /b 1
 )
 
 :: ---- extract ----
