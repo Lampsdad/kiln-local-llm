@@ -1458,6 +1458,10 @@ class KilnApp(App):
         self.refresh_bindings()
 
     def poll_job(self):
+        try:
+            live = self.query_one("#live", Static)
+        except NoMatches:
+            return  # quitting has begun taking the widgets down
         job = self.ctl.jobs.get(self.job_id) if self.job_id else None
         if job is None:
             return
@@ -1471,8 +1475,7 @@ class KilnApp(App):
             key = opencode.read_key()
             for line in lines:
                 say(log, visible(redact(line, key)))
-            self.query_one("#live", Static).update(
-                plain(visible(redact(self.partial, key))))
+            live.update(plain(visible(redact(self.partial, key))))
         self.job_offset = v["offset"]
         box = self.query_one("#activity")
         if v["running"]:
