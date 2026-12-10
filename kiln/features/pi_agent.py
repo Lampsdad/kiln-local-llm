@@ -77,7 +77,7 @@ import sys
 sys.dont_write_bytecode = True
 # client_config: reading and writing the config, and the command line.
 # plan: the output budget. platform: this side. util: Refused.
-from kiln.core import plan, platform, util  # noqa: E402
+from kiln.core import features, plan, platform, util  # noqa: E402
 from kiln.features import client_config  # noqa: E402
 
 PROVIDER_ID = "kiln"
@@ -336,8 +336,56 @@ def follow(side, url, local, alias, notes):
                                        local, alias, notes)
 
 
+# pi reads its models.json afresh, so kiln start has nothing to add.
+RESTART = ""
+
+
 def main(argv=None):
     return client_config.client_main(sys.modules[__name__], argv)
+
+
+# ---------------------------------------------------------------
+#  The feature
+# ---------------------------------------------------------------
+
+def board_row(ctx):
+    """pi on the TUI's Clients line: whether it is here, wired to kiln,
+    and the model it starts on (settings.json)."""
+    path = config_path(None)
+    doc = client_config.read_or_empty(load_config, path)
+    settings = client_config.read_or_empty(load_settings, settings_path(path))
+    starts_on = ("%s/%s" % (settings.get("defaultProvider"),
+                            settings.get("defaultModel"))
+                 if settings.get("defaultProvider")
+                 and settings.get("defaultModel") else "")
+    return {"label": NAME, "key": "p",
+            "here": bool(shutil.which(COMMAND)) or os.path.isdir(agent_dir()),
+            "wired": PROVIDER_ID in (doc.get("providers") or {}),
+            "starts_on": starts_on}
+
+
+def board_config(front):
+    """models.json where the status board looks: PI_CODING_AGENT_DIR as
+    written, else ~/.pi/agent, as kiln.sh and kiln.bat found it."""
+    d = (os.environ.get("PI_CODING_AGENT_DIR")
+         or os.path.join(os.path.expanduser("~"), ".pi", "agent"))
+    return os.path.join(d, "models.json")
+
+
+def next_hint(ctx):
+    if client_config.board_unwired(COMMAND, board_config(ctx["front"]),
+                                   ctx["front"]):
+        return {"verb": COMMAND, "text": "connect pi (installed here)"}
+    return None
+
+
+FEATURE = features.Feature(
+    "pi",
+    "kiln pi: the same for pi",
+    verbs=("pi",), requires=("client_config",),
+    board_rows=board_row, next_hint=next_hint, client=True,
+    tui_actions={"pi": (["pi"], "Set up pi")},
+    tui_keys=("simple:pi",))
 
 
 if __name__ == "__main__":

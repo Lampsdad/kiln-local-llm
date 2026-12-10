@@ -371,11 +371,12 @@ class TunnelRefused(Sandbox):
     def test_ctrl_c_turns_cursor_following_off(self):
         server = self.spawn("server", "sleep", "300")
         r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
-                            'kiln_cursor_unfollow() { echo UNFOLLOWED; }; '
+                            'kiln_hooks() { echo "HOOKS $*"; }; '
                             'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("UNFOLLOWED", r.stdout)
+        # The stop hooks, Cursor's unfollow among them (lib_features.sh).
+        self.assertIn("HOOKS stop", r.stdout)
 
 
 class StartScripts(unittest.TestCase):

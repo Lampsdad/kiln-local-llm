@@ -25,9 +25,9 @@ sys.dont_write_bytecode = True
 # it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
 import kiln.__main__ as entry  # noqa: E402
-from kiln.core import (control, download, hardware, paths,  # noqa: E402
-                       plan, platform, server)
-from kiln.features import bench, cursor, selfupdate, tui  # noqa: E402
+from kiln.core import (config, control, download, hardware,  # noqa: E402
+                       paths, plan, platform, server)
+from kiln.features import bench, cursor, selfupdate, tui, tunnel  # noqa: E402
 
 
 def norm(path):
@@ -43,7 +43,7 @@ class Root(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "kiln.sh")))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "kiln.bat")))
         for mod in (paths, control, download, hardware, platform, bench,
-                    cursor, selfupdate, tui):
+                    cursor, selfupdate, tui, tunnel, config):
             with self.subTest(mod.__name__):
                 self.assertEqual(norm(mod.ROOT), norm(ROOT))
 
@@ -58,8 +58,10 @@ class Root(unittest.TestCase):
                  ("llama-bin",)),
                 ("server.KEY_FILE", server.KEY_FILE, ("api_key.txt",)),
                 ("cursor.STATE", cursor.STATE, (".kiln",)),
-                ("control.CURSOR_RECORD", control.CURSOR_RECORD,
-                 (".kiln", "cursor.json")),
+                ("cursor.RECORD", cursor.RECORD, (".kiln", "cursor.json")),
+                ("tunnel.TUNNEL_ERROR", tunnel.TUNNEL_ERROR,
+                 (".kiln", "tunnel-error")),
+                ("config.PATH", config.PATH, (".kiln", "config.json")),
                 ("tui.VENV's folder", os.path.dirname(tui.VENV), (".kiln",)),
                 ("bench.RESULTS_FILE", bench.RESULTS_FILE,
                  ("kiln-benchmark.json",))):
@@ -126,6 +128,8 @@ class Entry(unittest.TestCase):
         "download": (["unix"], {"V_ID": "base", "V_QUANTS": "Q8_0",
                                 "QUANT": "NOPE"}, 1, "has no NOPE quant"),
         "tools": (["rm", "unix"], {}, 1, "usage: ./kiln.sh rm VARIANT"),
+        # No llama-bench in the sandbox.
+        "sweep": (["bench", "unix", "check"], {}, 1, "install script"),
         "opencode": (["--help"], {}, 0, "usage: kiln opencode"),
         "pi_agent": (["--help"], {}, 0, "usage: kiln pi"),
         "cursor": (["--help"], {}, 0, "usage: kiln cursor"),
@@ -157,6 +161,17 @@ class Entry(unittest.TestCase):
                 if os.path.basename(d) == "__pycache__"]
         self.assertEqual(left, [])
 
+    def test_tools_bench_from_before_the_move_still_runs(self):
+        # A benchmark.sh running while kiln updated itself names tools.
+        root = sandbox(self)
+        main = os.path.join(root, "kiln", "__main__.py")
+        for tool in ("bench", "quality"):
+            with self.subTest(tool):
+                r = run([sys.executable, main, "tools", tool, "unix",
+                         "check"], root)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("install script", r.stdout)
+
     def test_a_name_it_does_not_know(self):
         r = run([sys.executable, paths.ENTRY, "nonesuch"], ROOT)
         self.assertEqual(r.returncode, 2)
@@ -168,7 +183,8 @@ class Forwarders(unittest.TestCase):
     the old path: a start.sh that was running when kiln updated itself,
     a systemd unit, the docs."""
 
-    NAMES = sorted(entry.MODULES)
+    # sweep came after the move, so nothing names scripts/sweep.py.
+    NAMES = sorted(n for n in entry.MODULES if n != "sweep")
 
     def test_each_old_path_is_still_there(self):
         for name in self.NAMES:

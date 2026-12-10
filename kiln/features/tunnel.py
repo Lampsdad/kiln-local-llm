@@ -1,0 +1,81 @@
+"""kiln's Cloudflare quick tunnel: the public URL Cursor reaches the
+model through.
+
+Until the server launch moves into Python, the shell opens and closes
+the tunnel: scripts/unix/lib_tunnel.sh and the tunnel block in start.sh,
+the one in scripts/windows/start.bat, and kiln_tunnel.ps1. The start
+scripts run it between `hooks ready` and `hooks ready URL`, at
+features.TUNNEL_ORDER. This module holds what kiln tui reads about it:
+whether cloudflared is installed, the address the running tunnel was
+given, and why the last start got none.
+
+Turned off (`kiln disable tunnel`), kiln start opens no tunnel, as
+KILN_NO_TUNNEL=1 does, and says so. The status board drops its
+cloudflared and tunnel rows, and kiln tui its Tunnel rows and the l and
+t keys. kiln stop still stops a tunnel left running from before.
+"""
+import os
+import re
+import shutil
+
+from kiln.core import control, features
+from kiln.core.paths import ROOT
+
+# What the board checks on Windows, and the only place start.bat looks.
+CF_EXE_WINDOWS = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
+CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
+# Why the last start got no tunnel, in words; each start clears it.
+TUNNEL_ERROR = os.path.join(ROOT, ".kiln", "tunnel-error")
+TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
+                    re.I)
+
+
+def installed(plat):
+    if plat == "windows":
+        return os.path.isfile(CF_EXE_WINDOWS)
+    return shutil.which("cloudflared") is not None
+
+
+def tunnel_url():
+    """The newest quick-tunnel address any cloudflared log mentions."""
+    found, newest = "", -1.0
+    for name in CF_LOGS:
+        path = os.path.join(ROOT, name)
+        try:
+            mtime = os.path.getmtime(path)
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                hits = TUNNEL.findall(fh.read())
+        except OSError:
+            continue
+        if hits and mtime > newest:
+            found, newest = hits[-1], mtime
+    return found
+
+
+def slow_facts():
+    return {"installed": installed(control.platform_id())}
+
+
+def board_row(ctx):
+    """The tunnel for the TUI's Server panel. ctx: state, the server's;
+    running, whether kiln's cloudflared is up."""
+    out = {"url": "", "error": ""}
+    # Only meaningful while both halves are up: a log outlives the
+    # tunnel it describes.
+    if ctx.get("state") in ("ready", "loading") and ctx.get("running"):
+        url = tunnel_url()
+        out["url"] = url + "/v1" if url else ""
+    if ctx.get("state") == "ready" and not out["url"]:
+        try:
+            with open(TUNNEL_ERROR, encoding="utf-8", errors="replace") as fh:
+                out["error"] = fh.read().strip()
+        except OSError:
+            pass
+    return out
+
+
+FEATURE = features.Feature(
+    "tunnel",
+    "a public Cloudflare quick tunnel to the server, for Cursor",
+    board_rows=board_row, slow_facts=slow_facts,
+    tui_keys=("toggle_local", "copy:tunnel"))

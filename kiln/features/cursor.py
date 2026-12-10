@@ -73,7 +73,7 @@ sys.dont_write_bytecode = True
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
 # platform: where this runs. server: the key and what answers.
 # plan: the models on disk. util: UTF-8 output.
-from kiln.core import plan, platform, server, util  # noqa: E402
+from kiln.core import features, plan, platform, server, util  # noqa: E402
 
 # Cursor's settings live in one JSON value of this row in state.vscdb.
 KEY = ("src.vs.platform.reactivestorage.browser."
@@ -854,6 +854,87 @@ def main(argv=None):
         print("kiln: %s" % e, file=sys.stderr)
         print("kiln: Cursor's settings were not changed.", file=sys.stderr)
         return 1
+
+
+# ---------------------------------------------------------------
+#  The feature
+# ---------------------------------------------------------------
+# The start scripts and kiln stop reach --follow and --unfollow through
+# these hooks: `hooks ready URL` once the tunnel is up, and `hooks stop`.
+# (Not in the docstring above: kiln cursor --help prints it.)
+
+def on_tunnel(ctx):
+    """Once kiln's tunnel is up: Cursor follows it (cmd_follow)."""
+    main(["--follow", ctx["url"]])
+
+
+def on_stop(ctx):
+    """The tunnel or the server has gone: Cursor's own settings back."""
+    main(["--unfollow"])
+
+
+def waiting():
+    """True while a connect is queued for Cursor to close: kiln cursor or
+    kiln start found it open, and Cursor writes its settings back when it
+    quits, so the change waits for that."""
+    try:
+        with open(PENDING, encoding="utf-8") as fh:
+            return json.load(fh).get("op") == "connect"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def slow_facts():
+    """Whether Cursor has run on this machine (from WSL: on Windows).
+    Slow: from WSL, finding it runs cmd.exe."""
+    try:
+        return {"here": bool(find_db())}
+    except Exception:  # noqa: BLE001 -- unknown is "not here"
+        return {"here": False}
+
+
+def board_row(ctx):
+    """Cursor on the TUI's Clients line. It reaches the model only through
+    a public URL, so a start with no tunnel leaves it nowhere."""
+    return {"label": "Cursor", "key": "C",
+            "here": bool(ctx["slow"].get("here")),
+            "wired": os.path.exists(RECORD), "starts_on": "",
+            "waiting": waiting(), "needs_tunnel": True}
+
+
+def next_hint(ctx):
+    """The status board's last hint, once OpenCode and pi have had theirs.
+    kiln.sh also says when Cursor is set up, and when it has no tunnel."""
+    if not os.path.isfile(RECORD):
+        return {"verb": "cursor", "text": "connect Cursor to the server"}
+    if ctx["front"] != "sh":
+        return None
+    error = os.path.join(STATE, "tunnel-error")
+    if os.path.isfile(error):
+        # The start's tunnel failed (Cloudflare 429, say): Cursor points
+        # nowhere until a start gets one.
+        try:
+            with open(error, "rb") as fh:
+                why = fh.read().split(b"\n")[0][:120]
+        except OSError:
+            why = b""
+        return {"note": "Server is up, but there is no tunnel for Cursor: "
+                        + why.decode("utf-8", "replace"),
+                "verb": "start", "text": "restart to try for a tunnel"}
+    return {"note": "Server is up. Cursor follows its tunnel."}
+
+
+FEATURE = features.Feature(
+    "cursor",
+    "kiln cursor: point Cursor at the model, and keep it on each new tunnel",
+    verbs=("cursor",),
+    hooks=(("ready", 30, on_tunnel), ("stop", 30, on_stop)),
+    board_rows=board_row, slow_facts=slow_facts, client=True,
+    next_hint=next_hint,
+    tui_actions={
+        # Never waits: with Cursor open, the change is made once it closes.
+        "cursor": (["cursor", "--no-wait"], "Set up Cursor")},
+    tui_keys=("simple:cursor",))
 
 
 if __name__ == "__main__":

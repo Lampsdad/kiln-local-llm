@@ -14,6 +14,9 @@ echo.
 exit /b 1
 :path_ok
 setlocal enabledelayedexpansion
+:: The feature switches are read afresh by each kiln (:features), never
+:: taken from the window or from the kiln that started this one.
+set "FEATURES_READ="
 cd /d "%~dp0..\.."
 call "%~dp0lib_ui.bat"
 
@@ -37,6 +40,8 @@ call "%~dp0lib_ui.bat"
 ::    kiln tui             full-screen app, with a benchmark
 ::    kiln bench | quality | clean | help
 ::    kiln path [--remove] put kiln on PATH, for any folder
+::    kiln features        which features are on
+::    kiln enable NAME | disable NAME
 ::
 ::  Everything here delegates to the existing scripts, and none
 ::  of them changed to accommodate it -- any of them can still be
@@ -75,6 +80,9 @@ if /I "%CMD%"=="bench"    goto :cmd_bench
 if /I "%CMD%"=="quality"  goto :cmd_quality
 if /I "%CMD%"=="clean"    goto :cmd_clean
 if /I "%CMD%"=="path"     goto :cmd_path
+if /I "%CMD%"=="features" goto :cmd_features
+if /I "%CMD%"=="enable"   goto :cmd_features
+if /I "%CMD%"=="disable"  goto :cmd_features
 if /I "%CMD%"=="help"     goto :cmd_help
 if /I "%CMD%"=="-h"       goto :cmd_help
 if /I "%CMD%"=="--help"   goto :cmd_help
@@ -100,6 +108,10 @@ if not defined PY_EXE (
     echo.
     goto :cmd_status
 )
+:: With the TUI turned off (kiln disable tui) the board is what kiln
+:: shows, so it does not say why.
+call :features
+if "%FEATURE_TUI%"=="0" goto :cmd_status
 :: Do not redirect stdout here: that would make isatty() false.
 %PY_EXE% -c "import sys; raise SystemExit(0 if sys.stdin.isatty() and sys.stdout.isatty() else 1)" 2>nul
 if errorlevel 1 (
@@ -133,7 +145,7 @@ call :rule
 call :row "kiln"         "%ST_KILN_S%"
 call :row "llama.cpp"    "%ST_BIN_S%"
 call :row "MTP support"  "%ST_MTP_S%"
-call :row "cloudflared"  "%ST_CF_S%"
+if not "%FEATURE_TUNNEL%"=="0" call :row "cloudflared"  "%ST_CF_S%"
 call :row "GPU"          "%ST_GPU_S%"
 call :row "profile"      "%ST_TIER_S%"
 call :row "disk free"    "%ST_FREE_S%"
@@ -151,7 +163,7 @@ if not defined ST_SHARED_HIDE call :row "shared files" "%ST_SHARED_S%"
 call :rule
 call :row "server"       "%ST_RUN_S%"
 call :row "API key"      "%ST_KEY_S%"
-call :row "tunnel"       "%ST_URL_S%"
+if not "%FEATURE_TUNNEL%"=="0" call :row "tunnel"       "%ST_URL_S%"
 call :rule
 echo.
 if defined ST_NEXT echo  %C_HL%Next:%C_0%  %ST_NEXT%
@@ -179,6 +191,8 @@ set "ST_NEXT="
 set "ST_BIN=0"
 set "ST_BIN_S=%C_ERR%not installed%C_0%"
 call "%~dp0lib_python.bat"
+:: Which features are on, for the rows and the Next hint below.
+call :features
 :: hardware.py reads both forms llama-server prints: "version: 8679
 :: (94ca829b6)" and, from newer builds, "version: 0.4.0-dev (build
 :: 10901, ...)". The findstr fallback below handles only the first.
@@ -401,12 +415,60 @@ if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebac
 if not defined NEED_LABEL if defined ST_GEMMA_S set "NEED_LABEL=Gemma 4"
 if not defined ST_NEXT if not "%BUILD%"=="0" if %BUILD% LSS %V_MIN_BUILD% set "ST_NEXT=%C_AC%kiln update%C_0%   %NEED_LABEL% needs llama.cpp b%V_MIN_BUILD% or newer"
 if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    start a model"
+if not defined ST_NEXT call :next_hint
+exit /b 0
+
+:: :next_hint  The Next line for a server that is up: the first hint a
+:: feature that is on gives (features.py next_hint), OpenCode, pi, then
+:: Cursor. Python strips anything cmd would parse, and NEXT_GAP pads
+:: the verb to the column the lines above use.
+:next_hint
+if not defined PY_EXE goto :next_hint_shell
+set "NEXT_VERB="
+set "NEXT_TEXT="
+set "NEXT_GAP=0"
+for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" next --kv bat 2^>nul`) do (
+    if "%%A"=="NEXT_VERB" set "NEXT_VERB=%%B"
+    if "%%A"=="NEXT_TEXT" set "NEXT_TEXT=%%B"
+    if "%%A"=="NEXT_GAP" set "NEXT_GAP=%%B"
+)
+if not defined NEXT_VERB exit /b 0
+set "NPAD=             "
+set "NPAD=!NPAD:~0,%NEXT_GAP%!"
+set "ST_NEXT=%C_AC%kiln !NEXT_VERB!%C_0%!NPAD! !NEXT_TEXT!"
+exit /b 0
+:: No Python, so no switches either: every feature is on.
 :: OpenCode or pi on PATH but never connected: kiln start names them
 :: too. A findstr, not a parse; kiln opencode and kiln pi check.
-if not defined ST_NEXT call :unwired opencode && set "ST_NEXT=%C_AC%kiln opencode%C_0% connect OpenCode (installed here)"
+:next_hint_shell
+call :unwired opencode && set "ST_NEXT=%C_AC%kiln opencode%C_0% connect OpenCode (installed here)"
 if not defined ST_NEXT call :unwired pi && set "ST_NEXT=%C_AC%kiln pi%C_0%       connect pi (installed here)"
 if not defined ST_NEXT if not exist ".kiln\cursor.json" set "ST_NEXT=%C_AC%kiln cursor%C_0%   connect Cursor to the server"
 exit /b 0
+
+:: :features  FEATURE_<NAME>=1 or 0 for every feature, from
+:: .kiln/config.json (kiln enable / kiln disable; features.py). Read
+:: once. Without Python every feature counts as on, and so does one
+:: kiln has no line for. Only FEATURE_ names are set.
+:features
+if defined FEATURES_READ exit /b 0
+set "FEATURES_READ=1"
+for /f "delims==" %%V in ('set FEATURE_ 2^>nul') do set "%%V="
+if not defined PY_EXE call "%~dp0lib_python.bat"
+if not defined PY_EXE exit /b 0
+for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" features --kv`) do (
+    set "FK=%%A"
+    if "!FK:~0,8!"=="FEATURE_" set "%%A=%%B"
+)
+exit /b 0
+
+:: :need_feature <NAME> <name>  errorlevel 1, after saying how to turn
+:: it back on, when feature <name> is off.
+:need_feature
+call :features
+if not "!FEATURE_%~1!"=="0" exit /b 0
+echo  %C_ERR%%~2 is turned off here.%C_0% Turn it on with: kiln enable %~2
+exit /b 1
 
 :: :unwired <opencode|pi>  errorlevel 0 when the tool is on PATH and
 :: its config holds no "kiln" provider, the way kiln opencode and
@@ -512,12 +574,12 @@ if "%HIT%"=="1" (
 ) else (
     echo   %C_MU%nothing was running%C_0%
 )
-:: With no tunnel, Cursor's OpenAI override points nowhere: off until
-:: the next start, if kiln cursor set it up.
-if not exist ".kiln\cursor.json" goto :stop_done
+:: The stop hooks (features.py): with no tunnel, Cursor's OpenAI
+:: override points nowhere, so it is off until the next start, if kiln
+:: cursor set it up. The tunnel above is stopped even when the tunnel is
+:: turned off: one may be left from before.
 call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor --unfollow
-:stop_done
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" hooks stop
 echo.
 exit /b 0
 
@@ -603,6 +665,8 @@ exit /b 0
 :cmd_cursor
 call :need_python "to edit Cursor's settings."
 if errorlevel 1 exit /b 1
+call :need_feature CURSOR cursor
+if errorlevel 1 exit /b 1
 :: The key to paste into Cursor has to exist first.
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
@@ -612,6 +676,8 @@ exit /b %errorlevel%
 
 :cmd_opencode
 call :need_python "to write the OpenCode config."
+if errorlevel 1 exit /b 1
+call :need_feature OPENCODE opencode
 if errorlevel 1 exit /b 1
 :: The config references api_key.txt rather than copying it, and
 :: OpenCode will not start if that file is missing.
@@ -624,6 +690,8 @@ exit /b %errorlevel%
 
 :cmd_pi
 call :need_python "to write pi's models.json."
+if errorlevel 1 exit /b 1
+call :need_feature PI pi
 if errorlevel 1 exit /b 1
 :: pi reads api_key.txt on its first request to the server, so make
 :: sure there is one to read.
@@ -649,6 +717,8 @@ if errorlevel 1 exit /b 1
 :cmd_tui
 call :need_python "for the TUI." "Install Python 3.9+ from https://python.org"
 if errorlevel 1 exit /b 1
+call :need_feature TUI tui
+if errorlevel 1 exit /b 1
 :: Takes over this window until you quit it. A model started from it
 :: keeps serving afterwards -- every verb runs detached. U in it runs
 :: kiln self-update, which can rewrite this file, so the exit shares
@@ -656,11 +726,23 @@ if errorlevel 1 exit /b 1
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" tui %2 %3 %4 %5 & exit /b !errorlevel!
 
 :cmd_bench
+call :need_feature BENCH bench
+if errorlevel 1 exit /b 1
 call "%~dp0benchmark.bat"
 exit /b %errorlevel%
 
 :cmd_quality
+call :need_feature BENCH bench
+if errorlevel 1 exit /b 1
 call "%~dp0quality.bat"
+exit /b %errorlevel%
+
+:: kiln features lists them; kiln enable NAME / kiln disable NAME switch
+:: one, in .kiln\config.json (kiln\core\features.py).
+:cmd_features
+call :need_python "to switch features."
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" %1 %2 %3
 exit /b %errorlevel%
 
 :cmd_clean

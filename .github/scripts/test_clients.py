@@ -291,49 +291,62 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
             return fh.read()
 
+    # Through the ready hooks with no URL, which run before the tunnel
+    # (kiln/core/features.py); clients.main checks KILN_NO_CLIENTS.
     def test_unix_start_script(self):
         text = self.read("scripts", "unix", "start.sh")
         ready = text.index('echo "Server is ready."')
-        follow = text.index("kiln_clients_follow")
+        follow = text.index("kiln_hooks ready\n")
         self.assertLess(ready, follow)
         self.assertLess(follow, text.index("KILN_NO_TUNNEL:-"))
 
     def test_windows_start(self):
         text = self.read("scripts", "windows", "start.bat")
-        call = text.index("call :clients_follow")
+        call = text.index("call :hooks ready\n")
         self.assertLess(text.index(":ready"), call)
         self.assertLess(call, text.index("if defined KILN_NO_TUNNEL"))
-        self.assertIn('"%~dp0..\\..\\kiln\\__main__.py" clients', text)
-        self.assertIn("if defined KILN_NO_CLIENTS exit /b 0", text)
+        self.assertIn('"%~dp0..\\..\\kiln\\__main__.py" hooks %*', text)
+
+    def test_the_ready_hook_is_clients_main(self):
+        from kiln.core import features
+        calls = []
+        with mock.patch.object(clients, "main", calls.append):
+            features.run_hook("ready", settings={"features": {}})
+        self.assertEqual(calls, [[]])
+        calls.clear()
+        # Off, or with client_config off, it does not run.
+        for off in ("clients", "client_config"):
+            with mock.patch.object(clients, "main", calls.append):
+                features.run_hook("ready", settings={"features": {off: False}})
+            self.assertEqual(calls, [], off)
 
     def test_the_benchmark_turns_it_off(self):
         self.assertEqual(bench.BENCH_ENV.get("KILN_NO_CLIENTS"), "1")
 
-    @unittest.skipIf(os.name == "nt", "lib_server.sh is the Unix half")
-    def test_lib_server_runs_it_unless_turned_off(self):
-        lib = os.path.join(ROOT, "scripts", "unix", "lib_server.sh")
+    @unittest.skipIf(os.name == "nt", "lib_features.sh is the Unix half")
+    def test_kiln_hooks_runs_python_and_never_fails(self):
+        lib = os.path.join(ROOT, "scripts", "unix", "lib_features.sh")
         with tempfile.TemporaryDirectory() as tmp:
             marker = os.path.join(tmp, "ran")
             fake = os.path.join(tmp, "py")
             with open(fake, "w") as fh:
-                fh.write('#!/bin/sh\necho "$1 $2" > %s\nexit 3\n' % marker)
+                fh.write('#!/bin/sh\necho "$1 $2 $3" > %s\nexit 3\n' % marker)
             os.chmod(fake, 0o755)
-            script = ('. "$1"; KILN_PY="$2"; kiln_clients_follow; '
+            script = ('. "$1"; KILN_PY="$2"; kiln_hooks ready; '
                       'echo done')
-            env = dict(os.environ, KILN_NO_CLIENTS="1")
-            r = subprocess.run(["bash", "-c", script, "-", lib, fake],
-                               cwd=tmp, env=env, capture_output=True,
-                               text=True)
+            # Without Python, nothing.
+            r = subprocess.run(["bash", "-c", script, "-", lib, ""],
+                               cwd=tmp, capture_output=True, text=True)
             self.assertEqual(r.stdout.strip(), "done", r.stderr)
             self.assertFalse(os.path.exists(marker))
-            env.pop("KILN_NO_CLIENTS")
-            r = subprocess.run(["bash", "-c", script, "-", lib, fake],
-                               cwd=tmp, env=env, capture_output=True,
+            r = subprocess.run(["bash", "-c", "set -e; " + script, "-", lib,
+                                fake], cwd=tmp, capture_output=True,
                                text=True)
-            # A failure in it never fails the start.
+            # A failure in it never fails the start, even under set -e.
             self.assertEqual(r.stdout.strip(), "done", r.stderr)
             with open(marker) as fh:
-                self.assertEqual(fh.read().strip(), "kiln/__main__.py clients")
+                self.assertEqual(fh.read().strip(),
+                                 "kiln/__main__.py hooks ready")
 
 
 if __name__ == "__main__":

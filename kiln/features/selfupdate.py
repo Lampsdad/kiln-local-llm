@@ -39,6 +39,11 @@ downloads nothing. It does this at most once a day, caches the answer
 inside .git, and gives up after a few seconds when offline. Set
 KILN_NO_UPDATE_CHECK=1 to turn off the network part.
 
+`kiln disable selfupdate` turns it off for good: the board and kiln tui
+show the version and nothing else, and the TUI's U goes. `kiln
+self-update` itself still runs when typed, since it is how a kiln with
+a bug gets the fix.
+
 Usage:
     selfupdate.py              update on the saved channel
     selfupdate.py --main       follow main from now on, then update
@@ -59,6 +64,7 @@ import subprocess
 import sys
 import time
 
+from kiln.core import features
 from kiln.core.paths import ROOT
 
 REPO_URL = "https://github.com/Lampsdad/kiln-local-llm"
@@ -287,7 +293,8 @@ def notice(root):
     try:
         require_clone(root)
         print("KILN_VERSION=" + board_safe(describe(root)))
-        if os.environ.get("KILN_NO_UPDATE_CHECK"):
+        if (os.environ.get("KILN_NO_UPDATE_CHECK")
+                or not features.is_on("selfupdate")):
             return
         require_main(root)
         channel = get_channel(root)
@@ -490,6 +497,16 @@ def main(argv=None):
     except Refused as e:
         say("", *str(e).splitlines(), "")
         return 1
+
+
+FEATURE = features.Feature(
+    "selfupdate",
+    "the daily check for a newer kiln, on the status board and in kiln tui",
+    tui_actions={
+        "self-update": (["self-update"], "Update kiln"),
+        "self-update-check": (["self-update", "--check"],
+                              "Check for a kiln update")},
+    tui_keys=("simple:self-update",))
 
 
 if __name__ == "__main__":

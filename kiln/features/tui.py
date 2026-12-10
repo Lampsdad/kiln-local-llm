@@ -38,6 +38,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
+from kiln.core import features  # noqa: E402
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
 
 WINDOWS = os.name == "nt"
@@ -157,6 +158,15 @@ def main(argv=None):
     # the child drawing over the shell.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     return subprocess.call([venv_python(), ENTRY, "tui"] + argv)
+
+
+# Here, not in tui_app.py: the registry reads this without Textual.
+FEATURE = features.Feature(
+    "tui",
+    "kiln tui, the full-screen app; kiln with no command opens it",
+    verbs=("tui",),
+    # tui_app.py imports bench for its Speed panel and benchmark screen.
+    requires=("bench",))
 
 
 if __name__ == "__main__":

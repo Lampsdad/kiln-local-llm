@@ -49,6 +49,8 @@ fi
 # not ours.
 . "$SCRIPT_DIR/lib_tunnel.sh"
 . "$SCRIPT_DIR/lib_server.sh"
+# Which features are on, and their hooks: kiln_feature_on, kiln_hooks.
+. "$SCRIPT_DIR/lib_features.sh"
 
 # ── per-family flags: sampling, MTP head, vision (lib_select.sh) ─
 # Before the stop below: a build too old for this family exits
@@ -133,25 +135,34 @@ fi
 echo "Server is ready."
 # A reason left by the last start that had no tunnel; this one may.
 rm -f "$KILN_TUNNEL_ERROR"
-# OpenCode and pi start on this model, where kiln has set them up.
-kiln_clients_follow
+# The ready hooks before the tunnel: OpenCode and pi start on this
+# model, where kiln has set them up (KILN_NO_CLIENTS=1 skips them).
+kiln_hooks ready
 
 # ── start cloudflared tunnel ─────────────────────────────────
 # KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
 # can still reach the port. The benchmark in kiln tui sets it, so
-# measuring a setup never puts a server on the internet.
-if [ -n "${KILN_NO_TUNNEL:-}" ] || ! command -v cloudflared &>/dev/null; then
-    if [ -n "${KILN_NO_TUNNEL:-}" ]; then
+# measuring a setup never puts a server on the internet. So does
+# turning the tunnel off: kiln disable tunnel.
+TUNNEL_OFF=""
+kiln_feature_on tunnel || TUNNEL_OFF=1
+if [ -n "${KILN_NO_TUNNEL:-}" ] || [ -n "$TUNNEL_OFF" ] ||
+   ! command -v cloudflared &>/dev/null; then
+    if [ -n "${KILN_NO_TUNNEL:-}" ] || [ -n "$TUNNEL_OFF" ]; then
         # Linux leaves the tunnel up across restarts for a stable URL,
         # so one may still be forwarding to this port. No tunnel means
         # none. (macOS and Fedora stopped it before the server started.)
         [ "$PLATFORM" = linux ] && { kiln_stop_tunnel "$PORT" || true; }
-        echo "Tunnel skipped (KILN_NO_TUNNEL) -- no public URL."
+        if [ -n "${KILN_NO_TUNNEL:-}" ]; then
+            echo "Tunnel skipped (KILN_NO_TUNNEL) -- no public URL."
+        else
+            echo "Tunnel skipped (the tunnel is turned off: kiln enable tunnel) -- no public URL."
+        fi
     else
         echo "WARNING: cloudflared not found. Skipping tunnel."
     fi
     # Cursor reaches the model only through a tunnel.
-    kiln_cursor_unfollow
+    kiln_hooks stop
     echo "The API is reachable at http://localhost:$PORT/v1"
     echo "API key: $API_KEY"
     echo "Press Ctrl+C to stop the server."
@@ -179,9 +190,10 @@ if [ "$PLATFORM" = linux ]; then
             kiln_tunnel_failed "$CF_LOG" "$PORT"
         fi
     fi
-    # Cursor follows the tunnel once `kiln cursor` has been run here.
+    # The ready hooks after the tunnel: Cursor follows it once
+    # `kiln cursor` has been run here.
     if [ -f ./cloudflared.url ]; then
-        kiln_cursor_follow "$(cat ./cloudflared.url)"
+        kiln_hooks ready "$(cat ./cloudflared.url)"
     fi
     # Without a tunnel Cursor has nothing to paste the key next to.
     if [ ! -f "$KILN_TUNNEL_ERROR" ]; then
@@ -193,7 +205,7 @@ if [ "$PLATFORM" = linux ]; then
         echo
         echo "  The tunnel URL is public. Requests without this key are"
         echo "  rejected."
-        if [ ! -f .kiln/cursor.json ]; then
+        if [ ! -f .kiln/cursor.json ] && kiln_feature_on cursor; then
             echo
             echo "  \`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
         fi
@@ -204,9 +216,10 @@ else
     cloudflared tunnel --url "http://localhost:$PORT" >"$CF_LOG" 2>&1 &
     CF_PID=$!
     TUNNEL_URL="$(kiln_wait_tunnel_url "$CF_LOG" "$CF_PID")"
-    # Cursor follows the tunnel once `kiln cursor` has been run here.
+    # The ready hooks after the tunnel: Cursor follows it once
+    # `kiln cursor` has been run here.
     if [ -n "$TUNNEL_URL" ]; then
-        kiln_cursor_follow "$TUNNEL_URL/v1"
+        kiln_hooks ready "$TUNNEL_URL/v1"
     fi
     echo
     echo "============================================================"
@@ -220,7 +233,7 @@ else
     echo "   $API_KEY"
     echo
     echo " The tunnel URL is public. Requests without the key are rejected."
-    if [ ! -f .kiln/cursor.json ]; then
+    if [ ! -f .kiln/cursor.json ] && kiln_feature_on cursor; then
         echo
         echo " \`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
     fi

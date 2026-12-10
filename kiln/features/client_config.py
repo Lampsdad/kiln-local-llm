@@ -11,11 +11,12 @@ provider_block, put and take_out.
 import argparse
 import json
 import os
+import re
 import shutil
 import stat
 import sys
 
-from kiln.core import plan, platform, server, util
+from kiln.core import features, plan, platform, server, util
 
 
 def key_path(side=None):
@@ -364,3 +365,40 @@ def client_main(cli, argv):
         print("kiln: %s" % e, file=sys.stderr)
         print("kiln: %s was not changed." % cli.WHAT, file=sys.stderr)
         return 1
+
+
+# ---------------------------------------------------------------
+#  What the boards show
+# ---------------------------------------------------------------
+
+def read_or_empty(load, path):
+    """A config, or {} when it is missing or unreadable. The TUI's status
+    poll only reports; kiln opencode and kiln pi say what is wrong."""
+    try:
+        return load(path)[0]
+    except Exception:  # noqa: BLE001 -- a broken file is not wired
+        return {}
+
+
+# The status board asked with a grep, not a parse: it only suggests, and
+# kiln opencode and kiln pi check. kiln.sh used grep's [[:space:]]*, and
+# kiln.bat findstr's " *", one line at a time.
+BOARD_WIRED = {"sh": re.compile(rb'"kiln"[ \t\v\f\r]*:'),
+               "bat": re.compile(rb'"kiln" *:')}
+
+
+def board_unwired(command, cfg, front):
+    """The status board's test: command is on PATH, and its config cfg
+    (None when there is none) names no kiln provider."""
+    if not shutil.which(command):
+        return False
+    try:
+        with open(cfg, "rb") as fh:
+            return not BOARD_WIRED[front].search(fh.read())
+    except (OSError, TypeError):    # no config, or none readable
+        return True
+
+
+FEATURE = features.Feature(
+    "client_config",
+    "the config reading and writing kiln opencode and kiln pi share")

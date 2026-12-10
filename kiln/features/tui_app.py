@@ -348,6 +348,32 @@ On the benchmark screen
 """
 
 
+# The main screen's entries for each feature's keys (features.py
+# tui_keys): a feature that is off has no lines in the help either.
+HELP_KEYS = {"o": "simple:opencode", "p": "simple:pi", "C": "simple:cursor",
+             "U": "simple:self-update", "l": "toggle_local",
+             "b": "benchmark"}
+
+
+def help_text(hidden=()):
+    """HELP without the main-screen entries of the keys in hidden. An
+    entry is its line ("  o  ...") and the lines indented under it.
+    Without b there is no benchmark screen to describe."""
+    text = HELP
+    if "benchmark" in hidden:
+        text = text[:text.index("\nOn the benchmark screen") + 1]
+    out, skip, main = [], False, True
+    for line in text.splitlines(keepends=True):
+        if not line.startswith(" "):
+            main = main and not line.startswith("On the benchmark screen")
+            skip = False
+        elif main and not line.startswith("   "):
+            skip = HELP_KEYS.get(line.split()[0]) in hidden
+        if not skip:
+            out.append(line)
+    return "".join(out)
+
+
 class Help(ModalScreen):
     DEFAULT_CSS = """
     Help { align: center middle; }
@@ -358,8 +384,12 @@ class Help(ModalScreen):
     """
     BINDINGS = [Binding("escape,q,question_mark", "close", "Close")]
 
+    def __init__(self, text=HELP):
+        super().__init__()
+        self.text = text
+
     def compose(self) -> ComposeResult:
-        yield Static(plain(HELP), id="help")
+        yield Static(plain(self.text), id="help")
 
     def action_close(self):
         self.dismiss(None)
@@ -1203,6 +1233,8 @@ class KilnApp(App):
             head.append("  %s  ·  %s context%s" % (
                 srv["alias"], kctx(srv["ctx"]),
                 "  ·  vision" if srv["vision"] else ""))
+        # Off (kiln disable tunnel), the tunnel has no rows and no keys.
+        has_tunnel = self.on("tunnel")
         tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
             "cloudflared not installed, so no public URL"
             if not s["cloudflared"] else
@@ -1213,14 +1245,17 @@ class KilnApp(App):
         if m and m["quant"]:
             mtp = ("no MTP head" if not m["has_mtp_head"] else
                    "MTP off" if self.no_mtp else "MTP on")
-            start = "%s %s  ·  %s  ·  tunnel %s" % (
-                m["label"], m["quant"], mtp, "off" if self.local else "on")
+            start = "%s %s  ·  %s" % (m["label"], m["quant"], mtp)
+            if has_tunnel:
+                start += "  ·  tunnel %s" % ("off" if self.local else "on")
         rows = []
         for name, value, hint in (
                 ("URL", srv["local_url"], "u copy"),
                 ("Tunnel", tunnel, "t copy" if srv["tunnel"] else ""),
                 ("Key", key, "k copy" if s["key"]["present"] else ""),
-                ("Start", start, "m/l")):
+                ("Start", start, "m/l" if has_tunnel else "m")):
+            if name == "Tunnel" and not has_tunnel:
+                continue
             value = Text(value)
             if hint:
                 value.append("   " + hint, style="dim")
@@ -1240,7 +1275,10 @@ class KilnApp(App):
                               style=color["error"]))
         self.query_one("#server", Static).update(Group(*parts))
 
-    CLIENT_KEYS = {"opencode": "o", "pi": "p", "cursor": "C"}
+    def on(self, name):
+        """Whether feature name is on, as the last status read it. Before
+        the first read, or from a kiln without switches, it is."""
+        return ((self.status or {}).get("switches") or {}).get(name, True)
 
     def clients_line(self, s, color):
         """One line on the coding tools found here: which are wired to
@@ -1250,16 +1288,15 @@ class KilnApp(App):
         srv = s["server"]
         live = srv["alias"] if srv["state"] == "ready" else ""
         line = Text()
-        for cid in control.CLIENT_ORDER:
-            c = clients.get(cid)
-            if not c or not c["here"]:
+        # In the registry's order; a client that is off is not here at all.
+        for cid, c in clients.items():
+            if not c["here"]:
                 continue
             if len(line):
                 line.append("  ·  ")
             line.append(c["label"] + " ")
             if not c["wired"]:
-                line.append("not connected, %s" % self.CLIENT_KEYS[cid],
-                            style="dim")
+                line.append("not connected, %s" % c["key"], style="dim")
             elif c.get("waiting"):
                 line.append("quit Cursor to finish", style=color["warning"])
             elif not live or cid == "cursor":
@@ -1271,7 +1308,7 @@ class KilnApp(App):
                 # or by a kiln without that.
                 line.append("starts on %s, %s to fix"
                             % (c["starts_on"] or "its own default",
-                               self.CLIENT_KEYS[cid]),
+                               c["key"]),
                             style=color["warning"])
         return line if len(line) else None
 
@@ -1298,10 +1335,11 @@ class KilnApp(App):
                 "available" if ll["mtp"] else "unavailable, needs b9180+")
         else:
             llama = "not installed  (i to install)"
+        rows.append(("llama", llama))
+        if self.on("tunnel"):
+            rows.append(("Tunnel", "cloudflared installed" if s["cloudflared"]
+                         else "cloudflared missing, no public URL"))
         rows += [
-            ("llama", llama),
-            ("Tunnel", "cloudflared installed" if s["cloudflared"]
-             else "cloudflared missing, no public URL"),
             ("CPU/RAM", "%s cores  ·  %s" % (mc["cores"], gib(mc["ram_mib"]))),
             ("Disk", "%s GB free" % s["disk_free_gb"]),
         ]
@@ -1412,6 +1450,10 @@ class KilnApp(App):
         s = self.status
         if s is None:
             return True if action in ("help", "quit", "refresh") else None
+        # The keys of a feature that is off (features.py tui_keys).
+        if ("%s:%s" % (action, parameters[0]) if parameters
+                else action) in s.get("hidden_keys", ()):
+            return False
         busy = self.is_busy()
         if action == "download":
             m = self.selected()
@@ -1467,8 +1509,9 @@ class KilnApp(App):
         s = self.status
         m = next(x for x in s["models"] if x["id"] == variant)
         no_mtp = self.no_mtp and m["has_mtp_head"]
+        # With the tunnel off the start skips it itself, and says why.
         req = {"action": "start", "variant": variant, "no_mtp": no_mtp,
-               "local": self.local}
+               "local": self.local and self.on("tunnel")}
         if control.too_old(s["llama"], m):
             # Said before the confirm dialog: the start script refuses it
             # anyway, after the user has said yes to a start.
@@ -1521,7 +1564,7 @@ class KilnApp(App):
         """What to say before starting m: shared by the Start key and the
         benchmark's "use this setup", so neither skips a warning."""
         s = self.status
-        tunnel = s["cloudflared"] and not self.local
+        tunnel = self.on("tunnel") and s["cloudflared"] and not self.local
         parts = []
         if s["server"].get("shadowed") and tunnel:
             parts.append("WARNING: another program answers on "
@@ -1650,9 +1693,12 @@ class KilnApp(App):
         """The tunnel default, until the user picks with l."""
         if self._local_chosen:
             return
-        cur = (s.get("clients") or {}).get("cursor")
-        if cur is not None:
-            self.local = not (cur["here"] or cur["wired"])
+        # The clients that reach the model only through a public URL:
+        # Cursor's needs_tunnel.
+        remote = [c for c in (s.get("clients") or {}).values()
+                  if c.get("needs_tunnel")]
+        if remote:
+            self.local = not any(c["here"] or c["wired"] for c in remote)
 
     def action_toggle_local(self):
         if self.no_tunnel_env:
@@ -1709,7 +1755,8 @@ class KilnApp(App):
         self.push_screen(BenchScreen(self.ctl, self.status, self.preferred))
 
     def action_help(self):
-        self.push_screen(Help())
+        hidden = (self.status or {}).get("hidden_keys", ())
+        self.push_screen(Help(help_text(hidden)))
 
     async def action_quit(self):
         # Anywhere in the stack: ctrl+q still quits from the help

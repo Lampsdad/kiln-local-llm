@@ -18,6 +18,8 @@
 #    ./kiln.sh tui            full-screen app, with a benchmark
 #    ./kiln.sh bench | quality | clean | help
 #    ./kiln.sh path [--remove] put kiln on PATH (~/.local/bin)
+#    ./kiln.sh features       which features are on
+#    ./kiln.sh enable NAME | disable NAME
 #
 #  Bare `kiln` opens the TUI. `kiln status` prints the board.
 #  This dispatches to the per-platform scripts in scripts/unix/.
@@ -93,11 +95,22 @@ server_port() {
 PY="$KILN_PY"
 # shellcheck source=scripts/unix/lib_server.sh
 . "$UNIX/lib_server.sh"
+# kiln enable / kiln disable: kiln_feature_on, kiln_hooks.
+# shellcheck source=scripts/unix/lib_features.sh
+. "$UNIX/lib_features.sh"
 
 # need_py WHY: a verb that only Python can do stops here without it.
 need_py() {
     [ -n "$PY" ] && return 0
     echo "kiln: needs python3 $1" >&2
+    exit 1
+}
+
+# need_feature NAME: a verb of a feature that is off stops here, and
+# says how to turn it back on.
+need_feature() {
+    kiln_feature_on "$1" && return 0
+    echo "kiln: $1 is turned off here. Turn it on with: kiln enable $1" >&2
     exit 1
 }
 
@@ -185,7 +198,10 @@ status() {
         printf '  %-14s %s\n' "llama.cpp" "not installed    ./kiln.sh setup"
     fi
 
-    if have cloudflared; then
+    # The tunnel's row, unless it is turned off.
+    if ! kiln_feature_on tunnel; then
+        :
+    elif have cloudflared; then
         printf '  %-14s %s\n' "cloudflared" "installed"
     else
         printf '  %-14s %s\n' "cloudflared" "not installed"
@@ -315,7 +331,26 @@ status() {
         echo "        ${gname} needs llama.cpp b${gmin} or newer; this is b${build}."
     elif [ -z "$running" ]; then
                                  echo " Next:  ./kiln.sh start    start a model"
-    elif unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
+    else                         next_hint
+    fi
+    printf '\n'
+}
+
+# The Next line for a server that is up: the first hint a feature
+# that is on gives (features.py next_hint), OpenCode, pi, then Cursor.
+next_hint() {
+    local NEXT_NOTE="" NEXT_VERB="" NEXT_TEXT=""
+    if [ -n "$PY" ]; then
+        kiln_read_kv NEXT_NOTE NEXT_VERB NEXT_TEXT \
+            < <("$PY" "$ROOT/kiln/__main__.py" next --kv sh 2>/dev/null || true)
+        if [ -n "$NEXT_NOTE" ]; then echo " $NEXT_NOTE"; fi
+        if [ -n "$NEXT_VERB" ]; then
+            printf ' Next:  ./kiln.sh %-8s %s\n' "$NEXT_VERB" "$NEXT_TEXT"
+        fi
+        return 0
+    fi
+    # No Python, so no switches either: every feature is on.
+    if   unwired opencode;  then echo " Next:  ./kiln.sh opencode connect OpenCode (installed here)"
     elif unwired pi;        then echo " Next:  ./kiln.sh pi       connect pi (installed here)"
     elif [ -f .kiln/cursor.json ] && [ -f .kiln/tunnel-error ]; then
         # The start's tunnel failed (Cloudflare 429, say): Cursor points
@@ -326,7 +361,6 @@ status() {
                                  echo " Server is up. Cursor follows its tunnel."
     else                         echo " Next:  ./kiln.sh cursor   connect Cursor to the server"
     fi
-    printf '\n'
 }
 
 # unwired TOOL: TOOL (opencode or pi) is on PATH and its config has no
@@ -351,8 +385,13 @@ unwired() {
 # No arguments open the TUI. A missing Python, or a non-terminal,
 # cannot run it: say why and print the board. stdin counts too --
 # `kiln </dev/null` still has a terminal stdout, and the app would
-# block waiting on it.
+# block waiting on it. With the TUI turned off (kiln disable tui) the
+# board is what kiln shows, so it does not say why.
 open_tui() {
+    if ! kiln_feature_on tui; then
+        status
+        return 0
+    fi
     if [ ! -t 0 ] || [ ! -t 1 ]; then
         echo "kiln: not a terminal, so the TUI cannot start. Showing the status board." >&2
         status
@@ -488,10 +527,12 @@ case "$CMD" in
         kiln_stop_server "$port" && echo " stopped llama-server" || echo " llama-server was not running"
         # shellcheck source=scripts/unix/lib_tunnel.sh
         . "$UNIX/lib_tunnel.sh"
+        # Even with the tunnel turned off: one may be left from before.
         kiln_stop_tunnel "$port" && echo " stopped cloudflared" || true
-        # With no tunnel, Cursor's OpenAI override points nowhere: off
-        # until the next start, if `kiln cursor` set it up.
-        KILN_PY="$PY" kiln_cursor_unfollow
+        # The stop hooks: with no tunnel, Cursor's OpenAI override points
+        # nowhere, so it is off until the next start, if `kiln cursor`
+        # set it up.
+        kiln_hooks stop
         ;;
     key)
         case "$ARG" in
@@ -551,6 +592,7 @@ case "$CMD" in
         ;;
     cursor)
         need_py "to edit Cursor's settings."
+        need_feature cursor
         # The key to paste into Cursor has to exist first.
         # shellcheck source=scripts/unix/lib_api_key.sh
         . "$UNIX/lib_api_key.sh"
@@ -559,6 +601,7 @@ case "$CMD" in
         ;;
     opencode)
         need_py "to write the OpenCode config."
+        need_feature opencode
         # The config references api_key.txt rather than copying it,
         # and OpenCode will not start if that file is missing.
         # shellcheck source=scripts/unix/lib_api_key.sh
@@ -568,6 +611,7 @@ case "$CMD" in
         ;;
     pi)
         need_py "to write pi's models.json."
+        need_feature pi
         # pi reads api_key.txt on its first request to the server, so
         # make sure there is one to read.
         # shellcheck source=scripts/unix/lib_api_key.sh
@@ -584,11 +628,18 @@ case "$CMD" in
         ;;
     tui)
         need_py "for the TUI."
+        need_feature tui
         shift
         exec "$PY" "$ROOT/kiln/__main__.py" tui "$@"
         ;;
-    bench)    exec "$UNIX/benchmark.sh" ;;
-    quality)  exec "$UNIX/quality.sh" ;;
+    bench)    need_feature bench; exec "$UNIX/benchmark.sh" ;;
+    quality)  need_feature bench; exec "$UNIX/quality.sh" ;;
+    features|enable|disable)
+        # kiln features lists them; kiln enable NAME / kiln disable NAME
+        # switch one, in .kiln/config.json (kiln/core/features.py).
+        need_py "to switch features."
+        exec "$PY" "$ROOT/kiln/__main__.py" "$@"
+        ;;
     clean)    exec "$UNIX/cleanup.sh" ;;
     path)     shift; exec "$UNIX/kiln_path.sh" "$@" ;;
     help|-h|--help) usage ;;

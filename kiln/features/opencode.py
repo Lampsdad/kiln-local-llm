@@ -66,6 +66,7 @@ would not have been safe to.
 """
 
 import os
+import shutil
 import sys
 
 # Importing the kiln modules would otherwise leave __pycache__ in the
@@ -73,7 +74,7 @@ import sys
 sys.dont_write_bytecode = True
 # client_config: reading and writing the config, and the command line.
 # plan: the output budget. platform: this side. util: Refused.
-from kiln.core import plan, platform, util  # noqa: E402
+from kiln.core import features, plan, platform, util  # noqa: E402
 from kiln.features import client_config  # noqa: E402
 
 PROVIDER_ID = "kiln"
@@ -225,8 +226,56 @@ def follow(side, url, local, alias, notes):
                                        local, alias, notes)
 
 
+# What kiln start says once it has moved OpenCode (clients.py).
+RESTART = "Restart OpenCode to load it."
+
+
 def main(argv=None):
     return client_config.client_main(sys.modules[__name__], argv)
+
+
+# ---------------------------------------------------------------
+#  The feature
+# ---------------------------------------------------------------
+
+def board_row(ctx):
+    """OpenCode on the TUI's Clients line: whether it is here, wired to
+    kiln, and the model it starts on."""
+    path = config_path(None)
+    doc = client_config.read_or_empty(load_config, path)
+    return {"label": NAME, "key": "o",
+            "here": bool(shutil.which(COMMAND)) or os.path.isfile(path),
+            "wired": PROVIDER_ID in (doc.get("provider") or {}),
+            "starts_on": doc.get("model") or ""}
+
+
+def board_config(front):
+    """The config the status board looks in, found as kiln.sh and kiln.bat
+    found it: the first of three names that exists."""
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    d = os.path.join(xdg or os.path.join(os.path.expanduser("~"), ".config"),
+                     "opencode")
+    for name in ("opencode.jsonc", "opencode.json", "config.json"):
+        if os.path.isfile(os.path.join(d, name)):
+            return os.path.join(d, name)
+    return os.path.join(d, "opencode.json") if front == "sh" else None
+
+
+def next_hint(ctx):
+    if client_config.board_unwired(COMMAND, board_config(ctx["front"]),
+                                   ctx["front"]):
+        return {"verb": COMMAND, "text": "connect OpenCode (installed here)"}
+    return None
+
+
+FEATURE = features.Feature(
+    "opencode",
+    "kiln opencode: list the local models in OpenCode; each start moves it "
+    "to the model served",
+    verbs=("opencode",), requires=("client_config",),
+    board_rows=board_row, next_hint=next_hint, client=True,
+    tui_actions={"opencode": (["opencode"], "Set up OpenCode")},
+    tui_keys=("simple:opencode",))
 
 
 if __name__ == "__main__":

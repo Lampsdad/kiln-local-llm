@@ -368,15 +368,63 @@ class App(unittest.TestCase):
     def with_clients(cursor_here, cursor_wired=False, opencode_wired=False):
         st = canned_status()
         st["clients"] = {
-            "opencode": {"label": "OpenCode", "here": True,
+            "opencode": {"label": "OpenCode", "key": "o", "here": True,
                          "wired": opencode_wired,
                          "starts_on": "kiln/alias-base" if opencode_wired
                          else ""},
-            "pi": {"label": "pi", "here": False, "wired": False,
+            "pi": {"label": "pi", "key": "p", "here": False, "wired": False,
                    "starts_on": ""},
-            "cursor": {"label": "Cursor", "here": cursor_here,
-                       "wired": cursor_wired, "starts_on": ""}}
+            "cursor": {"label": "Cursor", "key": "C", "here": cursor_here,
+                       "wired": cursor_wired, "starts_on": "",
+                       "waiting": False, "needs_tunnel": True}}
         return st
+
+    @staticmethod
+    def switched_off(st, *names):
+        """st as control.status gives it with features names turned off:
+        their switches false and their keys hidden (features.py)."""
+        keys = {"cursor": ["simple:cursor"], "tunnel": ["toggle_local",
+                                                        "copy:tunnel"],
+                "bench": ["benchmark"], "selfupdate": ["simple:self-update"]}
+        st["switches"] = {n: n not in names for n in
+                          ("opencode", "pi", "tunnel", "cursor", "bench",
+                           "selfupdate", "tui")}
+        st["hidden_keys"] = sorted(k for n in names for k in keys.get(n, []))
+        for n in names:
+            (st.get("clients") or {}).pop(n, None)
+        return st
+
+    def test_a_feature_that_is_off_has_no_keys(self):
+        st = self.switched_off(self.with_clients(cursor_here=True),
+                               "cursor", "bench")
+
+        async def go(app, pilot):
+            self.assertFalse(app.check_action("simple", ("cursor",)))
+            self.assertFalse(app.check_action("benchmark", ()))
+            self.assertTrue(app.check_action("simple", ("opencode",)))
+            help_text = self.tui_app.help_text(app.status["hidden_keys"])
+            self.assertNotIn("connect Cursor", help_text)
+            self.assertNotIn("On the benchmark screen", help_text)
+            self.assertIn("connect OpenCode", help_text)
+            await pilot.press("b")
+            await pilot.pause(0.1)
+            self.assertNotIsInstance(app.screen, self.tui_app.BenchScreen)
+        self.drive(go, FakeControl(st))
+
+    def test_with_the_tunnel_off_a_start_does_not_ask_for_one(self):
+        st = self.switched_off(self.with_clients(cursor_here=True), "tunnel")
+
+        async def go(app, pilot):
+            self.assertFalse(app.check_action("toggle_local", ()))
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertNotIn("public Cloudflare tunnel", app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(st))
+        # Not asked to skip it: start.sh skips it, and says why.
+        self.assertEqual([r["local"] for r in ctl.requests], [False])
 
     def test_no_cursor_here_means_no_tunnel_until_asked(self):
         async def go(app, pilot):

@@ -27,6 +27,12 @@ sys.dont_write_bytecode = True
 # on PATH. Pin it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
 from kiln.core import control  # noqa: E402
+from kiln.features import cursor  # noqa: E402
+
+# The client features, in the registry's order (kiln/core/features.py).
+CLIENTS = ("opencode", "pi", "cursor")
+# slow_facts()'s feature_facts with Cursor found on this machine.
+CURSOR_HERE = {"cursor": {"here": True}}
 
 KEY = "0123456789abcdef0123456789abcdef"
 
@@ -458,14 +464,13 @@ class NextStep(unittest.TestCase):
 
         def step():
             n = control.next_step("linux", self.LLAMA, self.HAVE, "ready",
-                                  None, control.client_facts(True))
+                                  None, control.client_facts(CURSOR_HERE))
             return n and n["action"]
         with mock.patch.dict(os.environ, env), \
-                mock.patch.object(control.shutil, "which",
-                                  lambda name: None), \
-                mock.patch.object(control, "CURSOR_PENDING",
+                mock.patch("shutil.which", lambda name: None), \
+                mock.patch.object(cursor, "PENDING",
                                   os.path.join(tmp.name, "pending.json")), \
-                mock.patch.object(control, "CURSOR_RECORD", record):
+                mock.patch.object(cursor, "RECORD", record):
             self.assertEqual(step(), "cursor")
             open(record, "w").close()
             self.assertIsNone(step())
@@ -484,9 +489,10 @@ class NextStep(unittest.TestCase):
 
     @staticmethod
     def clients(**wired):
-        return {cid: {"label": cid, "here": True,
-                      "wired": wired.get(cid, False), "starts_on": ""}
-                for cid in control.CLIENT_ORDER}
+        return {cid: {"label": cid, "key": cid[0], "here": True,
+                      "wired": wired.get(cid, False), "starts_on": "",
+                      "needs_tunnel": cid == "cursor"}
+                for cid in CLIENTS}
 
     def test_a_ready_server_walks_the_tools_found_here(self):
         def step(clients):
@@ -534,12 +540,12 @@ class NextStep(unittest.TestCase):
     def test_cursor_waiting_reads_the_queued_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             pending = os.path.join(tmp, "cursor-pending.json")
-            with mock.patch.object(control, "CURSOR_PENDING", pending):
-                self.assertFalse(control.cursor_waiting())
+            with mock.patch.object(cursor, "PENDING", pending):
+                self.assertFalse(cursor.waiting())
                 for op, want in (("connect", True), ("disconnect", False)):
                     with open(pending, "w") as fh:
                         fh.write('{"op": "%s"}' % op)
-                    self.assertEqual(control.cursor_waiting(), want, op)
+                    self.assertEqual(cursor.waiting(), want, op)
 
 
 class SlowFacts(unittest.TestCase):
@@ -567,9 +573,13 @@ class Clients(unittest.TestCase):
         # "Reading this machine...".
         with mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
             s = control.Control().status()
-        for k in ("clients", "next", "server", "models", "llama"):
+        for k in ("clients", "next", "server", "models", "llama",
+                  "switches", "hidden_keys"):
             self.assertIn(k, s)
-        self.assertEqual(set(s["clients"]), set(control.CLIENT_ORDER))
+        # No .kiln/config.json in a checkout: every feature is on.
+        self.assertEqual(list(s["clients"]), list(CLIENTS))
+        self.assertTrue(all(s["switches"].values()), s["switches"])
+        self.assertEqual(s["hidden_keys"], [])
 
     def test_each_tool_is_read_from_its_own_config(self):
         import json
@@ -577,11 +587,10 @@ class Clients(unittest.TestCase):
             pi_dir = os.path.join(tmp, "pi")
             env = {"XDG_CONFIG_HOME": tmp, "PI_CODING_AGENT_DIR": pi_dir}
             with mock.patch.dict(os.environ, env), \
-                    mock.patch.object(control.shutil, "which",
-                                      lambda name: None), \
-                    mock.patch.object(control, "CURSOR_RECORD",
+                    mock.patch("shutil.which", lambda name: None), \
+                    mock.patch.object(cursor, "RECORD",
                                       os.path.join(tmp, "cursor.json")):
-                c = control.client_facts(cursor_here=True)
+                c = control.client_facts(CURSOR_HERE)
                 self.assertEqual({k: (v["here"], v["wired"])
                                   for k, v in c.items()},
                                  {"opencode": (False, False),
@@ -598,8 +607,8 @@ class Clients(unittest.TestCase):
                 with open(os.path.join(pi_dir, "settings.json"), "w") as fh:
                     json.dump({"defaultProvider": "kiln",
                                "defaultModel": "inkling-2-mini"}, fh)
-                open(control.CURSOR_RECORD, "w").close()
-                c = control.client_facts(cursor_here=True)
+                open(cursor.RECORD, "w").close()
+                c = control.client_facts(CURSOR_HERE)
                 self.assertEqual(c["opencode"]["starts_on"],
                                  "kiln/qwen3.8-27b")
                 self.assertEqual(c["pi"]["starts_on"], "kiln/inkling-2-mini")

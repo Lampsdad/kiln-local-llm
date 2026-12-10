@@ -26,13 +26,15 @@ Cursor follows the tunnel rather than the server, so cursor.py does
 that, once the tunnel is up.
 
 KILN_NO_CLIENTS=1 skips all of it. The benchmark sets it, so measuring
-a setup moves nobody's default.
+a setup moves nobody's default. So does `kiln disable clients`, and
+`kiln disable opencode` or `kiln disable pi` leaves that one alone.
 
 Never fails the start: a config it cannot update is named, and the
 server keeps serving.
 
 Usage:
     clients.py           what kiln start runs once the server answers
+                         (it runs as the `ready` hook, features.py)
 """
 
 import os
@@ -40,17 +42,25 @@ import shutil
 import sys
 
 sys.dont_write_bytecode = True
-from kiln.core import plan, platform, server, util  # noqa: E402
+from kiln.core import features, plan, platform, server, util  # noqa: E402
 from kiln.features import client_config  # noqa: E402
-from kiln.features import opencode  # noqa: E402
-from kiln.features import pi_agent  # noqa: E402
 
-TOOLS = (opencode, pi_agent)
+# The features whose configs a start rewrites. Used by name, through the
+# registry, so turning one off leaves the other followed.
+TOOLS = ("opencode", "pi")
+
+
+def tools():
+    """The modules of the TOOLS that are on."""
+    return [features.module(n) for n in TOOLS if features.is_on(n)]
 
 
 def follow():
     """Rewrite every kept config for the server now running. Returns
     the lines to print."""
+    on = tools()
+    if not on:
+        return []
     key = server.read_key()
     env = platform.environment()
     url, live = server.choose_url(env, key, [])
@@ -65,7 +75,7 @@ def follow():
     lines, written = [], []
     for side in platform.sides():
         side_url = url if side.is_here else server.windows_url()
-        for tool in TOOLS:
+        for tool in on:
             what = "%s (%s)" % (tool.NAME, side.label)
             notes = []
             try:
@@ -81,12 +91,12 @@ def follow():
     if written:
         lines.insert(0, "kiln/%s, %dK context, is now the default in:"
                      % (alias, served["ctx"] // 1024))
-        if opencode in written:
-            lines.append("Restart OpenCode to load it.")
+        lines += [tool.RESTART for tool in on
+                  if tool in written and tool.RESTART]
     # A tool installed here but never connected would otherwise meet the
     # model with "No API key found" (pi) or quietly use its own cloud
     # default (OpenCode), and nothing kiln prints names the fix.
-    for tool in TOOLS:
+    for tool in on:
         if tool not in written and shutil.which(tool.COMMAND):
             lines.append("%s is installed but not connected: `kiln %s` "
                          "connects it once, and each start then moves it "
@@ -106,6 +116,17 @@ def main(argv=None):
     for line in lines:
         print(line)
     return 0
+
+
+def on_ready(ctx):
+    main([])
+
+
+FEATURE = features.Feature(
+    "clients",
+    "kiln start moves OpenCode and pi onto the model it serves",
+    requires=("client_config",),
+    hooks=(("ready", 10, on_ready),))
 
 
 if __name__ == "__main__":

@@ -8,8 +8,10 @@ A FRONT DOOR, NOT A REWRITE
 Every action runs a kiln verb -- kiln.bat on Windows, kiln.sh elsewhere
 -- exactly as typing it would. The scripts stay the single source of
 truth for installing, downloading and launching. This file only reads
-state, through the same hardware.py and opencode.py the scripts use, and
-captures a verb's output while it runs.
+state, through the same hardware.py the scripts use, and captures a
+verb's output while it runs. What the features add -- the coding tools
+on the Clients line, the tunnel, their actions -- comes through the
+feature registry (features.py), so a feature that is off is not shown.
 
 Verbs run with stdin closed. Every prompt in the scripts falls back to
 its default on empty input: the recommended build and quant, and "no"
@@ -37,10 +39,8 @@ care who else holds it.
 
 import codecs
 import glob
-import json
 import os
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -52,29 +52,16 @@ import time
 # Importing hardware.py would otherwise leave __pycache__ in the checkout.
 sys.dont_write_bytecode = True
 # hardware: the registry and the sizing arithmetic. plan: what is on
-# disk. server: what answers on the port. opencode and pi_agent: whether
-# OpenCode and pi are wired to kiln.
+# disk. server: what answers on the port. features: what the features
+# that are on add to the board.
+from kiln.core import features  # noqa: E402
 from kiln.core import hardware  # noqa: E402
 from kiln.core import plan  # noqa: E402
 from kiln.core import server  # noqa: E402
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
-from kiln.features import opencode  # noqa: E402
-from kiln.features import pi_agent  # noqa: E402
 
 WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
-
-# What the board checks on Windows, and the only place start.bat looks.
-CF_EXE_WINDOWS = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
-CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
-# Left by `kiln cursor`: Cursor is set up and follows the tunnel.
-CURSOR_RECORD = os.path.join(ROOT, ".kiln", "cursor.json")
-# What kiln cursor queues while Cursor is open (cursor.PENDING).
-CURSOR_PENDING = os.path.join(ROOT, ".kiln", "cursor-pending.json")
-# Why the last start got no tunnel, in words; each start clears it.
-TUNNEL_ERROR = os.path.join(ROOT, ".kiln", "tunnel-error")
-TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
-                    re.I)
 
 # Hardware and binaries change only when someone installs something, so
 # probing them costs a few seconds once rather than on every poll. A
@@ -184,12 +171,6 @@ def llama_facts():
     return {"installed": True, "build": m.group(1) if m else "", "mtp": mtp}
 
 
-def cloudflared_installed(plat):
-    if plat == "windows":
-        return os.path.isfile(CF_EXE_WINDOWS)
-    return shutil.which("cloudflared") is not None
-
-
 def slow_facts(plat):
     vram, gpu, vendor = hardware.detect_gpu()
     _, tier = hardware.tier_for(vram)
@@ -207,27 +188,20 @@ def slow_facts(plat):
                "total_gb": round(total / 1e9, 1),
                "third_party": bool(fam.get("third_party")),
                "below_min": bool(pick.get("below_min"))}
+    # What the features that are on read slowly: whether Cursor is on
+    # this machine, whether cloudflared is installed.
+    feats = features.slow_facts()
     return {
         "kiln": kiln_facts(),
         "llama": llama_facts(),
-        "cloudflared": cloudflared_installed(plat),
+        "cloudflared": bool((feats.get("tunnel") or {}).get("installed")),
         "machine": {"gpu": gpu, "vendor": vendor, "vram_mib": vram,
                     "tier": tier if vram else "",
                     "cores": hardware.detect_cores(),
                     "ram_mib": hardware.detect_ram_mib()},
         "recommend": rec,
-        "cursor_here": cursor_installed(),
+        "feature_facts": feats,
     }
-
-
-def cursor_installed():
-    """True when Cursor has run on this machine (from WSL: on Windows)."""
-    try:
-        # Imported here: only the board needs it.
-        from kiln.features import cursor  # noqa: PLC0415
-        return bool(cursor.find_db())
-    except Exception:  # noqa: BLE001 -- unknown is "not here"
-        return False
 
 
 def _exists(name):
@@ -359,22 +333,6 @@ def processes(plat, port):
             ours('"cloudflared.exe"', "kiln_tunnel.ps1"))
 
 
-def tunnel_url():
-    """The newest quick-tunnel address any cloudflared log mentions."""
-    found, newest = "", -1.0
-    for name in CF_LOGS:
-        path = os.path.join(ROOT, name)
-        try:
-            mtime = os.path.getmtime(path)
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                hits = TUNNEL.findall(fh.read())
-        except OSError:
-            continue
-        if hits and mtime > newest:
-            found, newest = hits[-1], mtime
-    return found
-
-
 def roots(plat, port):
     """Where llama-server may be reached, best first.
 
@@ -477,18 +435,11 @@ def server_facts(plat, port, key):
         out.update(auth=info.get("auth", True),
                    alias=info.get("alias", ""), ctx=info.get("ctx", 0),
                    vision=info.get("vision", False))
-    # Only meaningful while both halves are up: a log outlives the
-    # tunnel it describes.
-    if state in ("ready", "loading") and cf_up:
-        url = tunnel_url()
-        out["tunnel"] = url + "/v1" if url else ""
-    out["tunnel_error"] = ""
-    if state == "ready" and not out["tunnel"]:
-        try:
-            with open(TUNNEL_ERROR, encoding="utf-8", errors="replace") as fh:
-                out["tunnel_error"] = fh.read().strip()
-        except OSError:
-            pass
+    # The tunnel feature's address and why there is none, while it is on.
+    tunnel = features.board_rows({"state": state, "running": cf_up},
+                                 clients=False).get("tunnel") or {}
+    out["tunnel"] = tunnel.get("url", "")
+    out["tunnel_error"] = tunnel.get("error", "")
     return out
 
 
@@ -537,88 +488,46 @@ def next_step(plat, llama, models, state, rec, clients=None,
                 "label": "Start", "text": "Start %s" % label}
     if state != "ready":
         return None
-    # Cursor half set up comes first: the user is in the middle of it,
-    # and "nothing to do" would be wrong until Cursor has been quit.
-    cur = clients.get("cursor") or {}
-    if tunnel_error and (cur.get("here") or cur.get("wired")):
-        # No tunnel verb: a start of the model being served asks again.
-        serving = next((m["id"] for m in models
-                        if m.get("alias") and m.get("alias") == serving_alias),
-                       first_on_disk(models))
-        return {"action": "start", "variant": serving, "label": "Retry",
-                "text": "No tunnel for Cursor (Cloudflare refused one). "
-                        "Restart the model to try again"}
-    if cur.get("waiting"):
-        return {"action": "cursor", "label": "Cursor",
-                "text": "Finish connecting Cursor: quit it, then open it "
-                        "again"}
+    clients = clients or {}
+    # A client set up halfway comes first: the user is in the middle of
+    # it, and "nothing to do" would be wrong until it is finished.
+    for c in clients.values():
+        if (tunnel_error and c.get("needs_tunnel")
+                and (c.get("here") or c.get("wired"))):
+            # No tunnel verb: a start of the model being served asks again.
+            serving = next((m["id"] for m in models
+                            if m.get("alias")
+                            and m.get("alias") == serving_alias),
+                           first_on_disk(models))
+            return {"action": "start", "variant": serving, "label": "Retry",
+                    "text": "No tunnel for %s (Cloudflare refused one). "
+                            "Restart the model to try again" % c["label"]}
+    for cid, c in clients.items():
+        if c.get("waiting"):
+            return {"action": cid, "label": c["label"],
+                    "text": "Finish connecting %s: quit it, then open it "
+                            "again" % c["label"]}
     # The coding tools on this machine that kiln is not wired into yet,
-    # in the order a local-first user reaches for them. One at a time:
-    # each n wires one, and the line moves on to the next.
-    for cid in CLIENT_ORDER:
-        c = clients.get(cid)
-        if c and c["here"] and not c["wired"]:
+    # in the order the registry lists them (features.TABLE), which is the
+    # order a local-first user reaches for them. One at a time: each n
+    # wires one, and the line moves on to the next.
+    for cid, c in clients.items():
+        if c["here"] and not c["wired"]:
             return {"action": cid, "label": c["label"],
                     "text": "Connect %s (found on this machine)"
                             % c["label"]}
     return None
 
 
-CLIENT_ORDER = ("opencode", "pi", "cursor")
-
-
-def cursor_waiting():
-    """True while a connect is queued for Cursor to close: kiln cursor or
-    kiln start found it open, and Cursor writes its settings back when it
-    quits, so the change waits for that."""
-    try:
-        with open(CURSOR_PENDING, encoding="utf-8") as fh:
-            return json.load(fh).get("op") == "connect"
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def _read_or_empty(load, path):
-    """A config, or {} when it is missing or unreadable. The status poll
-    only reports; kiln opencode and kiln pi say what is wrong."""
-    try:
-        return load(path)[0]
-    except Exception:  # noqa: BLE001 -- a broken file is not wired
-        return {}
-
-
-def client_facts(cursor_here=False):
-    """The coding tools kiln can wire up from here: whether each is on
-    this machine, whether kiln is wired into it, and the model it starts
-    on. Two small files and a PATH lookup each, so cheap enough for the
-    status poll. Whether Cursor is here is a slow fact: from WSL, finding
+def client_facts(slow=None):
+    """The coding tools kiln can wire up from here, from each client
+    feature that is on, in the registry's order: whether each is on this
+    machine, whether kiln is wired into it, the model it starts on, and
+    its key in the TUI. A few small files and a PATH lookup each, so
+    cheap enough for the status poll. slow is slow_facts()'s
+    feature_facts: whether Cursor is here is one, since from WSL finding
     it runs cmd.exe."""
-    oc_path = opencode.config_path(None)
-    oc = _read_or_empty(opencode.load_config, oc_path)
-    pi_path = pi_agent.config_path(None)
-    pi = _read_or_empty(pi_agent.load_config, pi_path)
-    pi_set = _read_or_empty(pi_agent.load_settings,
-                            pi_agent.settings_path(pi_path))
-    pi_on = ("%s/%s" % (pi_set.get("defaultProvider"),
-                        pi_set.get("defaultModel"))
-             if pi_set.get("defaultProvider") and pi_set.get("defaultModel")
-             else "")
-    return {
-        "opencode": {"label": "OpenCode",
-                     "here": bool(shutil.which("opencode"))
-                     or os.path.isfile(oc_path),
-                     "wired": opencode.PROVIDER_ID in (oc.get("provider")
-                                                       or {}),
-                     "starts_on": oc.get("model") or ""},
-        "pi": {"label": "pi",
-               "here": bool(shutil.which("pi"))
-               or os.path.isdir(pi_agent.agent_dir()),
-               "wired": pi_agent.PROVIDER_ID in (pi.get("providers") or {}),
-               "starts_on": pi_on},
-        "cursor": {"label": "Cursor", "here": bool(cursor_here),
-                   "wired": os.path.exists(CURSOR_RECORD), "starts_on": "",
-                   "waiting": cursor_waiting()},
-    }
+    return features.board_rows(slow=slow, clients=True)
 
 
 # ---------------------------------------------------------------
@@ -650,9 +559,10 @@ def build_args(req):
     if action == "rm" and not variant:
         raise ValueError("rm needs a variant")
 
-    if action not in ACTIONS:
+    table = actions()
+    if action not in table:
         raise ValueError("unknown action")
-    args = list(ACTIONS[action][0])
+    args = list(table[action][0])
     if action == "start":
         # Always named: with none, Windows opens an interactive picker.
         if not variant:
@@ -675,7 +585,8 @@ def allowed(action, plat):
 
 
 # action: (kiln arguments, job title). Only get, start and rm take a
-# variant, which the title names where it says %s.
+# variant, which the title names where it says %s. The core's own; each
+# feature that is on adds its tui_actions (actions()).
 ACTIONS = {
     "setup": (["setup"], "Install llama.cpp"),
     "update": (["update"], "Upgrade llama.cpp"),
@@ -684,14 +595,15 @@ ACTIONS = {
     "rm": (["rm"], "Delete %s"),
     "stop": (["stop"], "Stop the server"),
     "key-rotate": (["key", "rotate"], "Rotate the API key"),
-    "opencode": (["opencode"], "Set up OpenCode"),
-    "pi": (["pi"], "Set up pi"),
-    # Never waits: with Cursor open, the change is made once it closes.
-    "cursor": (["cursor", "--no-wait"], "Set up Cursor"),
-    "self-update": (["self-update"], "Update kiln"),
-    "self-update-check": (["self-update", "--check"],
-                          "Check for a kiln update"),
 }
+
+
+def actions():
+    """Every action a front end may run now: the core's, and those of
+    the features that are on."""
+    out = dict(features.tui_actions())
+    out.update(ACTIONS)
+    return out
 
 
 def title_for(req):
@@ -701,7 +613,7 @@ def title_for(req):
              else "the recommended build")
     if req.get("no_mtp"):
         label += " without MTP"
-    title = ACTIONS[action][1]
+    title = actions()[action][1]
     return title % label if "%s" in title else title
 
 
@@ -932,7 +844,7 @@ class Control:
         key = server.read_key()
         srv = server_facts(self.plat, self.port, key)
         busy = self.blocking(srv["state"])
-        clients = client_facts(slow.get("cursor_here"))
+        clients = client_facts(slow.get("feature_facts"))
         out = dict(slow)
         out.update({
             "clients": clients,
@@ -950,6 +862,10 @@ class Control:
             "start_default": first_on_disk(models),
             "busy": busy.summary() if busy else None,
             "features": {"update": allowed("update", self.plat)},
+            # Which features are on (features.py): the TUI hides the
+            # rows and keys of those that are off.
+            "switches": features.state(),
+            "hidden_keys": sorted(features.hidden_keys()),
         })
         return out
 

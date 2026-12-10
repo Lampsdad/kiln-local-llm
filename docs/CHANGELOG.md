@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Features can be turned off.** `kiln features` lists what kiln adds
+  on top of serving a model (OpenCode, pi, Cursor, the tunnel, the
+  update check, the benchmark, the TUI), `kiln disable NAME` turns one
+  off and `kiln enable NAME` turns it back on. A feature that is off
+  has no verb, no row on the status board, no hint and no TUI key, and
+  `kiln start` skips its step. The switches are kept in
+  `.kiln/config.json`; with no file, kiln behaves exactly as before.
+  `kiln disable` refuses while another feature needs the one named,
+  and says which. See [reference.md](reference.md#turning-features-off).
+
 ### Removed
 
 - **The Slurm launch path.** `scripts/unix/slurm-llama.sh` and its

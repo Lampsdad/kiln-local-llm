@@ -59,6 +59,7 @@ import urllib.request
 
 sys.dont_write_bytecode = True
 from kiln.core import control  # noqa: E402
+from kiln.core import features  # noqa: E402
 from kiln.core import hardware  # noqa: E402
 from kiln.core import server  # noqa: E402
 from kiln.core.paths import ROOT  # noqa: E402
@@ -838,6 +839,14 @@ def main(argv=None):
     if interrupted:
         return 130
     return 0 if doc and "save_error" not in doc else 1
+
+
+# kiln bench and kiln quality are this feature's too (sweep.py).
+FEATURE = features.Feature(
+    "bench",
+    "kiln bench, kiln quality, and the benchmark and Speed panel in kiln tui",
+    verbs=("bench", "quality"),
+    tui_keys=("benchmark",))
 
 
 if __name__ == "__main__":

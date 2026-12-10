@@ -445,28 +445,46 @@ echo  VRAM in use:
 for /f "usebackq delims=" %%M in (`nvidia-smi "--query-gpu=memory.used,memory.total" "--format=csv,noheader"`) do echo    %%M
 echo.
 
-:: OpenCode and pi start on this model, where kiln has set them up.
-call :clients_follow
+:: The ready hooks before the tunnel: OpenCode and pi start on this
+:: model, where kiln has set them up.
+call :hooks ready
 
 :: ---- tunnel ----
 :: Why the last start got no tunnel, for kiln tui and kiln status; this
 :: start may get one.
 del /q ".kiln\tunnel-error" >nul 2>&1
+:: The tunnel and the Cursor note below, unless turned off (kiln disable
+:: tunnel, kiln disable cursor). Without Python both are on.
+set "FEATURE_TUNNEL=1"
+set "FEATURE_CURSOR=1"
+call "%~dp0lib_python.bat"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" features --kv`) do (
+    if "%%A"=="FEATURE_TUNNEL" set "FEATURE_TUNNEL=%%B"
+    if "%%A"=="FEATURE_CURSOR" set "FEATURE_CURSOR=%%B"
+)
 :: KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
 :: can still reach the port. The benchmark in kiln tui sets it, so
-:: measuring a setup never puts a server on the internet.
+:: measuring a setup never puts a server on the internet. So does
+:: turning the tunnel off.
 if defined KILN_NO_TUNNEL (
     echo  Tunnel skipped ^(KILN_NO_TUNNEL^) -- no public URL.
     echo  Base URL: http://localhost:%PORT%/v1   ^(model: %ALIAS%^)
     echo  API key : %API_KEY%
-    call :cursor_unfollow
+    call :hooks stop
+    pause & exit /b 0
+)
+if "%FEATURE_TUNNEL%"=="0" (
+    echo  Tunnel skipped ^(the tunnel is turned off: kiln enable tunnel^) -- no public URL.
+    echo  Base URL: http://localhost:%PORT%/v1   ^(model: %ALIAS%^)
+    echo  API key : %API_KEY%
+    call :hooks stop
     pause & exit /b 0
 )
 if not exist "%CF_EXE%" (
     echo  cloudflared not found -- serving locally only.
     echo  Base URL: http://localhost:%PORT%/v1   ^(model: %ALIAS%^)
     echo  API key : %API_KEY%
-    call :cursor_unfollow
+    call :hooks stop
     pause & exit /b 0
 )
 
@@ -510,14 +528,16 @@ echo  too many requests^). That is on Cloudflare's side and usually passes
 echo  within a few minutes. Tools on this machine ^(OpenCode, pi^) reach the
 echo  model at http://localhost:%PORT%/v1. Cursor needs the tunnel: run
 echo  kiln start again in a few minutes to try for one.
-call :cursor_unfollow
+call :hooks stop
 pause & exit /b 0
 
 :got_tunnel
 set "KILN_PS_FILE=%CD%\%CF_LOG%"
 for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command ^
     "(Select-String -LiteralPath $env:KILN_PS_FILE -Pattern 'https://\S+trycloudflare\.com').Matches.Value | Select-Object -Last 1"`) do set TUNNEL_URL=%%U
-if defined TUNNEL_URL call :cursor_follow "%TUNNEL_URL%/v1"
+:: The ready hooks after the tunnel: Cursor follows it, once kiln cursor
+:: has been run here.
+if defined TUNNEL_URL call :hooks ready "%TUNNEL_URL%/v1"
 
 echo.
 echo ============================================================
@@ -530,11 +550,18 @@ echo   API key (paste into Cursor's OpenAI API Key field):
 echo.
 echo     %API_KEY%
 echo.
-if exist ".kiln\cursor.json" (
+:: Cursor follows only while the cursor feature is on.
+set "CURSOR_FOLLOWS="
+if exist ".kiln\cursor.json" if not "%FEATURE_CURSOR%"=="0" set "CURSOR_FOLLOWS=1"
+if defined CURSOR_FOLLOWS (
     rem Cursor follows: kiln wrote this URL into it just above, so a
     rem lazy reader must not be told to paste it.
     echo   kiln points Cursor at this URL on every start, so there is
     echo   nothing to paste but the key, and that only once.
+) else if "%FEATURE_CURSOR%"=="0" (
+    echo   Settings ^> Models ^> Base URL   ^(model name: %ALIAS%^)
+    echo.
+    echo   NOTE: the URL changes on every restart.
 ) else (
     echo   Settings ^> Models ^> Base URL   ^(model name: %ALIAS%^)
     echo.
@@ -607,28 +634,17 @@ if %BUILD% LSS %V_MIN_BUILD% (
 exit /b 0
 
 :: ------------------------------------------------------------
-:: Cursor follows kiln's tunnel once kiln cursor has been run in this
-:: checkout, which leaves .kiln\cursor.json. Never fatal: the server is up
-:: whatever Cursor makes of it.
-:cursor_follow
-if not exist ".kiln\cursor.json" exit /b 0
+:: :hooks ready|stop [URL]  The hooks of every feature that is on
+:: (kiln\core\features.py), in their declared order:
+::   ready      the server answers: OpenCode and pi start on this model,
+::              where kiln has set them up (KILN_NO_CLIENTS=1 skips them)
+::   ready URL  the tunnel is up: Cursor follows it, once kiln cursor
+::              has been run in this checkout
+::   stop       no public URL: Cursor's own settings back
+:: Never fatal: the server is up whatever the clients make of it.
+:hooks
 call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor --follow "%~1"
-exit /b 0
-
-:cursor_unfollow
-if not exist ".kiln\cursor.json" exit /b 0
-call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor --unfollow
-exit /b 0
-
-:: Once the server answers: every OpenCode and pi config kiln opencode or
-:: kiln pi set up starts on the model now served. KILN_NO_CLIENTS=1 skips
-:: it; the benchmark sets it. Never fatal, as above.
-:clients_follow
-if defined KILN_NO_CLIENTS exit /b 0
-call "%~dp0lib_python.bat"
-if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" clients
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" hooks %*
 exit /b 0
 
 :: ------------------------------------------------------------

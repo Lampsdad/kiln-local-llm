@@ -558,46 +558,55 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
             return fh.read()
 
+    # Through the hooks (kiln/core/features.py): ready with the tunnel's
+    # URL follows, stop unfollows.
     def test_unix_start_and_stop(self):
         text = self.read("scripts", "unix", "start.sh")
-        self.assertIn("kiln_cursor_follow", text)
-        self.assertIn("kiln_cursor_unfollow", text)
-        self.assertIn("kiln_cursor_unfollow", self.read("kiln.sh"))
+        self.assertIn('kiln_hooks ready "$TUNNEL_URL/v1"', text)
+        self.assertIn('kiln_hooks ready "$(cat ./cloudflared.url)"', text)
+        self.assertIn("kiln_hooks stop", text)
+        self.assertIn("kiln_hooks stop", self.read("kiln.sh"))
+        self.assertIn("kiln_hooks stop",
+                      self.read("scripts", "unix", "lib_server.sh"))
         self.assertIn('kiln/__main__.py" cursor "$@"', self.read("kiln.sh"))
 
     def test_windows_start_and_stop(self):
         start = self.read("scripts", "windows", "start.bat")
-        self.assertIn("call :cursor_follow", start)
-        self.assertIn("call :cursor_unfollow", start)
+        self.assertIn('call :hooks ready "%TUNNEL_URL%/v1"', start)
+        self.assertIn("call :hooks stop", start)
         kiln = self.read("scripts", "windows", "kiln.bat")
         self.assertIn('goto :cmd_cursor', kiln)
-        self.assertIn('kiln\\__main__.py" cursor --unfollow', kiln)
+        self.assertIn('kiln\\__main__.py" hooks stop', kiln)
+
+    def test_the_hooks_are_follow_and_unfollow(self):
+        from kiln.core import features
+        calls = []
+        with mock.patch.object(cursor, "main", calls.append):
+            features.run_hook("ready", "https://x/v1",
+                              settings={"features": {}})
+            features.run_hook("stop", settings={"features": {}})
+            # Turned off, kiln leaves Cursor alone.
+            features.run_hook("stop", settings={"features": {"cursor": False}})
+        self.assertEqual(calls, [["--follow", "https://x/v1"], ["--unfollow"]])
 
     def test_the_tunnel_service_goes_through_cursor_py(self):
         text = self.read("scripts", "unix", "cursor_tunnel.sh")
         self.assertIn('kiln/__main__.py" cursor)', text)
         self.assertNotIn("cursor_sync", text)
 
-    @unittest.skipIf(os.name == "nt", "lib_tunnel.sh is the Unix half")
-    def test_follow_runs_nothing_without_kiln_cursor(self):
-        lib = os.path.join(ROOT, "scripts", "unix", "lib_tunnel.sh")
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = os.path.join(tmp, "ran")
-            fake = os.path.join(tmp, "py")
-            with open(fake, "w") as fh:
-                fh.write("#!/bin/sh\ntouch %s\n" % marker)
-            os.chmod(fake, 0o755)
-            script = ('. "$1"; KILN_PY="$2"; kiln_cursor_follow https://x/v1; '
-                      'kiln_cursor_unfollow; echo done')
-            r = subprocess.run(["bash", "-c", script, "-", lib, fake],
-                               cwd=tmp, capture_output=True, text=True)
-            self.assertEqual(r.stdout.strip(), "done", r.stderr)
-            self.assertFalse(os.path.exists(marker))
-            os.makedirs(os.path.join(tmp, ".kiln"))
-            open(os.path.join(tmp, ".kiln", "cursor.json"), "w").close()
-            subprocess.run(["bash", "-c", script, "-", lib, fake], cwd=tmp,
-                           capture_output=True, text=True)
-            self.assertTrue(os.path.exists(marker))
+    def test_follow_does_nothing_without_kiln_cursor(self):
+        # The hooks run on every start and stop; until kiln cursor has
+        # been run here there is no record, and Cursor is not touched.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(cursor, "RECORD",
+                                  os.path.join(tmp, "cursor.json")), \
+                mock.patch.object(cursor, "apply",
+                                  side_effect=AssertionError("applied")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cursor.main(["--follow", "https://x/v1"]), 0)
+                self.assertEqual(cursor.main(["--unfollow"]), 0)
+            self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":
