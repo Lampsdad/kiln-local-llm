@@ -49,8 +49,35 @@ def say(*text):
         print(line)
 
 
-# ── macOS and Linux ─────────────────────────────────────────
-UNIX_FETCH = '''import os, sys
+# One file, in an interpreter of its own, since huggingface_hub may only
+# just have been installed: python - REPO NAME LOCAL, on every platform.
+#
+# huggingface_hub draws its progress bar only when stderr is a terminal
+# (tqdm's disable=None). kiln tui reads the output from a file, so a
+# 30 GB download showed nothing at all, as if it had stalled. stderr is
+# made to say it is a terminal, which every huggingface_hub since 0.22
+# and every backend (plain HTTP, hf_transfer, Xet) honours, unlike the
+# tqdm_class argument hf_hub_download only took after 1.0. The bar
+# redraws its line with CRs, which the app shows as a terminal would.
+# One redraw a second rather than ten, since each is kept in the job's
+# log; TQDM_MININTERVAL is read when tqdm is imported (tqdm 4.66+).
+FETCH = '''import os, sys
+
+
+class Terminal:
+    def __init__(self, stream):
+        self._stream = stream
+
+    def isatty(self):
+        return True
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+if not sys.stderr.isatty():
+    sys.stderr = Terminal(sys.stderr)
+    os.environ.setdefault("TQDM_MININTERVAL", "1")
 from huggingface_hub import hf_hub_download
 repo, name, local = sys.argv[1], sys.argv[2], sys.argv[3]
 if name == local:
@@ -62,6 +89,9 @@ else:
     os.replace(got, path)
 print(f"    saved: {path} ({os.path.getsize(path)/1e9:.1f} GB)")
 '''
+
+
+# ── macOS and Linux ─────────────────────────────────────────
 
 
 def update_command():
@@ -119,7 +149,7 @@ def fetch_unix(repo, name, local=""):
         print("[OK] already present: %s" % local)
         return 0
     print("[*] Downloading %s from %s ..." % (name, repo))
-    rc = subprocess.run([PY, "-", repo, name, local], input=UNIX_FETCH,
+    rc = subprocess.run([PY, "-", repo, name, local], input=FETCH,
                         universal_newlines=True).returncode
     # A fetch killed by a signal exits 128+N, as the shell reported it.
     return 128 - rc if rc < 0 else rc
@@ -257,12 +287,6 @@ BUILD_MENU = """\
   vision, no MTP head, and they need llama.cpp b12942 or newer.
   The two share a vision projector.
 """
-# No %-formatting in the one-liner: download.bat once ran it with
-# cmd.exe's own %VAR% substitution, and runs the same text today.
-WIN_FETCH = ("from huggingface_hub import hf_hub_download; import os; same='{t}'=='{l}'; "
-             "d=os.path.join('models', '{l}'); p=hf_hub_download(repo_id='{r}', filename='{t}', "
-             "local_dir='models' if same else os.path.join('models', '.download')); "
-             "same or os.replace(p, d); print('    saved:', d, '(' + str(round(os.path.getsize(d)/1e9, 1)) + ' GB)')")
 
 
 def ask(prompt):
@@ -329,7 +353,8 @@ def fetch_windows(repo, target, local=""):
         print(" [OK] already present: %s" % local)
         return True
     say("", " [*] Downloading %s from %s ..." % (target, repo))
-    return subprocess.call([PY, "-c", WIN_FETCH.format(t=target, l=local, r=repo)]) == 0
+    return subprocess.run([PY, "-", repo, target, local], input=FETCH,
+                          universal_newlines=True).returncode == 0
 
 
 def windows(want):

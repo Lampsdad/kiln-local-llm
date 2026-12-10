@@ -29,6 +29,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and printed the commands to run. In `kiln tui`, the download dialog
   says so before you confirm. If the upgrade fails, nothing is
   downloaded, and it says what went wrong.
+- **A download in `kiln tui` shows its progress bar**: how far each file
+  has got, its size, the speed and the time left, at the bottom of
+  Activity, redrawn once a second. Before, the app showed nothing
+  between "Downloading" and "saved", so a 35 GB download looked as if
+  it had stalled. huggingface_hub drew its bar only into a terminal, and
+  the app reads the output from a file. It now draws it there too, on
+  every platform, for every huggingface_hub kiln accepts (0.22 on) and
+  every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
+  Windows downloads now run the same fetch script.
 
 ### Changed
 

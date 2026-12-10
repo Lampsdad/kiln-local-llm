@@ -877,6 +877,38 @@ class App(unittest.TestCase):
             self.assertIn("[red]boom[/red] done", text)
         self.drive(go)
 
+    def test_a_progress_bar_leaves_one_line_at_its_end(self):
+        # huggingface_hub redraws its bar with CRs; Activity keeps what a
+        # terminal would show of it once the file is done.
+        bar = ("w.gguf:  10%|#         | 1.0G/10G\r"
+               "w.gguf:  60%|######    | 6.0G/10G\r"
+               "w.gguf: 100%|##########| 10G/10G\n    saved: models/w.gguf")
+
+        async def go(app, pilot):
+            await pilot.press("o")
+            for _ in range(40):
+                await pilot.pause(0.1)
+                job = app.ctl.jobs.get(app.job_id)
+                if job and not job.running:
+                    break
+            await pilot.pause(0.6)
+            lines = [line.text for line in app.query_one("#log").lines]
+            self.assertIn("w.gguf: 100%|##########| 10G/10G", lines)
+            self.assertIn("    saved: models/w.gguf", lines)
+            self.assertFalse([l for l in lines if "60%" in l or "10%|" in l], lines)
+        self.drive(go, FakeControl(output=bar))
+
+    def test_an_unfinished_line_keeps_only_its_latest_redraw(self):
+        latest = self.tui_app.latest_redraw
+        self.assertEqual(latest("a: 10%\ra: 20%\ra: 30%"), "a: 30%")
+        self.assertEqual(latest("\ra: 30%"), "a: 30%")
+        # A CR at the very end has not been written over yet.
+        self.assertEqual(latest("a: 10%\ra: 30%\r"), "a: 30%\r")
+        self.assertEqual(self.tui_app.visible(latest("a: 10%\ra: 30%\r")), "a: 30%")
+        self.assertEqual(latest("no redraw"), "no redraw")
+        # Thousands of redraws stay one redraw long.
+        self.assertEqual(latest("\rx: 1%" * 5000), "x: 1%")
+
     def test_benchmark_run_ends_in_a_pick_that_starts(self):
         bench = self.bench
 

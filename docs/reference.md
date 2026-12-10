@@ -100,6 +100,9 @@ D  delete the chosen model's files (Del too)
 m  start with or without the MTP head   l  with or without the tunnel
 ```
 
+A download shows its progress at the bottom of Activity: each file's
+percentage, size, speed and time left, redrawn once a second.
+
 `D` takes `d`'s place on the footer once a model is on disk. It lists
 the files it would delete and asks, with Cancel as the default, and
 runs `kiln rm`. It will not delete the model being served; stop it

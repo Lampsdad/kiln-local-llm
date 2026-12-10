@@ -238,6 +238,14 @@ def visible(line):
     return line.rsplit("\r", 1)[-1]
 
 
+def latest_redraw(partial):
+    """An unfinished line cut to its last redraw, which is all visible()
+    shows of it. A download's progress bar redraws one line for as long
+    as the download runs, so kept whole it grew without end."""
+    cut = partial.rstrip("\r").rfind("\r")
+    return partial[cut + 1:] if cut >= 0 else partial
+
+
 def copy_native(text):
     """The platform's own clipboard tool. Textual's copy uses OSC 52,
     which the classic Windows console and some Linux terminals ignore,
@@ -1364,7 +1372,7 @@ class KilnApp(App):
             say(log, "[earlier output trimmed]")
         if v["text"]:
             lines = (self.partial + v["text"]).split("\n")
-            self.partial = lines.pop()
+            self.partial = latest_redraw(lines.pop())
             key = opencode.read_key()
             for line in lines:
                 say(log, visible(redact(line, key)))
