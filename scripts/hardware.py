@@ -752,6 +752,10 @@ _QWEN4 = {
     "sampling": QWEN_SAMPLING,
     "reasoning": "",
     "min_build": 13005,
+    # The benchmark scores each setup against scripts/fidelity/qwen4.json:
+    # stock Qwen4's Q8_0, for the abliterated build too, which shares
+    # its tokenizer. Only lines with a reference name one.
+    "fidelity": "qwen4",
     "mtp_heads": {
         "q8_0": _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q8_0.gguf",
                        2006806176),
@@ -1047,6 +1051,41 @@ def detect_gpu():
             return int(total * 0.75), name, "apple"
 
     return 0, "", "unknown"
+
+
+# Peak memory bandwidth (decimal GB/s) for identifiable configurations.
+# Match the complete device name so an unknown laptop, Ti or Max variant
+# never inherits a different chip's bandwidth.
+BANDWIDTH_GBS = {
+    "RTX 5090 Laptop": 896, "RTX 5080 Laptop": 896, "RTX 5070 Ti Laptop": 672,
+    "RTX 5070 Laptop": 384, "RTX 5060 Laptop": 384, "RTX 5050 Laptop": 384,
+    "RTX 4090 Laptop": 576, "RTX 4080 Laptop": 432, "RTX 4070 Laptop": 256,
+    "RTX 4060 Laptop": 256,
+    "RTX PRO 6000 Blackwell Workstation Edition": 1792, "RTX 6000 Ada Generation": 960,
+    "RTX A6000": 768, "RTX 5090": 1792, "RTX 5080": 960, "RTX 5070 Ti": 896,
+    "RTX 5070": 672, "RTX 5060 Ti": 448, "RTX 5060": 448, "RTX 5050": 320,
+    "RTX 4090": 1008, "RTX 4080 SUPER": 736, "RTX 4080": 717,
+    "RTX 4070 Ti SUPER": 672, "RTX 4070 Ti": 504, "RTX 4070 SUPER": 504,
+    "RTX 4060 Ti": 288, "RTX 4060": 272, "RTX 3090 Ti": 1008, "RTX 3090": 936,
+    "RTX 3080 Ti": 912, "RTX 3070 Ti": 608, "RTX 3070": 448,
+    "A100-PCIE-80GB": 1935, "A100-SXM4-80GB": 2039, "A100-SXM4-40GB": 1555,
+    "L40S": 864, "L4": 300,
+    "M1 Ultra": 800, "M2 Ultra": 800, "M3 Ultra": 819,
+    "M1 Max": 400, "M2 Max": 400, "M1 Pro": 200, "M2 Pro": 200,
+    "M3 Pro": 150, "M4 Pro": 273, "M5 Pro": 307,
+    "M1": 68, "M2": 100, "M3": 100, "M4": 120,
+}
+
+
+def memory_bandwidth(name):
+    """Peak GB/s from the GPU name, or zero for an unknown configuration."""
+    chip = re.sub(r"^(NVIDIA (?:GeForce )?|Apple )", "", name or "")
+    chip = re.sub(r" (?:GPU|\(unified memory\))$", "", chip)
+    if chip in ("M3 Max", "M4 Max"):
+        cores = (_run(["sysctl", "-n", "hw.physicalcpu"]) or "").strip()
+        widths = {"14": 300, "16": 400} if chip == "M3 Max" else {"14": 410, "16": 546}
+        return widths.get(cores, 0)
+    return BANDWIDTH_GBS.get(chip, 0)
 
 
 def detect_cores():
@@ -1741,13 +1780,17 @@ def cmd_build(args):
     return 0
 
 
-def on_disk(fam_id, models_dir=MODELS_DIR):
-    """The best quant of a family present in models_dir, every part of
-    it, or ""."""
+def installed_quants(fam_id, models_dir):
+    """Complete quants in the same preference order as kiln start."""
     fam = MODELS[fam_id]
-    return next((q for q, _ in fam["quants"]
-                 if all(os.path.isfile(os.path.join(models_dir, f))
-                        for f in weights_files(fam, q))), "")
+    return (q for q, _ in fam["quants"]
+            if all(os.path.isfile(os.path.join(models_dir, f))
+                   for f in weights_files(fam, q)))
+
+
+def on_disk(fam_id, models_dir=MODELS_DIR):
+    """Best complete quant on disk, or an empty string."""
+    return next(installed_quants(fam_id, models_dir), "")
 
 
 def _extras(fam):

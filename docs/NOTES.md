@@ -765,6 +765,51 @@ seed, thinking off. Stock declined one (lock picking); the abliterated
 build declined none. The publisher's refusal and MMLU numbers above are
 not redone here.
 
+## Qwen4 quality reference
+
+Kiln recorded stock ggml-org Qwen4-35B-A3B Q8_0 with an f16 KV cache
+on 2026-12-10 using llama.cpp b13145 and an RTX 5090. The 49 GB GGUF
+had its first 24 layers' routed experts on the CPU (`--n-cpu-moe 24`)
+with a microbatch of 512. The reference covers the stock and abliterated
+variants. It was recorded from Q8_0, so a direct BF16 comparison remains
+unmeasured.
+
+`scripts/fidelity/corpus.txt` contains 763 tokens of prose, Python and
+tool calls. At 128 evenly spaced prefixes, the reference stores the IDs
+and log probabilities of its ten most likely next tokens. Verification
+checks the running server's tokenization and requests its top 20 at the
+same prefixes with prompt caching disabled. Each prefix is evaluated
+independently. The drift estimate pools the reference tail into a single
+bucket and approximates missing probabilities with the last returned
+probability. It is specific to this test. Recording took 2 min 40 s and
+a GPU-resident setup took about 11 s to check.
+
+| Setup | Top-token agreement | Approximate drift |
+|---|---:|---:|
+| Reference, repeated with the same configuration | 100.0% | 0.0000 |
+| Reference, microbatch changed from 512 to 128 | 97.7% | 0.0191 |
+| Stock Q8_0 with kiln's q8_0 KV cache | 97.7% | 0.0116 |
+| Stock Q4_K with kiln's q8_0 KV cache | 93.8% | 0.0384 |
+| Abliterated Q4_K_M with kiln's q8_0 KV cache | 92.2% | 0.0691 |
+
+To record another reference, start the intended model and run
+`python scripts/fidelity.py record --url URL --line LINE --label LABEL`.
+Use `score` against the running comparison setup. The maintainer's
+`--save-file VARIANT QUANT --gguf PART ...` option records a baseline
+and combined weight size. The bundled reference contains token IDs,
+probabilities, and measurement settings. User benchmarks stay local.
+
+For abliterated Q4_K_M, the GGUF tensor table yields about 2.74 GB of
+active weights per token out of 36.0 GB on disk. This includes 8 of
+256 routed experts and excludes embedding lookups. The 5090's 1,792
+GB/s gives an estimated 655 t/s if only weight traffic costs time.
+The local benchmark measured 193.3 t/s with MTP off and 239.6 t/s
+with MTP on. The bandwidth estimate applies to single-token decoding.
+[NVIDIA desktop specifications](https://www.nvidia.com/en-au/geforce/graphics-cards/50-series/)
+and [laptop specifications](https://www.nvidia.com/en-us/geforce/laptops/50-series/)
+give separate figures. Some Apple chips also have different memory
+widths under the same name. [MacBook Pro specifications](https://support.apple.com/en-us/121553)
+
 ## cmd.exe traps found the hard way
 
 An audit pass on 2026-09-01 turned these up. All were latent in shipped

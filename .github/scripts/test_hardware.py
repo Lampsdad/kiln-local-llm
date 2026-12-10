@@ -1096,5 +1096,43 @@ class Qwen4Abliterated(unittest.TestCase):
             self.assertEqual(rec["REC_SAME"], "1")
 
 
+class Bandwidth(unittest.TestCase):
+    """The memory bandwidth the benchmark's speed limit divides by, from
+    the names detect_gpu() reports. A card kiln does not know gets 0, so
+    no limit is shown, rather than a guess."""
+
+    def test_the_longest_name_wins(self):
+        for name, gbs in (("NVIDIA GeForce RTX 5090", 1792),
+                          ("NVIDIA GeForce RTX 4090 Laptop GPU", 576),
+                          ("NVIDIA GeForce RTX 4080 SUPER", 736),
+                          ("NVIDIA GeForce RTX 4080", 717),
+                          ("NVIDIA GeForce RTX 4070 Ti SUPER", 672),
+                          ("NVIDIA GeForce RTX 5070 Ti Laptop GPU", 672),
+                          ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", 1792),
+                          ("NVIDIA A100-SXM4-80GB", 2039),
+                          ("NVIDIA A100-PCIE-80GB", 1935),
+                          ("NVIDIA L40S", 864), ("NVIDIA L4", 300),
+                          ("Apple M1 Pro (unified memory)", 200),
+                          ("Apple M1 (unified memory)", 68),
+                          ("Apple M4 Pro (unified memory)", 273)):
+            with self.subTest(name=name):
+                self.assertEqual(hardware.memory_bandwidth(name), gbs)
+
+    def test_an_unknown_card_is_not_guessed(self):
+        # The 10 GB and 12 GB RTX 3080 read at different rates.
+        for name in ("NVIDIA GeForce RTX 3080", "AMD GPU (ROCm)", "Apple M7",
+                     "Apple M4 Ultra", "NVIDIA GeForce RTX 3080 Ti Laptop GPU",
+                     "", None):
+            with self.subTest(name=name):
+                self.assertEqual(hardware.memory_bandwidth(name), 0)
+
+    def test_an_m3_or_m4_max_is_told_apart_by_its_cpu_cores(self):
+        for cores, gbs in (("14", 410), ("16", 546), ("12", 0)):
+            with self.subTest(cores=cores), \
+                    mock.patch.object(hardware, "_run", lambda argv: cores + "\n"):
+                self.assertEqual(
+                    hardware.memory_bandwidth("Apple M4 Max (unified memory)"), gbs)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

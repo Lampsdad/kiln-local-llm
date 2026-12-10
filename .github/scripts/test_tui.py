@@ -359,7 +359,7 @@ class App(unittest.TestCase):
             await pilot.pause(0.2)
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "ablit",
-                                         "no_mtp": True, "local": True}])
+                                         "quant": "UD-Q5_K_XL", "no_mtp": True, "local": True}])
 
     @staticmethod
     def with_clients(cursor_here, cursor_wired=False, opencode_wired=False):
@@ -500,6 +500,105 @@ class App(unittest.TestCase):
             self.assertIn("Not downloaded", self.speed_text(app)[1])
         self.drive(go)
 
+    # ---- quality, against a reference ------------------------------
+
+    REF = {"label": "the full test model", "floor": {"top1": 97.7, "kld": 0.02},
+           "positions": [10], "top": [[[1, -0.1]]],
+           "files": {"base:UD-Q5_K_XL": {"top1": 92.2, "kld": 0.069,
+                                         "bytes": 1000},
+                     "9b:Q8_0": {"top1": 95.5, "kld": 0.03, "bytes": 5}}}
+
+    def with_reference(self, size=1000):
+        """base and 9b scored against REF, base's file 'size' bytes."""
+        fid = self.tui_app.fidelity
+        saved = (fid.line_of, fid.load, fid.file_bytes)
+        self.addCleanup(lambda: setattr(fid, "line_of", saved[0]) or setattr(
+            fid, "load", saved[1]) or setattr(fid, "file_bytes", saved[2]))
+        fid.line_of = lambda v: "t" if v in ("base", "9b") else ""
+        fid.load = lambda line: self.REF if line == "t" else None
+        fid.file_bytes = lambda v, q: size if v == "base" else 0
+
+    def quality_doc(self, top1=92.0, kld=0.07):
+        return {"when": "2026-12-10 11:00", "machine": {"llama_build": "13145"},
+                "results": [
+                    {"id": "base", "variant": "base", "quant": "UD-Q5_K_XL",
+                     "mtp": True, "no_mtp": False, "gen_tps": 240.0,
+                     "fidelity": {"top1": top1, "kld": kld, "n": 128}},
+                    {"id": "base-nomtp", "variant": "base",
+                     "quant": "UD-Q5_K_XL", "mtp": False, "no_mtp": True,
+                     "gen_tps": 193.0, "limit_tps": 655,
+                     "fidelity": {"top1": top1, "kld": kld, "n": 128}}]}
+
+    def test_estimated_speed_says_how_close_it_is_to_the_full_model(self):
+        self.with_reference()
+        self.bench.load = lambda: self.quality_doc()
+
+        async def go(app, pilot):
+            text = self.speed_text(app)[1]
+            self.assertIn("MTP off   193 t/s generating (29% of the 655 t/s "
+                          "bandwidth estimate)", text)
+            self.assertNotIn("240 t/s generating (", text)
+            self.assertIn("Quality reference: the full test model", text)
+            self.assertIn("Measured here, MTP on: 92.0% agreement", text)
+            self.assertIn("Catalog UD-Q5_K_XL: 92.2%", text)
+        self.drive(go)
+
+    def test_another_file_size_has_no_catalog_baseline(self):
+        self.with_reference(size=999)
+        self.bench.load = lambda: self.quality_doc(top1=60.0, kld=0.4)
+
+        async def go(app, pilot):
+            text = self.speed_text(app)[1]
+            self.assertNotIn("Catalog", text)
+            self.assertIn("60.0% agreement", text)
+        self.drive(go)
+
+    def test_quality_is_optional_in_the_benchmark(self):
+        self.with_reference()
+
+        async def go(app, pilot):
+            text = self.speed_text(app)[1]
+            self.assertIn("Catalog UD-Q5_K_XL: 92.2%", text)
+            self.assertIn("Press b, then v", text)
+            await pilot.press("b")
+            self.assertFalse(app.screen.quality)
+            await pilot.press("v")
+            self.assertTrue(app.screen.quality)
+            await pilot.press("v")
+            self.assertFalse(app.screen.quality)
+        self.drive(go)
+
+    def test_using_another_quant_starts_that_file_and_updates_the_selected_row(self):
+        st = canned_status()
+        base = st["models"][0]
+        base["quant_options"] = [
+            {k: base[k] for k in ("quant", "ctx", "ctx_no_mtp")},
+            {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
+        async def go(app, pilot):
+            await pilot.press("b")
+            choice = next(s for s in app.screen.setups if s.id == "base:UD-Q4_K_XL")
+            app.screen.use(vars(choice))
+            await pilot.pause()
+            self.assertEqual(app.selected()["quant"], "UD-Q4_K_XL")
+            self.assertEqual(app.selected()["ctx"], 131072)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
+
+    def test_a_model_with_no_reference_says_nothing_of_quality(self):
+        async def go(app, pilot):
+            self.assertNotIn("Quality", self.speed_text(app)[1])
+        self.drive(go)
+
+    def test_the_results_table_has_a_quality_column(self):
+        cells = self.tui_app.result_cells(
+            {"id": "base", "label": "L", "mtp": True, "ctx": 114688,
+             "gen_tps": 90.0, "fidelity": {"top1": 93.04, "kld": 0.05}})
+        self.assertEqual(cells["quality"], "93.0%")
+        self.assertEqual(self.tui_app.result_cells(
+            {"id": "x", "label": "L", "gen_tps": 1.0})["quality"], "-")
+        self.assertIn(("quality", "Agreement"),
+                      self.tui_app.result_columns(False, True))
+
     def test_estimated_speed_keeps_its_place_as_the_terminal_shrinks(self):
         # Reported twice: in a short terminal the panel folded into the
         # Models border (WSL, models on disk) or vanished (Windows, none
@@ -589,7 +688,7 @@ class App(unittest.TestCase):
             await self.start(app, pilot)
             self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
         _, ctl = self.drive(go)
-        start = {"action": "start", "variant": "base", "no_mtp": False,
+        start = {"action": "start", "variant": "base", "quant": "UD-Q5_K_XL", "no_mtp": False,
                  "local": False}
         self.assertEqual(ctl.requests, [start, start])
         self.assertEqual(self.tui_app.offered(), {"base"})
@@ -612,7 +711,7 @@ class App(unittest.TestCase):
         ran = []
 
         class FakeRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 ran.append([c.id for c in chosen])
                 self.chosen, self.emit = chosen, emit
 
@@ -654,7 +753,7 @@ class App(unittest.TestCase):
         self.assertEqual(ran, [["base", "base-nomtp"]])
         self.assertNotIsInstance(self.screen_after, self.tui_app.BenchScreen)
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
-                                         "no_mtp": False, "local": False}])
+                                         "quant": "UD-Q5_K_XL", "no_mtp": False, "local": False}])
         self.assertEqual(self.tui_app.offered(), {"base"})
 
     def test_a_model_that_fails_its_benchmark_is_not_started(self):
@@ -913,7 +1012,7 @@ class App(unittest.TestCase):
         bench = self.bench
 
         class FakeRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.chosen, self.depth, self.emit = chosen, depth, emit
 
             def cancel(self):
@@ -967,11 +1066,11 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go)
         self.assertEqual(self.chosen, ["base-nomtp"])
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
-                                         "no_mtp": True, "local": False}])
+                                         "quant": "UD-Q5_K_XL", "no_mtp": True, "local": False}])
 
     def test_no_quitting_from_a_dialog_over_a_running_benchmark(self):
         class SlowRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.stopped = threading.Event()
 
             def cancel(self):
@@ -1085,7 +1184,7 @@ class App(unittest.TestCase):
         bench = self.bench
 
         class CrashingRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.chosen, self.emit = chosen, emit
                 self.results = []
 
@@ -1129,7 +1228,7 @@ class App(unittest.TestCase):
                    "[Errno 13] Permission denied")
 
         class UnsavedRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.chosen, self.depth, self.emit = chosen, depth, emit
 
             def cancel(self):

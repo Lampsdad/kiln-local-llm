@@ -53,6 +53,16 @@ class Setups(unittest.TestCase):
         self.assertEqual([s.uncensored for s in found],
                          [False, False, True, True])
 
+    def test_each_installed_quant_has_distinct_rows_and_real_window(self):
+        m = model("base")
+        m["quant_options"] = [{"quant": m["quant"], "ctx": 114688, "ctx_no_mtp": 204800},
+                              {"quant": "Q4_K_M", "ctx": 131072, "ctx_no_mtp": 262144}]
+        found = bench.setups(status([m]))
+        self.assertEqual([s.id for s in found], [
+            "base", "base-nomtp", "base:Q4_K_M", "base:Q4_K_M-nomtp"])
+        self.assertEqual([s.ctx for s in found[2:]], [131072, 262144])
+        self.assertEqual(bench.default_setups(found, False), found[:2])
+
     def test_no_head_means_one_setup_and_no_flag(self):
         found = bench.setups(status([model("9b", quant="Q8_0", head=False,
                                            ctx=262144)]))
@@ -303,9 +313,12 @@ class Parsing(unittest.TestCase):
                                   vram_used_mib=30720),
                            result("ablit", None, 0, "kiln start failed")]}
         text = bench.report(doc)
-        self.assertIn("| L Q, MTP | 112K | 40 s | 3100 | 85.2 | 72% | - | "
+        # No limit (an unknown card) and no quality (no reference): dashes.
+        self.assertIn("| L Q, MTP | 112K | 40 s | 3100 | 85.2 | - | 72% | - | - | "
                       "30.0 GB |", text)
         self.assertIn("failed: kiln start failed", text)
+        self.assertNotIn("Quality:", text)
+        self.assertNotIn("Limit:", text)
         self.assertIn("Pick: L Q, MTP", text)
 
 
@@ -323,7 +336,7 @@ class Files(unittest.TestCase):
     def test_choice_survives_a_rerun_only_if_it_still_works(self):
         bench.record([result("base", 80.0, 114688)], "quick")
         self.assertEqual(bench.choose("base")["chosen"],
-                         {"id": "base", "variant": "base", "no_mtp": False})
+                         {"id": "base", "variant": "base", "quant": "Q", "no_mtp": False})
         self.assertIsNone(bench.choose("nope"))
         doc = bench.record([result("base", 81.0, 114688)], "quick")
         self.assertEqual(doc["chosen"]["id"], "base")
@@ -411,12 +424,21 @@ class FakeServer:
         return {"auth": True, "alias": "x",
                 "ctx": 204800 if no_mtp else 114688}
 
+    # What the quality step's questions get: the same two tokens at every
+    # position, the likelier one first. None: a llama-server too old to
+    # report them by id.
+    probs = [{"id": 1, "logprob": -0.1}, {"id": 2, "logprob": -2.4}]
+
     def post(self, url, body, key, timeout=None):
         self.urls.append(url)
         self.requests.append((url.rsplit("/", 1)[-1], body))
         if url.endswith("/tokenize"):
             return {"tokens": list(range(3000))}
         assert self.state == "ready", "request to a server that is not up"
+        if "n_probs" in body:
+            if self.probs is None:
+                return {"content": ""}
+            return {"completion_probabilities": [{"top_logprobs": self.probs}]}
         no_mtp = "--no-mtp" in self.setup
         t = {"prompt_n": len(body["prompt"]), "prompt_per_second": 3000.0,
              "predicted_n": body["n_predict"],
@@ -463,7 +485,7 @@ class Run(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_bench(self, server, setups, depth="quick", cancel_after=None,
-                  says="kiln says hi"):
+                  says="kiln says hi", quality=False):
         bench._post = server.post
         control.locate = server.locate
         opencode.probe = server.probe
@@ -476,7 +498,7 @@ class Run(unittest.TestCase):
                     [e for e in events if e[0] == "result"]) == cancel_after:
                 runner.cancel()
 
-        runner = bench.Runner(ctl, setups, depth, emit)
+        runner = bench.Runner(ctl, setups, depth, emit, quality=quality)
         doc = runner.run()
         return ctl, events, doc
 
@@ -491,8 +513,8 @@ class Run(unittest.TestCase):
         self.assertEqual([c[1] for c in starts],
                          [["start", "base"], ["start", "base", "--no-mtp"],
                           ["start", "9b"]])
-        for c in starts:
-            self.assertEqual(c[2], {"KILN_NO_TUNNEL": "1",
+        for c, setup in zip(starts, self.setups()):
+            self.assertEqual(c[2], {"QUANT": setup.quant, "KILN_NO_TUNNEL": "1",
                                     "KILN_NO_CLIENTS": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
@@ -707,6 +729,129 @@ class Run(unittest.TestCase):
         self.assertIn("could not save", out.getvalue())
         self.assertIn("Permission denied", out.getvalue())
         self.assertNotIn("Saved to", out.getvalue())
+
+    # ---- quality and the speed limit --------------------------
+
+    def with_reference(self, top=((1, -0.1), (2, -2.4))):
+        """base scored against a four-position reference whose full model
+        answers top at every position."""
+        ref = {"label": "the full test model", "ids": list(range(3000)),
+               "positions": [10, 20, 30, 40],
+               "top": [[list(t) for t in top]] * 4,
+               "floor": {"top1": 97.0, "kld": 0.02, "n": 4}, "files": {}}
+        saved = (bench.fidelity.line_of, bench.fidelity.load)
+        self.addCleanup(setattr, bench.fidelity, "line_of", saved[0])
+        self.addCleanup(setattr, bench.fidelity, "load", saved[1])
+        bench.fidelity.line_of = lambda v: "t" if v == "base" else ""
+        bench.fidelity.load = lambda line: ref if line == "t" else None
+        return ref
+
+    def test_a_line_with_a_reference_is_scored_after_its_speed(self):
+        self.with_reference()
+        server = FakeServer()
+        ctl, events, doc = self.run_bench(server, self.setups(), quality=True)
+        by_id = {r["id"]: r for r in doc["results"]}
+        self.assertEqual(by_id["base"]["fidelity"], {"top1": 100.0, "kld": 0.0, "n": 4,
+                                                    "reference": "the full test model", "recorded": None})
+        self.assertEqual(by_id["base-nomtp"]["fidelity"]["top1"], 100.0)
+        self.assertNotIn("fidelity", by_id["9b"])       # no reference
+        asked = [b for name, b in server.requests if "n_probs" in b]
+        self.assertEqual(len(asked), 8)                  # 4 positions, 2 setups
+        self.assertEqual([len(b["prompt"]) for b in asked[:4]], [10, 20, 30, 40])
+        self.assertTrue(all(b["cache_prompt"] is False for b in asked))
+        steps = [e[1] for e in events if e[0] == "step"]
+        self.assertIn("Quality: comparing with the reference (0/4)", steps)
+        # Kept for Estimated speed, with the speed.
+        self.assertEqual(bench.speeds(doc)["base"]["fidelity"]["top1"], 100.0)
+
+    def test_a_model_that_differs_from_the_full_one_scores_lower(self):
+        self.with_reference(top=((2, -0.2), (1, -1.8)))
+        doc = self.run_bench(FakeServer(), self.setups()[:1], quality=True)[2]
+        f = doc["results"][0]["fidelity"]
+        self.assertEqual(f["top1"], 0.0)
+        self.assertGreater(f["kld"], 0.5)
+
+    def test_a_server_that_cannot_be_scored_still_has_its_speed(self):
+        self.with_reference()
+        server = FakeServer()
+        server.probs = None
+        doc = self.run_bench(server, self.setups()[:1], quality=True)[2]
+        r = doc["results"][0]
+        self.assertNotIn("error", r)
+        self.assertEqual(r["gen_tps"], 85.0)
+        self.assertNotIn("fidelity", r)
+        self.assertIn("does not report token probabilities", r["fidelity_error"])
+
+    def test_the_report_says_what_quality_and_the_limit_are_against(self):
+        self.with_reference()
+        saved = bench.speed_limit
+        self.addCleanup(setattr, bench, "speed_limit", saved)
+        bench.speed_limit = lambda v, q, gpu: 170
+        doc = self.run_bench(FakeServer(), self.setups()[:2], quality=True)[2]
+        text = bench.report(doc)
+        self.assertIn("| Of bandwidth estimate |", text)
+        self.assertIn("| Agreement |", text)
+        self.assertIn("| 26% |", text)                  # 45 of 170, no MTP
+        self.assertIn("100.0%, drift 0.0000", text)
+        self.assertIn("Reference: the full test model", text)
+        self.assertIn("Bandwidth estimate", text)
+
+    def test_default_run_skips_quality_requests(self):
+        self.with_reference()
+        server = FakeServer()
+        self.run_bench(server, self.setups()[:1])
+        self.assertFalse(any("n_probs" in body for _, body in server.requests))
+
+    def test_previous_quant_and_window_available_after_rebenchmarking(self):
+        self.with_reference()
+        setups = self.setups()[:1]
+        first = self.run_bench(FakeServer(), setups, quality=True)[2]["results"][0]
+        setups[0].quant = "another-quant"
+        doc = self.run_bench(FakeServer(), setups, quality=True)[2]
+        self.assertIn(first["quant"], bench.previous_quality(doc, doc["results"])[0])
+        self.assertIn(bench.kctx(first["ctx"]), bench.report(doc))
+        self.assertEqual(len(doc["quality_history"]), 2)
+        speed_only = self.run_bench(FakeServer(), setups)[2]
+        self.assertEqual(len(bench.previous_quality(speed_only, speed_only["results"])), 2)
+        bench.machine = lambda: {"gpu": "other"}
+        other = self.run_bench(FakeServer(), setups)[2]
+        self.assertFalse(other["quality_history"])
+
+
+class SpeedLimit(unittest.TestCase):
+    """Memory bandwidth over the bytes a token reads, from the model's own
+    GGUF header: a made-up file of a known size here."""
+
+    def setUp(self):
+        import test_gguf
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        os.makedirs(os.path.join(tmp.name, "models"))
+        saved = bench.ROOT
+        self.addCleanup(setattr, bench, "ROOT", saved)
+        bench.ROOT = tmp.name
+        name = bench.hardware.weights_files(bench.hardware.MODELS["9b"], "Q8_0")[0]
+        test_gguf.write_gguf(os.path.join(tmp.name, "models", name),
+                             {"general.architecture": "x"},
+                             [("blk.0.attn_q.weight", 2 ** 20),
+                              ("output.weight", 2 ** 20)])
+        self.per_token = 2 * 2 ** 20
+
+    def test_bandwidth_over_the_bytes_a_token_reads(self):
+        self.assertEqual(bench.speed_limit("9b", "Q8_0", "NVIDIA GeForce RTX 5090"),
+                         round(1792e9 / self.per_token))
+        self.assertEqual(bench.speed_limit("9b", "Q8_0", "Apple M4 Pro (unified memory)"),
+                         round(273e9 / self.per_token))
+
+    def test_nothing_is_guessed(self):
+        self.assertEqual(bench.speed_limit("9b", "Q8_0", "Some Future GPU"), 0)
+        self.assertEqual(bench.speed_limit("9b", "Q4_K_M", "NVIDIA GeForce RTX 5090"), 0)
+        self.assertEqual(bench.speed_limit("nope", "Q8_0", "NVIDIA GeForce RTX 5090"), 0)
+
+    def test_a_share_of_it_needs_both_numbers(self):
+        self.assertEqual(bench.limit_pct({"gen_tps": 50.0, "limit_tps": 200}), 25.0)
+        self.assertIsNone(bench.limit_pct({"gen_tps": 50.0}))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

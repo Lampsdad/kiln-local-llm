@@ -152,6 +152,7 @@ the stock model, so measuring both tells you nothing about your GPU.
 | Prefill t/s | how fast it reads an 8K-token prompt |
 | Gen t/s | how fast it writes, which is the speed you notice in Cursor |
 | MTP accept | the share of drafted tokens the model kept |
+| Agreement | with verification enabled, how often the setup picks the same next token as the Qwen4 Q8_0 reference |
 | Deep t/s | thorough runs only: writing speed with 32K tokens already in context |
 | VRAM | memory in use once loaded |
 
@@ -175,11 +176,52 @@ benchmark runs without the app:
 | `python scripts/bench.py --list` | the setups on this machine |
 | `python scripts/bench.py` | measure the ones `--list` marks |
 | `python scripts/bench.py base-nomtp` | or name them |
+| `python scripts/bench.py --quality` | include the on-device quality check |
 | `python scripts/bench.py --report` | the last results, as markdown |
 
 `kiln bench` is a different tool. It sweeps quants, batch sizes and KV
 precision with llama-bench, which cannot run speculative decoding, so it
 does not show what MTP is worth.
+
+### On-device quality check
+
+In the benchmark screen, press `v` to enable **Verify quality**, select
+the setups to compare, then press `r`. Quick and thorough runs both
+support verification. Speed-only runs skip the extra inference. All
+requests go to the local server and the reference ships with kiln.
+
+**Agreement** is the percentage of 128 prefixes in a short coding
+sample where your model and the reference choose the same most likely
+next token. **Drift** estimates how much their predicted probabilities
+differ. Lower drift means closer distributions on this sample.
+The stock and abliterated Qwen4-35B-A3B variants share a reference
+recorded with stock Q8_0 and an f16 KV cache. Comparing the abliterated
+variant with stock captures both its quantization and its weight changes.
+BF16 fidelity, general task accuracy and long-context recall require
+different measurements.
+
+The results include a catalog baseline when the installed weight names
+and total size match a measured quant. For example, kiln's abliterated
+Q4_K_M agreed on 118 of 128 positions (92.2%). Each position moves the
+score by about 0.8 percentage points, and backend or batch changes can
+shift close predictions. A Q8_0 repeat at a different batch size agreed
+on 125 of 128 (97.7%). Neither figure is a pass threshold.
+
+To compare two installed quants, select both in the benchmark with
+`space`. Each row starts its named quant, and `a` starts the measured quant
+you choose. If only one fits on disk at a time, verify them in successive runs. The verdict and copied report include earlier
+local checks for the same variant with their quant, MTP setting, context,
+speed and agreement. Kiln keeps up to 32 configurations on the same GPU
+in `kiln-benchmark.json`. Verification added about 11 seconds per setup
+on the tested RTX 5090. Laptop timing depends on the backend and offload.
+
+**Bandwidth estimate** compares measured MTP-off generation speed to
+the GPU's peak bandwidth divided by the weight bytes active per token.
+This models generation with the active weights on one GPU. KV-cache
+traffic, CPU offload and compute costs can substantially change actual
+performance. Unknown GPU configurations get the raw tokens per second.
+[Measurement details](NOTES.md#qwen4-quality-reference)
+
 
 ---
 
@@ -315,6 +357,8 @@ docs/                  models, clients and reference pages, the changelog,
 | `download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
 | `tools.py` | The steps of `kiln bench`, `kiln quality` and `kiln clean`, behind `benchmark` / `quality` / `cleanup` `.sh` and `.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
 | `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
+| `fidelity.py` | The benchmark's quality check: scores a server against a model line's reference in `fidelity/`, and records references. |
+| `gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads. |
 | `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app. |
 
 **macOS and Linux** (`scripts/unix/`)

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from collections import namedtuple
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -239,6 +240,23 @@ class FrontDoor(unittest.TestCase):
         self.assertIn('unknown variant "nosuchvariant"', p.out)
         self.assertNotIn("Installing/upgrading", p.out)
         self.assertNotIn("Downloading", p.out)
+
+    def test_benchmark_can_select_the_lower_installed_quant(self):
+        # Stop just after the real weight picker, before touching any server.
+        start = read("scripts", "windows", "start.bat")
+        marker = ":: ---- MTP head and vision projector"
+        self.assertIn(marker, start)
+        start = start.replace(marker, "echo CHOSEN=!MODEL!\nexit /b 0\n" + marker, 1)
+        dst = self.checkout(stubs={"scripts/windows/start.bat": start})
+        models = os.path.join(dst, "models")
+        os.mkdir(models)
+        for quant in ("Q8_0", "Q4_K_M"):
+            open(os.path.join(models, "Qwen3.8-9B-%s.gguf" % quant), "wb").close()
+        target = os.path.join(dst, "kiln.bat")
+        with mock.patch.dict(ENV, QUANT="Q4_K_M"):
+            p = self.run_kiln(target, "start 9b")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn(r"CHOSEN=models\Qwen3.8-9B-Q4_K_M.gguf", p.out)
 
     def test_unknown_variant_is_refused_before_any_server_is_stopped(self):
         dst = self.checkout()

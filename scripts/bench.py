@@ -3,7 +3,7 @@
 Find the setup that suits this machine by measuring it.
 
     bench.py --list                   the setups worth comparing here
-    bench.py [--thorough] [ID ...]    measure them and print a table
+    bench.py [--quality] [--thorough] [ID ...]    measure them and print a table
 
 kiln tui drives this interactively. The command line is here for
 scripts, and for pasting results into a hardware report.
@@ -29,6 +29,12 @@ real requests are timed against it:
   MTP accept  the share of drafted tokens the model kept
   deep        (thorough) prefill and generation with 32K tokens of
               context, which is closer to what an agent loop sends
+  quality     for a model with a reference (fidelity.py): how often it
+              picks the reference model's next token, and how far its
+              predictions drift on a short coding sample
+  limit       the most tokens a second this card could write with this
+              file and no MTP: its memory bandwidth over the bytes a
+              token reads (gguf.py), for the cards kiln knows
 
 The prompts are this repo's own source files, so they are real code in
 every checkout and identical across machines. Timings come from
@@ -62,6 +68,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import control  # noqa: E402
+import fidelity  # noqa: E402
+import gguf  # noqa: E402
 import hardware  # noqa: E402
 import opencode  # noqa: E402
 
@@ -98,7 +106,8 @@ DEPTHS = {
 }
 
 # Rough minutes per setup, for the estimate shown before a run: load
-# plus the requests. Load dominates and depends on the disk.
+# plus the requests. Load dominates and depends on the disk. The quality
+# check, for a line with a reference, adds about 10 s on a desktop GPU.
 MINUTES = {"quick": 1.5, "thorough": 3.0}
 
 
@@ -117,7 +126,7 @@ class Cancelled(Exception):
 class Setup:
     """One way of starting a model that kiln start supports."""
 
-    def __init__(self, model, mtp, has_head, ctx):
+    def __init__(self, model, mtp, has_head, ctx, primary=True):
         self.variant = model["id"]
         self.label = model["label"]
         self.quant = model["quant"]
@@ -128,7 +137,9 @@ class Setup:
         self.mtp = mtp
         # --no-mtp only means something when there is a head to drop.
         self.no_mtp = has_head and not mtp
-        self.id = self.variant + ("-nomtp" if self.no_mtp else "")
+        self.primary = primary
+        prefix = self.variant if primary else "%s:%s" % (self.variant, self.quant)
+        self.id = prefix + ("-nomtp" if self.no_mtp else "")
         self.ctx = ctx      # what kiln expects; the run reads the real one
 
     @property
@@ -154,16 +165,16 @@ def setups(status):
         m = by_id.get(fam_id)
         if not m or not m["quant"] or control.too_old(status["llama"], m):
             continue
-        if m["has_mtp_head"] and mtp_ok:
-            out.append(Setup(m, True, True, m["ctx"]))
-            out.append(Setup(m, False, True, m["ctx_no_mtp"]))
-            continue
-        # A head the build cannot use: start.bat sizes without it, the
-        # shell scripts with it (and then leave it unloaded).
-        ctx = m["ctx"]
-        if m["has_mtp_head"] and status["platform"] == "windows":
-            ctx = m["ctx_no_mtp"]
-        out.append(Setup(m, False, False, ctx))
+        for option in m.get("quant_options") or [m]:
+            model = dict(m, **option)
+            primary = model["quant"] == m["quant"]
+            if model["has_mtp_head"] and mtp_ok:
+                out.append(Setup(model, True, True, model["ctx"], primary))
+                out.append(Setup(model, False, True, model["ctx_no_mtp"], primary))
+            else:
+                ctx = (model["ctx_no_mtp"] if model["has_mtp_head"] and
+                       status["platform"] == "windows" else model["ctx"])
+                out.append(Setup(model, False, False, ctx, primary))
     return out
 
 
@@ -206,7 +217,7 @@ def _narrow(rows, *keeps):
 def default_setups(found, uncensored, line="qwen"):
     """What a run measures unless told otherwise: the setups of the kind
     the user runs (see recommend), or all of them if there are none."""
-    return _narrow(found, lambda s: s.line == line,
+    return _narrow(found, lambda s: s.primary, lambda s: s.line == line,
                    lambda s: s.uncensored == uncensored,
                    lambda s: s.suggest)
 
@@ -265,6 +276,19 @@ def vram_used_mib():
     return used
 
 
+def speed_limit(variant, quant, gpu):
+    """Estimated single-token weight bandwidth ceiling on one GPU, in t/s."""
+    gbs = hardware.memory_bandwidth(gpu)
+    fam = hardware.MODELS.get(variant)
+    if not gbs or not fam or not quant:
+        return 0
+    # The first shard holds the architecture and expert counts. Download
+    # order puts that shard last, whereas parts_of returns model order.
+    first = os.path.join(ROOT, "models", hardware.weights_file(fam, quant))
+    per = gguf.bytes_per_token(hardware.parts_of(first))
+    return round(gbs * 1e9 / per) if per > 0 else 0
+
+
 def timings(resp):
     t = resp.get("timings") if isinstance(resp, dict) else None
     if not isinstance(t, dict):
@@ -305,10 +329,11 @@ class Runner:
                                          document["save_error"] says why not
     """
 
-    def __init__(self, ctl, chosen, depth="quick", emit=None):
+    def __init__(self, ctl, chosen, depth="quick", emit=None, quality=False):
         self.ctl = ctl
         self.setups = list(chosen)
         self.depth = depth
+        self.quality = quality
         self.emit = emit or (lambda *a: None)
         self.results = []
         self._cancel = threading.Event()
@@ -401,7 +426,7 @@ class Runner:
             started = time.time()
             self._offset = 0
             self._job = self.ctl.spawn("start", "Benchmark: " + setup.title,
-                                       setup.args, BENCH_ENV)
+                                       setup.args, dict(BENCH_ENV, QUANT=setup.quant))
             self._wait_ready(started)
             result["load_s"] = round(time.time() - started, 1)
             # Read now, not when the run began: on a machine that has
@@ -411,6 +436,13 @@ class Runner:
             result["ctx"] = info.get("ctx", 0)
             result["vram_used_mib"] = vram_used_mib()
             result.update(self._requests(result["ctx"]))
+            if self.quality:
+                result.update(self._quality(setup))
+            if not setup.mtp:
+                limit = speed_limit(setup.variant, setup.quant,
+                                    hardware.detect_gpu()[1])
+                if limit:
+                    result["limit_tps"] = limit
         except Failed as e:
             # Cancelling kills the server under a load or a request in
             # progress. That is the run stopping, not this setup failing.
@@ -514,6 +546,36 @@ class Runner:
             out["deep_prefill_tps"] = median([t.get("prompt_per_second")])
             out["deep_gen_tps"] = median([t.get("predicted_per_second")])
         return out
+
+    def _quality(self, setup):
+        """Score local predictions and retain speed results if verification is unavailable."""
+        ref = fidelity.load(fidelity.line_of(setup.variant))
+        if not ref:
+            return {"fidelity_error": "no reference for this model line"}
+
+        def post(path, body):
+            self._check()
+            try:
+                return _post(self.base + path, body, self.key)
+            except Failed as e:
+                raise fidelity.Unavailable(str(e))
+
+        def step(i, n):
+            if i % 16 == 0:
+                self._step("Quality: comparing with the reference (%d/%d)"
+                           % (i, n))
+        try:
+            got = fidelity.score(post, ref, step)
+            got["reference"] = ref["label"]
+            got["recorded"] = ref.get("recorded")
+            entry = fidelity.expected(ref, setup.variant, setup.quant,
+                                      fidelity.file_bytes(setup.variant, setup.quant))
+            if entry:
+                got["expected"] = entry["top1"]
+                got["expected_drift"] = entry["kld"]
+            return {"fidelity": got}
+        except fidelity.Unavailable as e:
+            return {"fidelity_error": str(e)}
 
 
 # ---------------------------------------------------------------
@@ -623,7 +685,8 @@ def write(doc):
 
 # What the file keeps of a result for kiln tui's Estimated speed panel.
 KEPT = ("variant", "quant", "mtp", "no_mtp", "ctx", "gen_tps",
-        "prefill_tps", "deep_gen_tps", "accept_pct")
+        "prefill_tps", "deep_gen_tps", "accept_pct", "fidelity",
+        "limit_tps")
 
 
 def _stamped(results, when, build):
@@ -644,6 +707,29 @@ def speeds(doc):
                     (doc.get("machine") or {}).get("llama_build"))
 
 
+def quality_key(r):
+    score = r["fidelity"]
+    return (r["variant"], r["quant"], bool(r.get("mtp")), r.get("ctx"),
+            score.get("reference"), score.get("recorded"))
+
+
+def previous_quality(doc, results):
+    """Earlier checks on this GPU for variants in the current run."""
+    variants = {r.get("variant") for r in results}
+    current = {quality_key(r) for r in results if r.get("fidelity")}
+    lines = []
+    for r in (doc or {}).get("quality_history", []):
+        if r["variant"] not in variants or quality_key(r) in current:
+            continue
+        lines.append("%s · %s %s · MTP %s · %s context · %.1f t/s · "
+                     "%.1f%% agreement with %s" % (
+                         r["when"], r["variant"], r["quant"],
+                         "on" if r.get("mtp") else "off", kctx(r.get("ctx", 0)),
+                         r["gen_tps"], r["fidelity"]["top1"],
+                         r["fidelity"].get("reference", "stock Q8_0")))
+    return lines
+
+
 def document(results, depth):
     """The file's contents for a run. Built before anything is written,
     so the results survive when writing them fails."""
@@ -654,18 +740,26 @@ def document(results, depth):
     # run. Speeds measured earlier on this GPU stay for the setups it
     # did not measure; a setup that now fails loses its old numbers.
     kept = {}
+    history = {}
     if (old.get("machine") or {}).get("gpu") == here.get("gpu"):
         kept = dict(speeds(old))
+        history = {quality_key(r): r for r in old.get("quality_history", [])}
+    for r in _stamped(results, when, here.get("llama_build")).values():
+        if r.get("fidelity"):
+            key = quality_key(r)
+            history.pop(key, None)
+            history[key] = r
     for r in results:
         kept.pop(r["id"], None)
     kept.update(_stamped(results, when, here.get("llama_build")))
     return {"version": 1, "when": when,
             "depth": depth, "machine": here, "results": results,
-            "speeds": kept,
+            "speeds": kept, "quality_history": list(history.values())[-32:],
             # A choice survives a re-run as long as that setup still
             # measured cleanly.
             "chosen": old.get("chosen") if any(
                 r["id"] == (old.get("chosen") or {}).get("id")
+                and r.get("quant") == (old.get("chosen") or {}).get("quant", r.get("quant"))
                 and not r.get("error") for r in results) else None}
 
 
@@ -690,7 +784,7 @@ def choose(setup_id):
     r = next((r for r in doc["results"] if r["id"] == setup_id), None)
     if r is None:
         return None
-    doc["chosen"] = {"id": r["id"], "variant": r["variant"],
+    doc["chosen"] = {"id": r["id"], "variant": r["variant"], "quant": r.get("quant"),
                      "no_mtp": bool(r.get("no_mtp"))}
     write(doc)
     return doc
@@ -709,6 +803,43 @@ def setup_title(r):
                           "MTP" if r.get("mtp") else "no MTP")
 
 
+def quality_text(r):
+    """'91.2%' top-token agreement with the reference, or "" when unscored."""
+    f = r.get("fidelity") or {}
+    return "%.1f%%" % f["top1"] if f.get("top1") is not None else ""
+
+
+def limit_pct(r):
+    """Generation speed as a share of the card's limit, or None."""
+    if not r.get("mtp") and r.get("gen_tps") and r.get("limit_tps"):
+        return 100.0 * r["gen_tps"] / r["limit_tps"]
+    return None
+
+
+def quality_notes(results):
+    """What the quality and limit columns are measured against, for the
+    lines and cards in these results."""
+    notes = []
+    for r in results:
+        f = r.get("fidelity")
+        if f:
+            note = ("Agreement counts matching top tokens across %d short prefixes. "
+                    "Drift approximates KL divergence on the top predictions. "
+                    "Reference: %s" % (f["n"], f.get("reference", "stock Q8_0")))
+            if note not in notes:
+                notes.append(note)
+            if "expected" in f:
+                notes.append("%s catalog baseline: %.1f%% agreement, drift %.4f"
+                             % (setup_title(r), f["expected"], f["expected_drift"]))
+        elif r.get("fidelity_error"):
+            notes.append("%s: quality unavailable (%s)" % (setup_title(r),
+                                                          r["fidelity_error"]))
+    if any(limit_pct(r) is not None for r in results):
+        notes.append("Bandwidth estimate uses peak GPU bandwidth divided by active weight "
+                     "bytes per token. It assumes GPU-resident weights and omits KV traffic")
+    return notes
+
+
 def report(doc, uncensored=False, line="qwen"):
     """A markdown table for a hardware report or an issue."""
     m = doc.get("machine", {})
@@ -718,22 +849,31 @@ def report(doc, uncensored=False, line="qwen"):
            m.get("vram_mib", "?"), m.get("llama_build") or "?",
            m.get("kiln") or "?"),
         "",
-        "| Setup | Context | Load | Prefill t/s | Generate t/s | MTP accept"
-        " | Deep gen t/s | VRAM used |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Setup | Context | Load | Prefill t/s | Generate t/s | Of bandwidth estimate"
+        " | MTP accept | Agreement | Deep gen t/s | VRAM used |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in doc["results"]:
         if r.get("error"):
-            lines.append("| %s | %s | failed: %s | | | | | |"
+            lines.append("| %s | %s | failed: %s | | | | | | | |"
                          % (setup_title(r), kctx(r.get("ctx_expected", 0)),
                             r["error"]))
             continue
-        lines.append("| %s | %s | %s s | %s | %s | %s | %s | %s |" % (
+        f = r.get("fidelity") or {}
+        lines.append("| %s | %s | %s s | %s | %s | %s | %s | %s | %s | %s |" % (
             setup_title(r), kctx(r.get("ctx", 0)), _num(r.get("load_s")),
             _num(r.get("prefill_tps")), _num(r.get("gen_tps"), "%.1f"),
+            _num(limit_pct(r), "%.0f%%"),
             _num(r.get("accept_pct"), "%.0f%%"),
+            "%s, drift %.4f" % (quality_text(r), f["kld"]) if f else "-",
             _num(r.get("deep_gen_tps"), "%.1f"),
             _num((r.get("vram_used_mib") or 0) / 1024 or None, "%.1f GB")))
+    notes = quality_notes(doc["results"])
+    if notes:
+        lines += [""] + [n + "." for n in notes]
+    previous = previous_quality(doc, doc["results"])
+    if previous:
+        lines += ["", "Earlier quality checks on this GPU", ""] + previous
     rec = recommend(doc["results"], uncensored=uncensored, line=line)
     if rec:
         lines += ["", "Pick: %s -- %s." % (setup_title(rec["pick"]),
@@ -763,6 +903,8 @@ def main(argv=None):
                    help="more runs, plus a 32K-token deep-context test")
     p.add_argument("--report", action="store_true",
                    help="print the last results as markdown")
+    p.add_argument("--quality", action="store_true",
+                   help="also compare supported setups with their recorded reference")
     args = p.parse_args(argv)
 
     ctl = control.Control()
@@ -809,7 +951,7 @@ def main(argv=None):
         elif kind == "result" and a[0].get("error"):
             print("  failed: " + a[0]["error"])
 
-    runner = Runner(ctl, chosen, depth, emit)
+    runner = Runner(ctl, chosen, depth, emit, quality=args.quality)
     interrupted = False
     try:
         doc = runner.run()

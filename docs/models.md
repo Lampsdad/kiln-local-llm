@@ -65,6 +65,11 @@ drafts better. `kiln get` upgrades an older build before it
 downloads, and `kiln update` does it on its own. `kiln start` refuses
 an older build before it stops the running server.
 
+For a local comparison, press `b` in `kiln tui`, enable verification
+with `v`, then run the selected setups with `r`. The benchmark measures
+next-token agreement with stock Q8_0 and shows your context window and
+generation speed alongside it. [Benchmark reference](reference.md#on-device-quality-check)
+
 Per quant, and per card (`python scripts/hardware.py --table qwen4`):
 
 **Qwen4-35B-A3B** (with MTP q8_0 + vision q8_0)

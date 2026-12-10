@@ -789,6 +789,21 @@ class ModelRows(unittest.TestCase):
         self.assertTrue(get["below_min"])
         self.assertIsNone(self.rows(16384)["qwen4-35b"]["get"])
 
+    def test_benchmark_lists_complete_quants_and_starts_the_requested_one(self):
+        fam = control.hardware.MODELS["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.opencode, "MODELS_DIR", tmp):
+            for quant in ("Q4_K", "Q8_0"):
+                for name in control.hardware.weights_files(fam, quant):
+                    open(os.path.join(tmp, name), "wb").close()
+            row = next(m for m in control.model_rows(32607, "base")
+                       if m["id"] == "qwen4-35b")
+            self.assertEqual([q["quant"] for q in row["quant_options"]], ["Q8_0", "Q4_K"])
+            req = {"action": "start", "variant": row["id"], "quant": "Q4_K"}
+            self.assertEqual(control.build_args(req)[1], {"QUANT": "Q4_K"})
+            with self.assertRaises(ValueError):
+                control.build_args(dict(req, quant="unlisted"))
+
     def test_what_delete_would_remove_is_listed_with_its_size(self):
         base = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
         ablit = "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"
