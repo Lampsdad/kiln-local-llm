@@ -6,6 +6,48 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.2] — 2026-12-10
+
+### Added
+
+- **`kiln update` on macOS and Linux, WSL included.** It replaces
+  `llama-bin/` with the newest llama.cpp build, picked as `kiln setup`
+  picks it (the CUDA build matched to the driver, then Vulkan, then
+  CPU; Metal on Apple Silicon), and keeps the build it replaces in
+  `llama-bin-backup/`, as `kiln update` does on Windows. It downloads
+  nothing when the newest build is already installed and whole. It
+  reinstalls a build that has lost its CUDA, Vulkan or Metal backend,
+  or whose CUDA runtime is older than the driver now takes (12 under a
+  13 driver). A new build that will not run on the machine never
+  replaces the old one. It acts on the kiln checkout whichever folder
+  you type it in. Before, the only way was
+  `mv llama-bin llama-bin-backup && ./kiln.sh setup`, and that worked
+  only from inside the checkout. A model already serving keeps running
+  on the old build until its next start.
+- **`kiln get` upgrades llama.cpp itself when the model needs a newer
+  build**, on every platform, and then downloads it. Before, it stopped
+  and printed the commands to run. In `kiln tui`, the download dialog
+  says so before you confirm. If the upgrade fails, nothing is
+  downloaded, and it says what went wrong.
+
+### Changed
+
+- **Upgrading llama.cpp from `kiln tui` works on macOS and Linux too.**
+  `g` and the `Next:` step that upgrades llama.cpp were Windows only.
+  The step now appears on every platform for a build too old for a
+  model on disk, or one without MTP. `./kiln.sh status` suggests
+  `./kiln.sh update` for the same two cases, and `kiln start` names
+  `kiln update` when it refuses an older build.
+
+### Fixed
+
+- **`kiln update` on Windows stops when a server is running from
+  `llama-bin\`.** Windows will not move that folder while a
+  llama-server from it is running. The update then went on to write
+  the new build over the running one, which can fail partway and leave
+  a mix of the two. It now stops with nothing changed and says to run
+  `kiln stop` first.
+
 ## [1.4.1] — 2026-12-07
 
 ### Added
@@ -756,6 +798,7 @@ place across every platform.
 - **2026-04-24** — Initial local model setup, Windows start scripts, and
   Cursor instructions.
 
+[1.4.2]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.2
 [1.4.1]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.1
 [1.4.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.3.0
