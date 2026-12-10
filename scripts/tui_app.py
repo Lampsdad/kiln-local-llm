@@ -163,16 +163,21 @@ def quality_view(m, found):
         return []
     quant = m["quant"] or (m.get("get") or {}).get("quant")
     size = fidelity.file_bytes(m["id"], quant) if m["quant"] else None
-    entry = fidelity.expected(ref, m["id"], quant, size)
+    catalog = ref
+    entry = fidelity.expected(catalog, m["id"], quant, size)
+    if not entry and ref.get("catalog_reference"):
+        catalog = fidelity.load(ref["catalog_reference"])
+        entry = fidelity.expected(catalog, m["id"], quant, size)
     lines = ["Quality reference: " + ref["label"]]
     if entry:
-        lines.append("Catalog %s: %.1f%% top-token agreement (drift %.4f)"
-                     % (quant, entry["top1"], entry["kld"]))
+        lines.append("Catalog %s: %.1f%% top-token agreement with %s (drift %.4f)"
+                     % (quant, entry["top1"], catalog["label"], entry["kld"]))
     for e in found:
         f = e.get("fidelity")
         if f:
-            lines.append("Measured here, MTP %s: %.1f%% agreement (drift %.4f)"
-                         % ("on" if e.get("mtp") else "off", f["top1"], f["kld"]))
+            lines.append("Measured here, MTP %s: %.1f%% agreement with %s (drift %.4f)"
+                         % ("on" if e.get("mtp") else "off", f["top1"],
+                            f.get("reference", "stock Q8_0"), f["kld"]))
     if m["quant"] and not any(e.get("fidelity") for e in found):
         lines.append("Press b, then v to include a local quality check.")
     return lines

@@ -31,7 +31,7 @@ real requests are timed against it:
               context, which is closer to what an agent loop sends
   quality     for a model with a reference (fidelity.py): how often it
               picks the reference model's next token, and how far its
-              predictions drift on a short coding sample
+              predictions drift on the reference's short sample
   limit       the most tokens a second this card could write with this
               file and no MTP: its memory bandwidth over the bytes a
               token reads (gguf.py), for the cards kiln knows

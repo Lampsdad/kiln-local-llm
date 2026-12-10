@@ -585,9 +585,16 @@ class App(unittest.TestCase):
         self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
 
     def test_a_model_with_no_reference_says_nothing_of_quality(self):
-        async def go(app, pilot):
-            self.assertNotIn("Quality", self.speed_text(app)[1])
-        self.drive(go)
+        self.assertEqual(self.tui_app.quality_view({"id": "9b"}, []), [])
+
+    def test_qwen4_catalog_and_older_local_scores_name_their_own_reference(self):
+        model = {"id": "qwen4-35b", "quant": "", "get": {"quant": "Q4_K"}}
+        found = [{"mtp": True, "fidelity": {"top1": 88.0, "kld": 0.03,
+                                             "reference": "previous reference"}}]
+        lines = self.tui_app.quality_view(model, found)
+        self.assertIn("BF16", lines[0])
+        self.assertIn("Q8_0", lines[1])
+        self.assertIn("previous reference", lines[2])
 
     def test_the_results_table_has_a_quality_column(self):
         cells = self.tui_app.result_cells(

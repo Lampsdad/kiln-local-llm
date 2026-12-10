@@ -152,7 +152,7 @@ the stock model, so measuring both tells you nothing about your GPU.
 | Prefill t/s | how fast it reads an 8K-token prompt |
 | Gen t/s | how fast it writes, which is the speed you notice in Cursor |
 | MTP accept | the share of drafted tokens the model kept |
-| Agreement | with verification enabled, how often the setup picks the same next token as the Qwen4 Q8_0 reference |
+| Agreement | with verification enabled, how often the setup picks the same next token as its named reference |
 | Deep t/s | thorough runs only: writing speed with 32K tokens already in context |
 | VRAM | memory in use once loaded |
 
@@ -190,30 +190,30 @@ the setups to compare, then press `r`. Quick and thorough runs both
 support verification. Speed-only runs skip the extra inference. All
 requests go to the local server and the reference ships with kiln.
 
-**Agreement** is the percentage of 128 prefixes in a short coding
-sample where your model and the reference choose the same most likely
-next token. **Drift** estimates how much their predicted probabilities
-differ. Lower drift means closer distributions on this sample.
-The stock and abliterated Qwen4-35B-A3B variants share a reference
-recorded with stock Q8_0 and an f16 KV cache. Comparing the abliterated
-variant with stock captures both its quantization and its weight changes.
-BF16 fidelity, general task accuracy and long-context recall require
-different measurements.
+**Agreement** counts how often your setup and the stock model choose the
+same next token at 128 fixed prefixes. **Drift** estimates how much their
+predicted probabilities differ. Lower drift means closer predictions.
+Kiln ships published BF16 samples for Qwen4-35B-A3B, Qwen3.8-27B and
+Gemma 4 26B-A4B IT. The Qwen3.8 reference reconstructs predictions
+from captured hidden states and the stock output weights. Both Qwen
+abliterated builds use their stock model as the comparison, so their
+scores include the effect of the weight edits.
 
-The results include a catalog baseline when the installed weight names
-and total size match a measured quant. For example, kiln's abliterated
-Q4_K_M agreed on 118 of 128 positions (92.2%). Each position moves the
-score by about 0.8 percentage points, and backend or batch changes can
-shift close predictions. A Q8_0 repeat at a different batch size agreed
-on 125 of 128 (97.7%). Neither figure is a pass threshold.
+Each sample uses one passage and at most 320 tokens of context. Compare
+quants or settings against the same reference. A high agreement score on
+one passage leaves general task accuracy and long-context recall untested.
+Each position moves the score by about 0.8 percentage points. The model
+panel names the reference used for each catalog and local measurement,
+including earlier Qwen4 checks against Q8_0.
 
 To compare two installed quants, select both in the benchmark with
 `space`. Each row starts its named quant, and `a` starts the measured quant
 you choose. If only one fits on disk at a time, verify them in successive runs. The verdict and copied report include earlier
 local checks for the same variant with their quant, MTP setting, context,
 speed and agreement. Kiln keeps up to 32 configurations on the same GPU
-in `kiln-benchmark.json`. Verification added about 11 seconds per setup
-on the tested RTX 5090. Laptop timing depends on the backend and offload.
+in `kiln-benchmark.json`. The Qwen4 BF16 comparison took about seven
+seconds after model load on an RTX 5090. Laptop timing depends on the
+backend and offload. [Sample sources and measurement details](NOTES.md#published-bf16-quality-references)
 
 **Bandwidth estimate** compares measured MTP-off generation speed to
 the GPU's peak bandwidth divided by the weight bytes active per token.

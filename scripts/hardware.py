@@ -210,6 +210,7 @@ _QWEN = {
 # What the stock and abliterated 27B share: everything but the weights.
 _QWEN27 = dict(_QWEN, **{
     "params": "27B",
+    "fidelity": "qwen38-27b-bf16",
     "kv_bytes": 34816,      # 16 full-attn layers
     "state_mib": 160,       # 48 GatedDeltaNet layers, fixed state
     "mtp_heads": QWEN_MTP_HEADS,
@@ -403,7 +404,8 @@ MODELS.update({
                         state_mib=850),
     "gemma-26b": _gemma("gemma-4-26B-A4B-it", "26B-A4B", 461766816,
                         1193058784, 2, rename={"IQ4_XS": "UD-IQ4_XS"},
-                        kv_bytes=17024, draft_ctx_bytes=6144, state_mib=213),
+                        kv_bytes=17024, draft_ctx_bytes=6144, state_mib=213,
+                        fidelity="gemma4-26b-bf16"),
     # unsloth spells this one in lower case, repo and files alike.
     "gemma-12b": _gemma("gemma-4-12b-it", "12B", 465109248, 175115840, 3,
                         kv_bytes=12800, draft_ctx_bytes=4096,
@@ -752,10 +754,7 @@ _QWEN4 = {
     "sampling": QWEN_SAMPLING,
     "reasoning": "",
     "min_build": 13005,
-    # The benchmark scores each setup against scripts/fidelity/qwen4.json:
-    # stock Qwen4's Q8_0, for the abliterated build too, which shares
-    # its tokenizer. Only lines with a reference name one.
-    "fidelity": "qwen4",
+    "fidelity": "qwen4-bf16",
     "mtp_heads": {
         "q8_0": _extra(QWEN4_REPO, "mtp-Qwen4-35B-A3B-Q8_0.gguf",
                        2006806176),

@@ -7,12 +7,11 @@
 The optional benchmark check uses the server Kiln just started. At each
 of 128 fixed prefixes it asks for a single prediction with prompt caching
 off. The compact reference stores token IDs and the top ten predictions.
-Qwen4's reference is stock Q8_0 with an f16 KV cache.
 
 Agreement counts identical top tokens. Drift approximates KL divergence
 on the reference's top ten tokens, with all other tokens pooled. Missing
 candidate probabilities are estimated from the last returned logprob.
-These statistics describe this short coding sample.
+These statistics describe the short sample bundled with each reference.
 """
 import argparse
 import http.client
@@ -149,11 +148,14 @@ def drift(ref, got):
 def score(post, ref, step=None):
     """{"top1": % same top token, "kld": mean drift, "n": positions}."""
     ids, positions, tops = ref["ids"], ref["positions"], ref["top"]
-    try:
-        with open(CORPUS, encoding="utf-8") as fh:
-            tokens = post("/tokenize", {"content": fh.read()})
-    except OSError as e:
-        raise Unavailable("cannot read the quality corpus: %s" % e)
+    text = ref.get("text")
+    if text is None:
+        try:
+            with open(CORPUS, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError as e:
+            raise Unavailable("cannot read the quality corpus: %s" % e)
+    tokens = post("/tokenize", {"content": text})
     if not isinstance(tokens, dict) or tokens.get("tokens") != ids:
         raise Unavailable("the server tokenizer differs from the reference")
     same, kl = 0, 0.0
@@ -161,7 +163,8 @@ def score(post, ref, step=None):
         if step:
             step(i, len(positions))
         got = ask(post, ids[:pos], SCORE_TOP)
-        same += got[0][0] == want[0][0]
+        # Some published BF16 logits tie exactly at the maximum.
+        same += any(tok == got[0][0] and lp == want[0][1] for tok, lp in want)
         kl += drift(want, got)
     n = len(positions)
     return {"top1": round(100.0 * same / n, 1), "kld": round(kl / n, 4), "n": n}

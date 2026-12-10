@@ -101,6 +101,19 @@ class Score(unittest.TestCase):
             fidelity.score(server(calls=calls), ref)
         self.assertEqual([p for p, _ in calls], ["/tokenize"])
 
+    def test_published_sample_uses_its_own_text_offline(self):
+        calls = []
+        ref = dict(self.ref, text="a different sample")
+        with mock.patch.object(fidelity, "CORPUS", "absent-corpus"):
+            self.assertEqual(fidelity.score(server(calls=calls), ref)["top1"], 100)
+        self.assertEqual(calls[0], ("/tokenize", {"content": ref["text"]}))
+
+    def test_either_top_token_matches_when_reference_probabilities_tie(self):
+        ref = dict(self.ref, positions=self.ref["positions"][:1])
+        first, second = self.ref["top"][0][:2]
+        ref["top"] = [[[second[0], -1.0], [first[0], -1.0]]]
+        self.assertEqual(fidelity.score(server(), ref)["top1"], 100)
+
     def test_a_short_text_is_refused(self):
         def short(path, body):
             return {"tokens": [1, 2, 3]}
@@ -181,7 +194,6 @@ class Shipped(unittest.TestCase):
                        if f.get("fidelity")})
 
     def test_every_line_named_has_a_complete_reference(self):
-        self.assertIn("qwen4", self.lines())
         for line in self.lines():
             with self.subTest(line=line):
                 ref = fidelity.load(line)
@@ -190,9 +202,13 @@ class Shipped(unittest.TestCase):
                 self.assertEqual(len(ref["top"]), len(ref["positions"]))
                 self.assertLess(ref["positions"][-1], len(ref["ids"]))
                 self.assertTrue(ref["label"])
-                floor = ref["floor"]
-                self.assertGreater(floor["kld"], 0)
-                self.assertLess(floor["top1"], 100)
+                self.assertEqual(ref["positions"], sorted(set(ref["positions"])))
+                for row in ref["top"]:
+                    self.assertEqual(len({t for t, lp in row}), fidelity.REF_TOP)
+                    probs = [lp for t, lp in row]
+                    self.assertEqual(probs, sorted(probs, reverse=True))
+                    self.assertTrue(all(math.isfinite(lp) and lp <= 0 for lp in probs))
+                    self.assertLessEqual(sum(math.exp(lp) for lp in probs), 1.00001)
                 for key, entry in ref["files"].items():
                     variant, quant = key.split(":")
                     self.assertIn(quant, [q for q, _ in
@@ -201,6 +217,17 @@ class Shipped(unittest.TestCase):
                     self.assertIn("top1", entry)
                 # Small enough to ship in the repo.
                 self.assertLess(os.path.getsize(fidelity.path_of(line)), 200000)
+
+    def test_published_captures_are_bound_to_their_stock_model(self):
+        for variants, line in [
+                (("qwen4-35b", "qwen4-35b-ablit"), "qwen4-bf16"),
+                (("base", "ablit"), "qwen38-27b-bf16"),
+                (("gemma-26b",), "gemma4-26b-bf16")]:
+            self.assertEqual({v for v in hardware.MODELS if fidelity.line_of(v) == line},
+                             set(variants))
+            ref = fidelity.load(line)
+            self.assertTrue(ref["text"])
+            self.assertRegex(ref["source"], r"/tree/[a-f0-9]{40}$")
 
     def test_qwen4_has_kilns_score_of_the_files_it_downloads(self):
         files = fidelity.load("qwen4")["files"]

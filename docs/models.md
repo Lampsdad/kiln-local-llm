@@ -67,7 +67,7 @@ an older build before it stops the running server.
 
 For a local comparison, press `b` in `kiln tui`, enable verification
 with `v`, then run the selected setups with `r`. The benchmark measures
-next-token agreement with stock Q8_0 and shows your context window and
+next-token agreement with stock BF16 and shows your context window and
 generation speed alongside it. [Benchmark reference](reference.md#on-device-quality-check)
 
 Per quant, and per card (`python scripts/hardware.py --table qwen4`):

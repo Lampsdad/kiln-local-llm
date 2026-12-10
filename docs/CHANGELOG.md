@@ -38,10 +38,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every platform, for every huggingface_hub kiln accepts (0.22 on) and
   every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
   Windows downloads now run the same fetch script.
-- **Optional on-device quality check for Qwen4.** Press `b`, then `v`
-  in the TUI to compare a setup's next-token predictions with stock
-  Qwen4-35B-A3B Q8_0 using an f16 KV cache. The 26 KB reference ships
-  with kiln. Results show top-token agreement, approximate prediction
+- **Optional on-device quality check.** Press `b`, then `v` in the TUI
+  to compare next-token predictions with published stock BF16 samples for
+  Qwen4-35B-A3B, Qwen3.8-27B and Gemma 4 26B-A4B IT. Each reference
+  ships with kiln and works offline. Results show top-token agreement, approximate prediction
   drift, and the catalog baseline where available. Earlier checks on
   the same GPU stay available when you switch quants or context sizes.
   Multiple installed quants can also be selected and timed in one run.
