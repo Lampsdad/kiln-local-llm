@@ -8,6 +8,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.4.2] — 2026-12-10
 
+### TLDR
+
+- `kiln update` upgrades llama.cpp to the newest build on macOS and
+  Linux too, from any folder.
+- `kiln get` now upgrades llama.cpp itself when a model needs a newer
+  build, then downloads the model, on every platform.
+- Downloads in `kiln tui` show a progress bar with speed and time left,
+  so a big download no longer looks stalled.
+- The benchmark can verify quality on your machine: press `b`, then `v`,
+  and each setup's predictions are compared with the published full-model
+  sample (Qwen4, Qwen3.8-27B, Gemma 4 26B-A4B), shown as one percentage
+  of "same next token as the full model".
+- Generation speed is shown as a percentage of what your GPU's memory
+  bandwidth allows, so you can see if you're running below potential.
+- Upgrading llama.cpp from `kiln tui` (`g`) works on macOS and Linux,
+  not just Windows.
+- On Windows, `kiln update` stops safely instead of half-overwriting a
+  build while a server runs from it.
+
 ### Added
 
 - **`kiln update` on macOS and Linux, WSL included.** It replaces
@@ -41,8 +60,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Optional on-device quality check.** Press `b`, then `v` in the TUI
   to compare next-token predictions with published stock BF16 samples for
   Qwen4-35B-A3B, Qwen3.8-27B and Gemma 4 26B-A4B IT. Each reference
-  ships with kiln and works offline. Results show top-token agreement, approximate prediction
-  drift, and the catalog baseline where available. Earlier checks on
+  ships with kiln and works offline. Results show top-token agreement,
+  approximate prediction drift, and the catalog baseline where available.
+  Earlier checks on
   the same GPU stay available when you switch quants or context sizes.
   Multiple installed quants can also be selected and timed in one run.
 - **Generation speed against a bandwidth estimate.** For recognized

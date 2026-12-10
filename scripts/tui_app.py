@@ -376,7 +376,7 @@ On the main screen
   b        benchmark: measure each setup and pick one.
              Estimated speed, under Models, shows what
              the chosen model measured on this machine,
-             and for Qwen4 how close it came to the full
+             and with v, how closely it matches the full
              model (98% same next token is the most)
   k / u / t  copy the API key / local URL / tunnel URL
   o        connect OpenCode: once, and every start then
