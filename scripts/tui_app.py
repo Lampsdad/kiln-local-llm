@@ -41,6 +41,7 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import bench  # noqa: E402
 import control  # noqa: E402
+import fidelity  # noqa: E402
 import opencode  # noqa: E402
 # Windows and figures read as they do in the benchmark's report.
 from bench import _num, kctx  # noqa: E402
@@ -136,6 +137,14 @@ def remember_offer(variant):
         pass
 
 
+def at_quant(model, quant):
+    """The installed quant's row with its own context estimates."""
+    if not model or not quant or quant == model["quant"]:
+        return model
+    return next((dict(model, **q) for q in model.get("quant_options", ())
+                 if q["quant"] == quant), None)
+
+
 def measured(m, s):
     """The speeds kiln measured for this model's file on this machine,
     MTP on first. A different quant of it is a different file."""
@@ -147,6 +156,33 @@ def measured(m, s):
                   key=lambda e: bool(e.get("no_mtp")))
 
 
+def quality_view(m, found):
+    """Model reference, local checks and the catalog baseline if available."""
+    ref = fidelity.load(fidelity.line_of(m["id"]))
+    if not ref:
+        return []
+    quant = m["quant"] or (m.get("get") or {}).get("quant")
+    size = fidelity.file_bytes(m["id"], quant) if m["quant"] else None
+    catalog = ref
+    entry = fidelity.expected(catalog, m["id"], quant, size)
+    if not entry and ref.get("catalog_reference"):
+        catalog = fidelity.load(ref["catalog_reference"])
+        entry = fidelity.expected(catalog, m["id"], quant, size)
+    lines = ["Quality reference: " + ref["label"]]
+    if entry:
+        lines.append("Catalog %s: %.1f%% top-token agreement with %s (drift %.4f)"
+                     % (quant, entry["top1"], catalog["label"], entry["kld"]))
+    for e in found:
+        f = e.get("fidelity")
+        if f:
+            lines.append("Measured here, MTP %s: %.1f%% agreement with %s (drift %.4f)"
+                         % ("on" if e.get("mtp") else "off", f["top1"],
+                            f.get("reference", "stock Q8_0"), f["kld"]))
+    if m["quant"] and not any(e.get("fidelity") for e in found):
+        lines.append("Press b, then v to include a local quality check.")
+    return lines
+
+
 def speed_view(m, s):
     """The Estimated speed panel for one model row: its title, what the
     model measured on this machine or how to measure it, and when it was
@@ -155,17 +191,23 @@ def speed_view(m, s):
         return "Estimated speed", "", ""
     title = "Estimated speed  ·  " + m["label"]
     found = measured(m, s)
+    quality = quality_view(m, found)
     if found:
         lines = []
         for e in found:
             head = ("MTP on    " if e.get("mtp") else
                     "MTP off   " if e.get("no_mtp") else "")
             parts = ["%.0f t/s generating" % e["gen_tps"]]
+            # Against the no-MTP limit only without MTP: MTP passes it.
+            if e.get("limit_tps") and not e.get("mtp"):
+                parts[0] += " (%.0f%% of the %d t/s bandwidth estimate)" % (
+                    bench.limit_pct(e), e["limit_tps"])
             if e.get("prefill_tps"):
                 parts.append("{:,.0f} t/s prefill".format(e["prefill_tps"]))
             if e.get("deep_gen_tps"):
                 parts.append("%.0f t/s at 32K deep" % e["deep_gen_tps"])
             lines.append(head + "  ·  ".join(parts))
+        lines += quality
         # The oldest figure says how stale the set is.
         e = min(found, key=lambda e: e.get("when") or "")
         meta = "measured"
@@ -178,13 +220,14 @@ def speed_view(m, s):
             meta += ", now b%s" % now
         return title, "\n".join(lines), meta + "  ·  b re-measures"
     if not m["quant"]:
-        return title, ("Not downloaded. Once it is (d), b measures how "
-                       "fast it runs here."), ""
-    n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
+        return title, "\n".join(["Not downloaded. Once it is (d), b measures "
+                                 "how fast it runs here."] + quality), ""
+    n = sum(1 for x in bench.setups(s) if x.variant == m["id"] and x.quant == m["quant"])
     if n:
-        return title, ("Not measured here yet. b times it with real "
-                       "requests, about %d min."
-                       % bench.estimate_minutes(n, "quick")), ""
+        return title, "\n".join(["Not measured here yet. b times it with "
+                                 "real requests, about %d min."
+                                 % bench.estimate_minutes(n, "quick")]
+                                + quality), ""
     if not s["llama"]["installed"]:
         return title, ("Not measured. Install llama.cpp (i), then b "
                        "measures it."), ""
@@ -236,6 +279,14 @@ def visible(line):
     it: the last thing written over the start of the line."""
     line = line.rstrip("\r")
     return line.rsplit("\r", 1)[-1]
+
+
+def latest_redraw(partial):
+    """An unfinished line cut to its last redraw, which is all visible()
+    shows of it. A download's progress bar redraws one line for as long
+    as the download runs, so kept whole it grew without end."""
+    cut = partial.rstrip("\r").rfind("\r")
+    return partial[cut + 1:] if cut >= 0 else partial
 
 
 def copy_native(text):
@@ -324,7 +375,9 @@ On the main screen
   l        start with or without the Cloudflare tunnel
   b        benchmark: measure each setup and pick one.
              Estimated speed, under Models, shows what
-             the chosen model measured on this machine
+             the chosen model measured on this machine,
+             and with v, how often it picks the same next
+             token as the full model
   k / u / t  copy the API key / local URL / tunnel URL
   o        connect OpenCode: once, and every start then
              makes the model served its default (from WSL,
@@ -332,7 +385,8 @@ On the main screen
   p        the same for pi
   C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
-  g        upgrade llama.cpp (Windows)
+  g        upgrade llama.cpp (d does it first for a model
+             that needs a newer build)
   U        update kiln itself
   R        rotate the API key
   c        cancel what is running
@@ -342,6 +396,7 @@ On the main screen
 On the benchmark screen
   space    include or leave out a setup
   t        quick or thorough
+  v        include an on-device quality check
   r        run
   c        cancel the run
   a        start the selected result and make it the default
@@ -381,8 +436,8 @@ BENCH_INTRO = (
 # measures it; Load and VRAM give way on a narrow terminal.
 RESULT_COLUMNS = (("setup", "Setup"), ("ctx", "Context"), ("load", "Load"),
                   ("prefill", "Prefill t/s"), ("gen", "Gen t/s"),
-                  ("accept", "MTP accept"), ("deep", "Deep t/s"),
-                  ("vram", "VRAM"))
+                  ("accept", "MTP accept"), ("quality", "Agreement"),
+                  ("deep", "Deep t/s"), ("vram", "VRAM"))
 
 
 def result_columns(deep, narrow):
@@ -393,21 +448,25 @@ def result_columns(deep, narrow):
 
 
 def result_cells(r, pick_id=None, state=None):
-    """{column id: text} for one row. The quant is left out of the
-    title: there is one per model, and the list above names it."""
+    """Cells for one measured or pending setup, including its quant."""
     failed = bool(r.get("error")) and not state
     mark = "✗" if failed else "★" if r.get("id") == pick_id else " "
-    title = "%s %s, %s" % (mark, r["label"],
+    title = "%s %s %s, %s" % (mark, r["label"], r.get("quant", ""),
                            "MTP" if r.get("mtp") else "no MTP")
     if state or failed:
         return {"setup": title, "ctx": kctx(r.get("ctx_expected", 0)),
                 "gen": state or "failed"}
     vram = r.get("vram_used_mib") or 0
+    generation = _num(r.get("gen_tps"), "%.1f")
+    pct = bench.limit_pct(r)
+    if pct is not None:
+        generation += " (%.0f%% BW est.)" % pct
     return {"setup": title, "ctx": kctx(r.get("ctx", 0)),
             "load": _num(r.get("load_s"), "%.0f s"),
             "prefill": _num(r.get("prefill_tps")),
-            "gen": _num(r.get("gen_tps"), "%.1f"),
+            "gen": generation,
             "accept": _num(r.get("accept_pct"), "%.0f%%"),
+            "quality": bench.quality_text(r) or "-",
             "deep": _num(r.get("deep_gen_tps"), "%.1f"),
             "vram": gib(vram) if vram else "-"}
 
@@ -417,6 +476,7 @@ class BenchScreen(Screen):
         Binding("escape", "back", "Back"),
         Binding("r", "run", "Run"),
         Binding("t", "depth", "Quick/thorough"),
+        Binding("v", "quality", "Verify quality"),
         Binding("c", "cancel", "Cancel run"),
         Binding("a", "use", "Use selected"),
         Binding("p", "copy_report", "Copy report"),
@@ -434,11 +494,16 @@ class BenchScreen(Screen):
         # is then started: the benchmark offered on a model's first start.
         self.uncensored = bench.runs_uncensored(status, preferred)
         self.line = bench.runs_line(status, preferred)
-        self.ticked = {s.id for s in (
-            [s for s in self.setups if s.variant == only] if only else
-            bench.default_setups(self.setups, self.uncensored, self.line))}
+        if only:
+            quant = (then_start or {}).get("quant")
+            selected = [s for s in self.setups if s.variant == only and
+                        (s.quant == quant if quant else s.primary)]
+        else:
+            selected = bench.default_setups(self.setups, self.uncensored, self.line)
+        self.ticked = {s.id for s in selected}
         self.then_start = then_start
         self.depth = "quick"
+        self.quality = False
         self.runner = None
         self.doc = bench.load()
         self.partial = ""
@@ -495,13 +560,14 @@ class BenchScreen(Screen):
 
     def show_depth(self):
         n = len(self.query_one("#setups", SelectionList).selected)
-        what = ("Quick: one prefill and three generation runs per setup"
+        what = ("Quick: three prefill and three generation runs per setup"
                 if self.depth == "quick" else
                 "Thorough: more runs, plus generation with 32K tokens of "
                 "context already loaded")
         self.query_one("#bench-depth", Static).update(plain(
-            "%s.  %d selected, about %d min.  t changes depth."
-            % (what, n, bench.estimate_minutes(max(n, 1), self.depth))))
+            "%s.  %d selected, about %d min for speed.  Quality check %s (v)."
+            % (what, n, bench.estimate_minutes(max(n, 1), self.depth),
+               "on" if self.quality else "off")))
 
     def show_results(self, results):
         rec = bench.recommend(results, uncensored=self.uncensored,
@@ -572,6 +638,22 @@ class BenchScreen(Screen):
             if r.get("error"):
                 rows.append(("✗", "%s: %s" % (bench.setup_title(r),
                                               r["error"])))
+            elif r.get("fidelity_error"):
+                rows.append(("", "%s: quality unavailable (%s)." % (
+                    bench.setup_title(r), r["fidelity_error"])))
+            elif r.get("fidelity"):
+                f = r["fidelity"]
+                desc = "%s: %.1f%% agreement with %s across %d positions, drift %.4f." % (
+                    bench.setup_title(r), f["top1"], f.get("reference", "stock Q8_0"),
+                    f["n"], f["kld"])
+                if "expected" in f:
+                    desc += " Catalog baseline %.1f%% (difference %+.1f points)." % (
+                        f["expected"], f["top1"] - f["expected"])
+                rows.append(("", desc))
+        previous = bench.previous_quality(self.doc, results)
+        if previous:
+            rows.append(("", "Earlier quality checks on this GPU"))
+            rows.extend(("", line) for line in previous)
         self.verdict = rows
         grid = Table.grid(padding=(0, 1))
         grid.add_column(no_wrap=True, width=1)
@@ -593,7 +675,7 @@ class BenchScreen(Screen):
         running = self.runner is not None
         if action == "run":
             return None if running or not self.setups else True
-        if action == "depth":
+        if action in ("depth", "quality"):
             return None if running else True
         if action == "cancel":
             return True if running else None
@@ -606,6 +688,10 @@ class BenchScreen(Screen):
 
     def action_depth(self):
         self.depth = "thorough" if self.depth == "quick" else "quick"
+        self.show_depth()
+
+    def action_quality(self):
+        self.quality = not self.quality
         self.show_depth()
 
     def action_back(self):
@@ -655,7 +741,7 @@ class BenchScreen(Screen):
         self.query_one("#progress", ProgressBar).update(total=len(chosen),
                                                         progress=0)
         self.runner = bench.Runner(
-            self.ctl, chosen, self.depth,
+            self.ctl, chosen, self.depth, quality=self.quality,
             emit=lambda *a: self.app.call_from_thread(self.on_bench, *a))
         self.refresh_bindings()
         self.measure()
@@ -760,7 +846,18 @@ class BenchScreen(Screen):
                                    " --no-mtp" if r.get("no_mtp") else "")
         m = next((x for x in self.app.status["models"]
                   if x["id"] == r["variant"]), None)
-        notes = self.app.start_notes(m, bool(r.get("no_mtp"))) if m else []
+        selected = at_quant(m, r.get("quant"))
+        if not selected or not selected["quant"]:
+            self.notify("The measured quant is no longer installed.", severity="warning")
+            return
+        if r.get("quant") and r["quant"] != m["quant"]:
+            if self.ctl.plat == "windows":
+                # In its own cmd: a set typed into the window would stay
+                # for every later start there, and PowerShell has no set.
+                cli = 'cmd /c "set QUANT=%s&& %s"' % (r["quant"], cli)
+            else:
+                cli = "QUANT=%s %s" % (r["quant"], cli)
+        notes = self.app.start_notes(selected, bool(r.get("no_mtp")))
         self.app.push_screen(Confirm(
             "Start %s?" % bench.setup_title(r),
             "\n\n".join(["It becomes the default when you press s in kiln "
@@ -771,7 +868,7 @@ class BenchScreen(Screen):
 
     def use(self, r):
         bench.choose(r["id"])
-        self.app.prefer(r["variant"], bool(r.get("no_mtp")))
+        self.app.prefer(r["variant"], bool(r.get("no_mtp")), r.get("quant"))
         self.app.pop_screen()
         self.app.start_model(r["variant"], confirm=False)
 
@@ -954,6 +1051,7 @@ class KilnApp(App):
         if self.no_tunnel_env:
             self.local = self._local_chosen = True
         self.preferred = ""
+        self.preferred_quant = None
         self._prefs_applied = False
         self._refreshing = False
         self.row_ids = []
@@ -1037,11 +1135,17 @@ class KilnApp(App):
         if not self.status or not self.row_ids or table.cursor_row is None:
             return None
         mid = self.row_ids[min(table.cursor_row, len(self.row_ids) - 1)]
-        return next((m for m in self.status["models"] if m["id"] == mid),
-                    None)
+        model = next((m for m in self.status["models"] if m["id"] == mid), None)
+        return self.configured(model)
 
-    def prefer(self, variant, no_mtp):
+    def configured(self, model):
+        if model and self.preferred == model["id"]:
+            return at_quant(model, self.preferred_quant) or model
+        return model
+
+    def prefer(self, variant, no_mtp, quant=None):
         self.preferred = variant
+        self.preferred_quant = quant
         self.no_mtp = no_mtp
         if variant in self.row_ids:
             self.query_one("#models", DataTable).move_cursor(
@@ -1062,6 +1166,7 @@ class KilnApp(App):
             on_disk = {m["id"] for m in s["models"] if m["quant"]}
             if chosen and chosen.get("variant") in on_disk:
                 self.preferred = chosen["variant"]
+                self.preferred_quant = chosen.get("quant")
                 self.no_mtp = bool(chosen.get("no_mtp"))
             else:
                 self.preferred = s["start_default"]
@@ -1100,6 +1205,7 @@ class KilnApp(App):
         held = {m["group"] for m in s["models"] if m["quant"]}
         for m in sorted(s["models"], key=lambda m: (m["group"] not in held,
                                                     order[m["group"]])):
+            m = self.configured(m)
             marks = []
             if live and live == m["alias"]:
                 marks.append("●")
@@ -1354,6 +1460,10 @@ class KilnApp(App):
         self.refresh_bindings()
 
     def poll_job(self):
+        try:
+            live = self.query_one("#live", Static)
+        except NoMatches:
+            return  # quitting has begun taking the widgets down
         job = self.ctl.jobs.get(self.job_id) if self.job_id else None
         if job is None:
             return
@@ -1363,12 +1473,11 @@ class KilnApp(App):
             say(log, "[earlier output trimmed]")
         if v["text"]:
             lines = (self.partial + v["text"]).split("\n")
-            self.partial = lines.pop()
+            self.partial = latest_redraw(lines.pop())
             key = opencode.read_key()
             for line in lines:
                 say(log, visible(redact(line, key)))
-            self.query_one("#live", Static).update(
-                plain(visible(redact(self.partial, key))))
+            live.update(plain(visible(redact(self.partial, key))))
         self.job_offset = v["offset"]
         box = self.query_one("#activity")
         if v["running"]:
@@ -1425,12 +1534,7 @@ class KilnApp(App):
             if not (m and m.get("disk")):
                 return False
             return None if busy else True
-        if action in ("start", "next_step", "benchmark"):
-            return None if busy else True
-        if action == "simple":
-            if parameters and parameters[0] == "update" and not s[
-                    "features"]["update"]:
-                return False
+        if action in ("start", "next_step", "benchmark", "simple"):
             return None if busy else True
         if action == "stop":
             return True if s["server"]["state"] != "stopped" else None
@@ -1448,7 +1552,9 @@ class KilnApp(App):
         if not n:
             self.notify("Nothing to do: the server is up.")
         elif n["action"] == "start":
-            self.prefer(n["variant"], self.no_mtp)
+            # A quant chosen in the benchmark stays with its model.
+            self.prefer(n["variant"], self.no_mtp,
+                        self.preferred_quant if n["variant"] == self.preferred else None)
             self.start_model(n["variant"])
         elif n["action"] == "get":
             self.download(n.get("variant") or "")
@@ -1467,19 +1573,19 @@ class KilnApp(App):
 
     def start_model(self, variant, confirm=True):
         s = self.status
-        m = next(x for x in s["models"] if x["id"] == variant)
+        m = self.configured(next(x for x in s["models"] if x["id"] == variant))
         no_mtp = self.no_mtp and m["has_mtp_head"]
         req = {"action": "start", "variant": variant, "no_mtp": no_mtp,
                "local": self.local}
+        if m["quant"]:
+            req["quant"] = m["quant"]
         if control.too_old(s["llama"], m):
             # Said before the confirm dialog: the start script refuses it
             # anyway, after the user has said yes to a start.
-            fix = ("Press g to upgrade it" if s["features"].get("update")
-                   else "`kiln status` shows how to upgrade it")
             self.notify("%s needs llama.cpp b%d or newer, and this is b%s. "
-                        "%s, then start again."
+                        "Press g to upgrade it, then start again."
                         % (m["label"], m["min_build"],
-                           s["llama"]["build"] or "?", fix),
+                           s["llama"]["build"] or "?"),
                         severity="warning", timeout=12)
             return
         if not confirm:
@@ -1495,7 +1601,7 @@ class KilnApp(App):
         nothing has measured it on this machine. Yes measures that model
         alone, then starts it."""
         s = self.status
-        n = sum(1 for x in bench.setups(s) if x.variant == m["id"])
+        n = sum(1 for x in bench.setups(s) if x.variant == m["id"] and x.quant == m["quant"])
         if (not OFFER_BENCH or not n or measured(m, s) or self.is_busy()
                 or m["id"] in offered()):
             self.run_request(req)
@@ -1566,6 +1672,17 @@ class KilnApp(App):
             body = "kiln does not expect it to fit this GPU."
         else:
             body = "kiln picks the quant this machine is sized for."
+        if m and control.too_old(self.status["llama"], m):
+            body += ("\n\nIt needs llama.cpp b%d or newer and this is b%s, so "
+                     "llama.cpp is upgraded first, for every model. This "
+                     "build is kept in llama-bin-b%s, to go back to if a "
+                     "model runs slower on the new one."
+                     % (m["min_build"], self.status["llama"]["build"],
+                        self.status["llama"]["build"]))
+            if (self.status["platform"] == "windows"
+                    and self.status["server"]["state"] != "stopped"):
+                body += (" Windows will not replace it while the server runs "
+                         "from it, so stop the server first (x).")
         self.ask("Download %s?" % (m["label"] if m else
                                    "the recommended build"), body,
                  lambda: self.run_request({"action": "get",

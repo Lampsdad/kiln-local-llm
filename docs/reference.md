@@ -34,10 +34,24 @@ On macOS and Linux, `./kiln.sh setup` links `kiln` into `~/.local/bin`
 (no sudo), so the same commands then work from any directory as `kiln`.
 If that folder is not on your PATH yet, setup prints the line that adds it.
 `./kiln.sh path` does only the linking, and `--remove` undoes it.
-The verbs are the same as on Windows, except that there is no `kiln
-update`. `kiln.sh` detects macOS, Fedora/RHEL/CentOS (from
-`/etc/os-release`) or any other Linux, and passes that to the setup
-and start scripts.
+The verbs are the same as on Windows. `kiln.sh` detects macOS,
+Fedora/RHEL/CentOS (from `/etc/os-release`) or any other Linux, WSL
+included, and passes that to the setup, update and start scripts.
+
+`kiln update` replaces `llama-bin/` with the newest llama.cpp build
+for this machine, picked as setup picks it, and keeps the build it
+replaces by its number: b13019 goes to `llama-bin-b13019/`. A model can
+run faster on one build than another, so to go back, stop the server and
+swap the folders (`kiln update` says how). Builds kept
+earlier stay until you delete them. It downloads nothing when the newest
+build is already installed and whole. Like every verb, it acts on the
+kiln checkout, whichever folder you type it in. `kiln get` runs it
+first when the model you ask for needs a newer build than
+`llama-bin/` holds, and at a terminal it asks first. On macOS and
+Linux a model already serving keeps running on the old build until its
+next start. On Windows, stop the server first (`kiln stop`): Windows
+will not move `llama-bin\` while a server is running from it, and the
+update stops, before it downloads anything, without changing anything.
 
 Override the model and the quant with environment variables:
 
@@ -89,6 +103,9 @@ D  delete the chosen model's files (Del too)
 m  start with or without the MTP head   l  with or without the tunnel
 ```
 
+A download shows its progress at the bottom of Activity: each file's
+percentage, size, speed and time left, redrawn once a second.
+
 `D` takes `d`'s place on the footer once a model is on disk. It lists
 the files it would delete and asks, with Cancel as the default, and
 runs `kiln rm`. It will not delete the model being served; stop it
@@ -138,6 +155,7 @@ the stock model, so measuring both tells you nothing about your GPU.
 | Prefill t/s | how fast it reads an 8K-token prompt |
 | Gen t/s | how fast it writes, which is the speed you notice in Cursor |
 | MTP accept | the share of drafted tokens the model kept |
+| Agreement | with verification enabled, how often the setup picks the same next token as its named reference |
 | Deep t/s | thorough runs only: writing speed with 32K tokens already in context |
 | VRAM | memory in use once loaded |
 
@@ -161,11 +179,52 @@ benchmark runs without the app:
 | `python scripts/bench.py --list` | the setups on this machine |
 | `python scripts/bench.py` | measure the ones `--list` marks |
 | `python scripts/bench.py base-nomtp` | or name them |
+| `python scripts/bench.py --quality` | include the on-device quality check |
 | `python scripts/bench.py --report` | the last results, as markdown |
 
 `kiln bench` is a different tool. It sweeps quants, batch sizes and KV
 precision with llama-bench, which cannot run speculative decoding, so it
 does not show what MTP is worth.
+
+### On-device quality check
+
+In the benchmark screen, press `v` to enable **Verify quality**, select
+the setups to compare, then press `r`. Quick and thorough runs both
+support verification. Speed-only runs skip the extra inference. All
+requests go to the local server and the reference ships with kiln.
+
+**Agreement** counts how often your setup and the stock model choose the
+same next token at 128 fixed prefixes. **Drift** estimates how much their
+predicted probabilities differ. Lower drift means closer predictions.
+Kiln ships published BF16 samples for Qwen4-35B-A3B and Qwen3.8-27B.
+The Qwen3.8 reference reconstructs predictions
+from captured hidden states and the stock output weights. Both Qwen
+abliterated builds use their stock model as the comparison, so their
+scores include the effect of the weight edits.
+
+Each sample uses one passage and at most 320 tokens of context. Compare
+quants or settings against the same reference. A high agreement score on
+one passage leaves general task accuracy and long-context recall untested.
+Each position moves the score by about 0.8 percentage points. The model
+panel names the reference used for each catalog and local measurement,
+including earlier Qwen4 checks against Q8_0.
+
+To compare two installed quants, select both in the benchmark with
+`space`. Each row starts its named quant, and `a` starts the measured quant
+you choose. If only one fits on disk at a time, verify them in successive runs. The verdict and copied report include earlier
+local checks for the same variant with their quant, MTP setting, context,
+speed and agreement. Kiln keeps up to 32 configurations on the same GPU
+in `kiln-benchmark.json`. The Qwen4 BF16 comparison took about seven
+seconds after model load on an RTX 5090. Laptop timing depends on the
+backend and offload. [Sample sources and measurement details](NOTES.md#published-bf16-quality-references)
+
+**Bandwidth estimate** compares measured MTP-off generation speed to
+the GPU's peak bandwidth divided by the weight bytes active per token.
+This models generation with the active weights on one GPU. KV-cache
+traffic, CPU offload and compute costs can substantially change actual
+performance. Unknown GPU configurations get the raw tokens per second.
+[Measurement details](NOTES.md#qwen4-quality-reference)
+
 
 ---
 
@@ -272,7 +331,7 @@ docs/                  models, clients and reference pages, the changelog,
 | Script | Purpose |
 |---|---|
 | `install.bat` | One-time setup: llama.cpp binaries, cloudflared, `models/`. Takes the newest CUDA build of the newest bNNNN release, with its matching cudart. |
-| `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. |
+| `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. Behind `kiln update`, and `kiln get` for a model that needs a newer build. |
 | `download.bat` | Finds Python and runs `download.py`, which asks for the model (argument 1 skips that) and the quant, and checks free space. Resumable. |
 | `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma and Inkling, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. Context comes from `hardware.py`; without Python it passes `--fit on`, and with no GPU readable it assumes a 32 GB card (114,688). |
@@ -301,6 +360,8 @@ docs/                  models, clients and reference pages, the changelog,
 | `download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
 | `tools.py` | The steps of `kiln bench`, `kiln quality` and `kiln clean`, behind `benchmark` / `quality` / `cleanup` `.sh` and `.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
 | `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
+| `fidelity.py` | The benchmark's quality check: scores a server against a model line's reference in `fidelity/`, and records references. |
+| `gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads. |
 | `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app. |
 
 **macOS and Linux** (`scripts/unix/`)
@@ -308,7 +369,8 @@ docs/                  models, clients and reference pages, the changelog,
 | Script | Purpose |
 |---|---|
 | `install.sh` | One-time setup. `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` run it for their platform. |
-| `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh`. |
+| `update.sh` | `kiln update`: the newest llama.cpp build into `llama-bin/`, keeping the old one by its number in `llama-bin-bNNNNN/`. `kiln get` runs it for a model that needs a newer build. |
+| `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh` and `update.sh`. |
 | `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop`, `start.sh` and the Slurm job. |
 | `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, reads the tunnel's URL, and moves OpenCode and pi onto the model served. Behind `kiln stop`, the status board, `start.sh`, `benchmark.sh` and `quality.sh`. |
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and `install.sh`. |
@@ -352,9 +414,7 @@ starts.
 
 **Model loads but generation is slow.** Check that MTP actually engaged —
 `server.log` should mention the draft model. If `--spec-type draft-mtp`
-was rejected, your llama.cpp predates b9180. Run `kiln update` on
-Windows, or `mv llama-bin llama-bin-backup && ./kiln.sh setup` on
-macOS and Linux.
+was rejected, your llama.cpp predates b9180. Run `kiln update`.
 
 **Out of memory at load.** The launcher sizes context to your card, but
 its estimate is not exact. Start without the MTP head (`kiln start

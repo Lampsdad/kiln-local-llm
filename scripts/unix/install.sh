@@ -28,16 +28,13 @@ case "$PLATFORM" in
     *) echo "usage: install.sh mac|linux|fedora  (./kiln.sh setup picks one)" >&2; exit 1 ;;
 esac
 CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download"
+# shellcheck source=lib_llama_bin.sh
+. "$SCRIPT_DIR/lib_llama_bin.sh"
 
 echo "============================================================"
 case "$PLATFORM" in
     mac)
-        ARCH=$(uname -m)   # arm64 = Apple Silicon, x86_64 = Intel
-        # A shell running under Rosetta says x86_64 on Apple Silicon too,
-        # which would pick the Intel build and lose Metal.
-        if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then
-            ARCH=arm64
-        fi
+        ARCH="$(kiln_mac_arch)"   # arm64 = Apple Silicon, x86_64 = Intel
         echo " Local Model Runtime - macOS Install (Metal)"
         echo " Architecture: $ARCH" ;;
     linux)  echo " Local Model Runtime - Linux Install" ;;
@@ -61,8 +58,6 @@ else
 fi
 
 # ── llama-bin ────────────────────────────────────────────────
-# shellcheck source=lib_llama_bin.sh
-. "$SCRIPT_DIR/lib_llama_bin.sh"
 if [ "$PLATFORM" = mac ]; then
     kiln_install_llama_bin macos "$ARCH"
 else

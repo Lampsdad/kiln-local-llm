@@ -765,6 +765,89 @@ seed, thinking off. Stock declined one (lock picking); the abliterated
 build declined none. The publisher's refusal and MMLU numbers above are
 not redone here.
 
+## Published BF16 quality references
+
+The two JSON files ending in `-bf16.json` under `scripts/fidelity/`
+contain short extracts of published captures. Each uses the first 321
+token IDs of one sequence. For sample index `i` from 0 to 127, the prefix
+length is `48 + floor(272 * i / 127)`. Prefix length `p` takes its
+next-token prediction from row `p - 1` of that sequence. Kiln stores
+the ten highest-probability tokens and their natural log probabilities
+rounded to six decimal places. Any token tied for first in the reference
+counts as a match. Kiln checks that the running server
+tokenizes the bundled passage to the exact original IDs before scoring.
+
+- **Qwen4-35B-A3B.** Grawnch's stock BF16 cache, sequence
+  `code_heldout_00` from `blind_suite.safetensors`. Add the sequence's
+  `scored_start` from `blind_suite.json` to the row index and take the
+  first ten entries in `tea_top1024_idx_i32` and `tea_top1024_prob_f32`.
+  The capture is Apache-2.0. The code excerpt is from OpenAI's HumanEval
+  (MIT). On an RTX 5090, abliterated Q4_K_M with q8_0 KV and MTP off
+  matched 127 of 128 choices on this passage in 7.1 seconds after load.
+  It is one passage of plain code, which a model predicts more easily
+  than prose, so expect scores here to run high. The same file scored
+  92.2% against the Q8_0 reference below, on a mixed corpus.
+  [Pinned capture](https://huggingface.co/Grawnch/Qwen4-35B-A3B-BF16-Reference-Logits/tree/c4bd7c36b9722d6ab0cda670ded6ac3ba8dccb36) · [HumanEval license](../scripts/fidelity/LICENSE-HumanEval)
+- **Qwen3.8-27B.** Malaiwah's stock BF16 reference, context 0024 from
+  the Gutenberg edition of Jane Austen's *Pride and Prejudice* (including
+  the prefatory material). Multiply the selected rows of
+  `reference-hidden/hidden_0024.safetensors` by the transpose of
+  `lm-head/weight.safetensors` in float32, then apply log-softmax across
+  the full vocabulary. The publisher measured 98.999% top-token agreement
+  between reconstruction and live BF16 over six qualification contexts.
+  The capture is Apache-2.0 and the passage is public domain in the US.
+  [Pinned capture](https://huggingface.co/datasets/malaiwah/qwen38-27b-fidelity-suite-v3/tree/73252e77e96bbf5596484e29dd8041f9f38c95f1) · [Project Gutenberg edition](https://www.gutenberg.org/ebooks/1342) · [Apache license](../scripts/fidelity/LICENSE-Apache-2.0)
+
+Gemma 4 has no reference. The one published capture found,
+Phaedawg's for Gemma 4 26B-A4B IT, states no license (no license file,
+tag or statement on its card, checked 2026-12-10), so kiln does not
+ship an extract of it.
+
+## Qwen4 quality reference
+
+Kiln recorded stock ggml-org Qwen4-35B-A3B Q8_0 with an f16 KV cache
+on 2026-12-10 using llama.cpp b13145 and an RTX 5090. The 49 GB GGUF
+had its first 24 layers' routed experts on the CPU (`--n-cpu-moe 24`)
+with a microbatch of 512. The reference covers the stock and abliterated
+variants. Kiln retains these Q8_0 catalog measurements with their
+original label. New benchmark runs use the BF16 reference above.
+
+`scripts/fidelity/corpus.txt` contains 763 tokens of prose, Python and
+tool calls. At 128 evenly spaced prefixes, the reference stores the IDs
+and log probabilities of its ten most likely next tokens. Verification
+checks the running server's tokenization and requests its top 20 at the
+same prefixes with prompt caching disabled. Each prefix is evaluated
+independently. The drift estimate pools the reference tail into a single
+bucket and approximates missing probabilities with the last returned
+probability. It is specific to this test. Recording took 2 min 40 s and
+a GPU-resident setup took about 11 s to check.
+
+| Setup | Top-token agreement | Approximate drift |
+|---|---:|---:|
+| Reference, repeated with the same configuration | 100.0% | 0.0000 |
+| Reference, microbatch changed from 512 to 128 | 97.7% | 0.0191 |
+| Stock Q8_0 with kiln's q8_0 KV cache | 97.7% | 0.0116 |
+| Stock Q4_K with kiln's q8_0 KV cache | 93.8% | 0.0384 |
+| Abliterated Q4_K_M with kiln's q8_0 KV cache | 92.2% | 0.0691 |
+
+To record another reference, start the intended model and run
+`python scripts/fidelity.py record --url URL --line LINE --label LABEL`.
+Use `score` against the running comparison setup. The maintainer's
+`--save-file VARIANT QUANT --gguf PART ...` option records a baseline
+and combined weight size. The bundled reference contains token IDs,
+probabilities, and measurement settings. User benchmarks stay local.
+
+For abliterated Q4_K_M, the GGUF tensor table yields about 2.74 GB of
+active weights per token out of 36.0 GB on disk. This includes 8 of
+256 routed experts and excludes embedding lookups. The 5090's 1,792
+GB/s gives an estimated 655 t/s if only weight traffic costs time.
+The local benchmark measured 193.3 t/s with MTP off and 239.6 t/s
+with MTP on. The bandwidth estimate applies to single-token decoding.
+[NVIDIA desktop specifications](https://www.nvidia.com/en-au/geforce/graphics-cards/50-series/)
+and [laptop specifications](https://www.nvidia.com/en-us/geforce/laptops/50-series/)
+give separate figures. Some Apple chips also have different memory
+widths under the same name. [MacBook Pro specifications](https://support.apple.com/en-us/121553)
+
 ## cmd.exe traps found the hard way
 
 An audit pass on 2026-09-01 turned these up. All were latent in shipped

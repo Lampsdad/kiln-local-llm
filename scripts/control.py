@@ -256,13 +256,15 @@ def model_rows(vram, rec_family):
     rows = []
     for fam_id, fam in hardware.MODELS.items():
         files = opencode.on_disk(fam_id)
-        quant, ctx, ctx_no_mtp = "", 0, 0
+        options = []
         if files:
-            quant = hardware.quant_of(fam, files[0])
-            ctx = opencode.planned_ctx(fam_id, files, vram)
-            if files[1]:
-                ctx_no_mtp = opencode.planned_ctx(
-                    fam_id, (files[0], "", files[2]), vram)
+            _, head, projector = files
+            for quant in hardware.installed_quants(fam_id, opencode.MODELS_DIR):
+                path = os.path.join(opencode.MODELS_DIR, hardware.weights_file(fam, quant))
+                ctx = opencode.planned_ctx(fam_id, (path, head, projector), vram)
+                no_mtp = opencode.planned_ctx(fam_id, (path, "", projector), vram) if head else 0
+                options.append({"quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp})
+        primary = options[0] if options else {"quant": "", "ctx": 0, "ctx_no_mtp": 0}
         # What `kiln get <family>` would fetch: recommend() with the
         # family named, which falls back to a short window or a low-bit
         # quant (and flags it) before it gives up.
@@ -289,7 +291,7 @@ def model_rows(vram, rec_family):
             "third_party": bool(fam.get("third_party")),
             "min_build": fam["min_build"],
             "mtp": fam["mtp"], "vision": fam["vision"],
-            "quant": quant, "ctx": ctx, "ctx_no_mtp": ctx_no_mtp,
+            **primary, "quant_options": options,
             "has_mtp_head": bool(files and files[1]),
             "get": get, "recommended": fam_id == rec_family,
             # Also set for a download that stopped partway, which has
@@ -511,12 +513,11 @@ def next_step(plat, llama, models, state, rec, clients=None,
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
                         + (" and cloudflared" if plat == "windows" else "")}
-    if plat == "windows" and not llama["mtp"]:
+    if not llama["mtp"]:
         return {"action": "update", "label": "Upgrade",
                 "text": "Upgrade llama.cpp for MTP speculative decoding"}
-    # kiln.sh has no update verb, so elsewhere the model row says it.
     old = [m for m in models if m["quant"] and too_old(llama, m)]
-    if plat == "windows" and old:
+    if old:
         return {"action": "update", "label": "Upgrade",
                 "text": "Upgrade llama.cpp: %s needs b%d or newer"
                         % (old[0]["label"], old[0]["min_build"])}
@@ -653,7 +654,13 @@ def build_args(req):
         if not variant:
             raise ValueError("start needs a variant")
         args += [variant] + (["--no-mtp"] if no_mtp else [])
-        return args, ({"KILN_NO_TUNNEL": "1"} if local else {})
+        env = {"KILN_NO_TUNNEL": "1"} if local else {}
+        quant = req.get("quant")
+        if quant:
+            if quant not in dict(hardware.MODELS[variant]["quants"]):
+                raise ValueError("unknown quant for " + variant)
+            env["QUANT"] = quant
+        return args, env
     if action == "rm":
         # The front end has asked already; the verb would wait for a
         # yes that a closed stdin cannot give.
@@ -661,12 +668,6 @@ def build_args(req):
     if variant and action != "get":
         raise ValueError("%s takes no variant" % action)
     return args + ([variant] if variant else []), {}
-
-
-def allowed(action, plat):
-    """kiln.sh has no update verb: llama.cpp is upgraded by re-running
-    setup there."""
-    return not (action == "update" and plat != "windows")
 
 
 # action: (kiln arguments, job title). Only get, start and rm take a
@@ -944,7 +945,6 @@ class Control:
                               server.get("alias", "")),
             "start_default": first_on_disk(models),
             "busy": busy.summary() if busy else None,
-            "features": {"update": allowed("update", self.plat)},
         })
         return out
 
@@ -989,8 +989,6 @@ class Control:
 
     def run(self, req):
         args, env = build_args(req)
-        if not allowed(req["action"], self.plat):
-            raise ValueError("%s is not available here" % req["action"])
         # Stop is always allowed: it is how a stuck start is undone.
         if req["action"] != "stop":
             busy = self.blocking()

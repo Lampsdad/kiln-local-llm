@@ -6,6 +6,107 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.2] — 2026-12-10
+
+### TLDR
+
+- `kiln update` upgrades llama.cpp to the newest build on macOS and
+  Linux too, from any folder.
+- `kiln get` now upgrades llama.cpp itself when a model needs a newer
+  build, then downloads the model, on every platform. At a terminal it
+  asks first.
+- The llama.cpp build an upgrade replaces is kept by its number
+  (`llama-bin-b13019/`), so you can go back to it if a model runs
+  slower on the new one.
+- Downloads in `kiln tui` show a progress bar with speed and time left,
+  so a big download no longer looks stalled.
+- The benchmark can verify quality on your machine: press `b`, then `v`,
+  and each setup's predictions are compared with the published full-model
+  sample (Qwen4, Qwen3.8-27B), shown as one percentage of "same next
+  token as the full model".
+- Generation speed is also shown against a rough ceiling from your GPU's
+  memory bandwidth. Real setups reach well under it; llama.cpp gets about
+  a third of the way on Qwen4.
+- Upgrading llama.cpp from `kiln tui` (`g`) works on macOS and Linux,
+  not just Windows.
+- On Windows, `kiln update` stops safely instead of half-overwriting a
+  build while a server runs from it.
+
+### Added
+
+- **`kiln update` on macOS and Linux, WSL included.** It replaces
+  `llama-bin/` with the newest llama.cpp build, picked as `kiln setup`
+  picks it (the CUDA build matched to the driver, then Vulkan, then
+  CPU; Metal on Apple Silicon), and keeps the build it replaces by its
+  number, in `llama-bin-b13019/` for b13019, as `kiln update` now does
+  on Windows too. It downloads
+  nothing when the newest build is already installed and whole. It
+  reinstalls a build that has lost its CUDA, Vulkan or Metal backend,
+  or whose CUDA runtime is older than the driver now takes (12 under a
+  13 driver). A new build that will not run on the machine never
+  replaces the old one. It acts on the kiln checkout whichever folder
+  you type it in. Before, the only way was
+  `mv llama-bin llama-bin-backup && ./kiln.sh setup`, and that worked
+  only from inside the checkout. A model already serving keeps running
+  on the old build until its next start.
+- **`kiln get` upgrades llama.cpp itself when the model needs a newer
+  build**, on every platform, and then downloads it. Before, it stopped
+  and printed the commands to run. At a terminal it asks first, since
+  the new build is the one every model then runs on; in `kiln tui`, the
+  download dialog says so before you confirm. If the upgrade fails, or
+  you say no, nothing is downloaded, and it says why.
+- **A download in `kiln tui` shows its progress bar**: how far each file
+  has got, its size, the speed and the time left, at the bottom of
+  Activity, redrawn once a second. Before, the app showed nothing
+  between "Downloading" and "saved", so a 35 GB download looked as if
+  it had stalled. huggingface_hub drew its bar only into a terminal, and
+  the app reads the output from a file. It now draws it there too, on
+  every platform, for every huggingface_hub kiln accepts (0.22 on) and
+  every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
+  Windows downloads now run the same fetch script.
+- **Optional on-device quality check.** Press `b`, then `v` in the TUI
+  to compare next-token predictions with published stock BF16 samples for
+  Qwen4-35B-A3B and Qwen3.8-27B. Each reference
+  ships with kiln and works offline. Results show top-token agreement,
+  approximate prediction drift, and the catalog baseline where available.
+  Earlier checks on
+  the same GPU stay available when you switch quants or context sizes.
+  Multiple installed quants can also be selected and timed in one run.
+- **Generation speed against a bandwidth estimate.** For recognized
+  GPUs, the benchmark compares MTP-off generation speed with the peak
+  memory bandwidth divided by estimated active weight bytes per token.
+  It is a rough ceiling that no real setup reaches: llama.cpp gets
+  about a third of the way on Qwen4 on an RTX 5090.
+
+### Changed
+
+- **`kiln update` keeps the build it replaces by its number** on every
+  platform: `llama-bin-b13019/` rather than `llama-bin-backup/`, so the
+  next update keeps its own build beside it, not over it. A model can
+  run faster on one build than another; the update says how to go
+  back. A build whose number cannot be read still goes to
+  `llama-bin-backup/`. Builds kept earlier stay until you delete them.
+- **Upgrading llama.cpp from `kiln tui` works on macOS and Linux too.**
+  `g` and the `Next:` step that upgrades llama.cpp were Windows only.
+  The step now appears on every platform for a build too old for a
+  model on disk, or one without MTP. `./kiln.sh status` suggests
+  `./kiln.sh update` for the same two cases, and `kiln start` names
+  `kiln update` when it refuses an older build.
+
+### Fixed
+
+- **`kiln update` on Windows stops when a server is running from
+  `llama-bin\`.** Windows will not move that folder while a
+  llama-server from it is running. The update then went on to write
+  the new build over the running one, which can fail partway and leave
+  a mix of the two. It now stops with nothing changed and says to run
+  `kiln stop` first, and finds that out before the 400 MB download.
+- **`kiln update` no longer deletes the build it kept before it knows
+  the new one is in.** It sets the old copy aside, and puts it back if
+  the move or the new build fails. On Windows, a new build with no
+  `llama-server.exe` in it now puts the old one back instead of ending
+  the script.
+
 ## [1.4.1] — 2026-12-07
 
 ### Added
@@ -756,6 +857,7 @@ place across every platform.
 - **2026-04-24** — Initial local model setup, Windows start scripts, and
   Cursor instructions.
 
+[1.4.2]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.2
 [1.4.1]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.1
 [1.4.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.4.0
 [1.3.0]: https://github.com/Lampsdad/kiln-local-llm/releases/tag/v1.3.0

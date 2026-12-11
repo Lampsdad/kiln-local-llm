@@ -86,10 +86,16 @@ class BuildArgs(unittest.TestCase):
         self.bad([1, 2])
         self.bad("setup")
 
-    def test_update_is_windows_only(self):
-        self.assertTrue(control.allowed("update", "windows"))
-        self.assertFalse(control.allowed("update", "linux"))
-        self.assertTrue(control.allowed("setup", "mac"))
+    def test_update_is_a_verb_of_both_front_doors(self):
+        # The app runs kiln update on every platform, so neither front
+        # door may answer it with "unknown command".
+        with open(os.path.join(ROOT, "kiln.sh"), encoding="utf-8") as fh:
+            self.assertRegex(fh.read(),
+                             r'\n    update\)\s+exec "\$UNIX/update\.sh" "\$PLATFORM" ;;')
+        with open(os.path.join(ROOT, "scripts", "windows", "kiln.bat"),
+                  encoding="utf-8") as fh:
+            self.assertRegex(fh.read(),
+                             r'if /I "%CMD%"=="update"\s+goto :cmd_update')
 
 
 class Ports(unittest.TestCase):
@@ -438,15 +444,23 @@ class NextStep(unittest.TestCase):
     def test_first_unmet_dependency_wins(self):
         self.assertEqual(self.step(llama={"installed": False, "mtp": False},
                                    models=self.NONE), "setup")
-        self.assertEqual(self.step("windows",
-                                   llama={"installed": True, "mtp": False}),
-                         "update")
-        # The shell board has no update verb to suggest.
-        self.assertEqual(self.step("linux",
-                                   llama={"installed": True, "mtp": False}),
-                         "start")
+        for plat in ("windows", "linux", "fedora", "mac"):
+            with self.subTest(plat=plat):
+                self.assertEqual(self.step(plat, llama={"installed": True,
+                                                        "mtp": False}),
+                                 "update")
         self.assertEqual(self.step(models=self.NONE), "get")
         self.assertEqual(self.step(), "start")
+
+    def test_a_model_on_disk_too_new_for_llama_cpp_suggests_update(self):
+        old = [{"id": "qwen4-35b", "quant": "Q4_K", "min_build": 13005,
+                "label": "Qwen4-35B-A3B"}]
+        for plat in ("windows", "linux", "fedora", "mac"):
+            with self.subTest(plat=plat):
+                n = control.next_step(plat, {"installed": True, "build": "11355",
+                                             "mtp": True}, old, "stopped", None)
+                self.assertEqual(n["action"], "update")
+                self.assertIn("Qwen4-35B-A3B needs b13005", n["text"])
 
     def test_a_ready_server_suggests_cursor_until_it_is_set_up(self):
         tmp = tempfile.TemporaryDirectory()
@@ -708,10 +722,15 @@ class Serialising(unittest.TestCase):
         self.assertIs(caught.exception.job, first)
         self.ctl.run({"action": "stop"})
 
-    def test_update_is_refused_off_windows(self):
-        self.ctl.plat = "linux"
-        with self.assertRaises(ValueError):
-            self.ctl.run({"action": "update"})
+    def test_update_runs_on_every_platform(self):
+        for plat in ("linux", "fedora", "mac", "windows"):
+            with self.subTest(plat=plat):
+                self.ctl.plat = plat
+                job = self.ctl.run({"action": "update"})
+                self.assertEqual(job.args, ["update"])
+                self.assertEqual(job.title, "Upgrade llama.cpp")
+                job.cancel()
+                job.wait(20)
 
     def test_shutdown_cancels_all_but_a_start(self):
         self.ctl.run({"action": "opencode"})
@@ -769,6 +788,21 @@ class ModelRows(unittest.TestCase):
         self.assertEqual((get["quant"], get["ctx"]), ("Q4_K", 24576))
         self.assertTrue(get["below_min"])
         self.assertIsNone(self.rows(16384)["qwen4-35b"]["get"])
+
+    def test_benchmark_lists_complete_quants_and_starts_the_requested_one(self):
+        fam = control.hardware.MODELS["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.opencode, "MODELS_DIR", tmp):
+            for quant in ("Q4_K", "Q8_0"):
+                for name in control.hardware.weights_files(fam, quant):
+                    open(os.path.join(tmp, name), "wb").close()
+            row = next(m for m in control.model_rows(32607, "base")
+                       if m["id"] == "qwen4-35b")
+            self.assertEqual([q["quant"] for q in row["quant_options"]], ["Q8_0", "Q4_K"])
+            req = {"action": "start", "variant": row["id"], "quant": "Q4_K"}
+            self.assertEqual(control.build_args(req)[1], {"QUANT": "Q4_K"})
+            with self.assertRaises(ValueError):
+                control.build_args(dict(req, quant="unlisted"))
 
     def test_what_delete_would_remove_is_listed_with_its_size(self):
         base = "Qwen3.8-27B-UD-Q5_K_XL.gguf"

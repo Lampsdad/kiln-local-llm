@@ -19,8 +19,9 @@ cloudflared.url.tmp
 api_key.txt
 api_key.txt.tmp
 
-# Previous llama.cpp build kept by kiln update
-llama-bin-backup/
+# Previous llama.cpp builds kept by kiln update, by number
+# (llama-bin-b13019/), or as llama-bin-backup/ when unnumbered
+llama-bin-b*/
 
 # Benchmark output
 benchmark_results.txt

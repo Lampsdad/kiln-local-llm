@@ -61,10 +61,14 @@ that loads it ([#33626](https://github.com/ggml-org/llama.cpp/pull/33626));
 b13004 and b13005 fix its MTP head
 ([#33702](https://github.com/ggml-org/llama.cpp/pull/33702),
 [#33778](https://github.com/ggml-org/llama.cpp/pull/33778)), which then
-drafts better. On Windows
-that is `kiln update`. On macOS and Linux, `mv llama-bin
-llama-bin-backup && ./kiln.sh setup`. `kiln start` refuses an older
-build before it stops the running server.
+drafts better. `kiln get` upgrades an older build before it
+downloads, and `kiln update` does it on its own. `kiln start` refuses
+an older build before it stops the running server.
+
+For a local comparison, press `b` in `kiln tui`, enable verification
+with `v`, then run the selected setups with `r`. The benchmark measures
+next-token agreement with stock BF16 and shows your context window and
+generation speed alongside it. [Benchmark reference](reference.md#on-device-quality-check)
 
 Per quant, and per card (`python scripts/hardware.py --table qwen4`):
 
@@ -440,12 +444,11 @@ ask for it, but kiln never suggests it, even to someone running Gemma
 on a card too small for the 12B. It scores 42% on Tau2 to the 31B's 77%,
 and tool calls are most of what Cursor sends.
 
-**It needs llama.cpp b11059 or newer.** On Windows that is
-`kiln update`. On macOS and Linux, `mv llama-bin llama-bin-backup &&
-./kiln.sh setup`, which keeps the old build in `llama-bin-backup/`.
-`kiln start` refuses an older build, and does so before it stops the
-server you are running. Gemma's MTP support is older than that, but the
-fixes for its draft head (b10742), its vision tower (b10798) and
+**It needs llama.cpp b11059 or newer.** `kiln get` upgrades an older
+build before it downloads, and `kiln update` does it on its own. Both
+keep the old build by its number, in `llama-bin-bNNNNN/`. `kiln start` refuses an
+older build, and does so before it stops the server you are running.
+Gemma's MTP support is older than that, but the fixes for its draft head (b10742), its vision tower (b10798) and
 required tool calls (b11059) came later.
 
 Per quant, and per card (`python scripts/hardware.py --table gemma`):
@@ -594,9 +597,9 @@ without a drafter; see below.
 loads it ([#32694](https://github.com/ggml-org/llama.cpp/pull/32694)).
 b12801 added [#33063](https://github.com/ggml-org/llama.cpp/pull/33063),
 which gives it far more context on NVIDIA (below). b12942 also fixes a
-slower decode in b12816–b12941 (#33424). On Windows that is `kiln update`. On macOS and
-Linux, `mv llama-bin llama-bin-backup && ./kiln.sh setup`. `kiln start`
-refuses an older build before it stops the running server.
+slower decode in b12816–b12941 (#33424). `kiln get` upgrades an older
+build before it downloads, and `kiln update` does it on its own.
+`kiln start` refuses an older build before it stops the running server.
 
 Per quant, and per card (`python scripts/hardware.py --table inkling`):
 

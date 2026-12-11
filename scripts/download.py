@@ -15,6 +15,7 @@ import sys
 import traceback
 
 HW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hardware.py")
+ROOT = os.path.dirname(os.path.dirname(HW))
 PY = sys.executable
 RULE = "=" * 60
 # Which head and projector, and from where, is per family in hardware.py.
@@ -48,8 +49,35 @@ def say(*text):
         print(line)
 
 
-# ── macOS and Linux ─────────────────────────────────────────
-UNIX_FETCH = '''import os, sys
+# One file, in an interpreter of its own, since huggingface_hub may only
+# just have been installed: python - REPO NAME LOCAL, on every platform.
+#
+# huggingface_hub draws its progress bar only when stderr is a terminal
+# (tqdm's disable=None). kiln tui reads the output from a file, so a
+# 30 GB download showed nothing at all, as if it had stalled. stderr is
+# made to say it is a terminal, which every huggingface_hub since 0.22
+# and every backend (plain HTTP, hf_transfer, Xet) honours, unlike the
+# tqdm_class argument hf_hub_download only took after 1.0. The bar
+# redraws its line with CRs, which the app shows as a terminal would.
+# One redraw a second rather than ten, since each is kept in the job's
+# log; TQDM_MININTERVAL is read when tqdm is imported (tqdm 4.66+).
+FETCH = '''import os, sys
+
+
+class Terminal:
+    def __init__(self, stream):
+        self._stream = stream
+
+    def isatty(self):
+        return True
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+if not sys.stderr.isatty():
+    sys.stderr = Terminal(sys.stderr)
+    os.environ.setdefault("TQDM_MININTERVAL", "1")
 from huggingface_hub import hf_hub_download
 repo, name, local = sys.argv[1], sys.argv[2], sys.argv[3]
 if name == local:
@@ -63,23 +91,75 @@ print(f"    saved: {path} ({os.path.getsize(path)/1e9:.1f} GB)")
 '''
 
 
+# ── macOS and Linux ─────────────────────────────────────────
+
+
+def update_command():
+    """kiln update for this platform, by full path, so it runs from any
+    directory: update.bat on Windows, kiln.sh update elsewhere (macOS,
+    Linux, WSL)."""
+    if os.name == "nt":
+        # /s strips exactly the outer pair of quotes, keeping the inner
+        # ones around a path with spaces or parentheses, as control.py
+        # runs kiln.bat.
+        return 'cmd.exe /d /s /c ""%s""' % os.path.join(ROOT, "scripts", "windows",
+                                                        "update.bat")
+    return ["bash", os.path.join(ROOT, "kiln.sh"), "update"]
+
+
+def at_terminal():
+    """Someone at a terminal can answer on stdin. On Windows NUL is a
+    character device, so isatty says yes to it too, as when kiln tui
+    runs this with stdin closed: there, only a console counts."""
+    if not os.isatty(0):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(
+            msvcrt.get_osfhandle(0), ctypes.byref(mode)))
+    except (ImportError, AttributeError, OSError):
+        return False
+
+
 def build_too_old(vid):
     """True, having said why, when the llama.cpp in llama-bin/ is older
-    than this model needs. kiln start would refuse it, so the download
-    would only be wasted disk. A build that is missing or cannot be read
-    is let through: kiln start says the rest."""
+    than this model needs and kiln update could not bring it up to date.
+    kiln start would refuse it, so the download would only be wasted
+    disk. A build that is missing or cannot be read is let through:
+    kiln start says the rest."""
     need = int(kv("--variant", vid).get("V_MIN_BUILD") or 0)
-    exe = os.path.join(os.path.dirname(os.path.dirname(HW)), "llama-bin",
+    exe = os.path.join(ROOT, "llama-bin",
                        "llama-server.exe" if os.name == "nt" else "llama-server")
     if not need or not os.path.isfile(exe):
         return False
     have = int(kv("--build", exe).get("BUILD") or 0)
     if not have or have >= need:
         return False
-    fix = ("kiln update" if os.name == "nt"
-           else "mv llama-bin llama-bin-backup && ./kiln.sh setup")
     say(" This model needs llama.cpp b%d or newer, and this one is b%d." % (need, have),
-        " Update it first, then download again:", "     " + fix)
+        " kiln update installs the newest build for every model, and keeps",
+        " this one in llama-bin-b%d to go back to if one runs slower on it." % have, "")
+    # Asked only at a terminal. kiln tui runs this with stdin closed,
+    # once its download dialog has said the same.
+    if at_terminal() and ask(" Upgrade llama.cpp now? [Y/n] ").strip().lower().startswith("n"):
+        say("", " llama.cpp was left as it was, and nothing was downloaded.")
+        return True
+    # No stdin: update.bat ends on a pause, which would hold the
+    # download up until a key was pressed.
+    rc = subprocess.call(update_command(), stdin=subprocess.DEVNULL)
+    if rc == 0:
+        have = int(kv("--build", exe).get("BUILD") or 0)
+        if not have or have >= need:
+            say("", " llama.cpp is up to date. On to the download.", "")
+            return False
+        say("", " The newest llama.cpp is b%d, still older than b%d. Nothing was" % (have, need),
+            " downloaded. Try again once llama.cpp has published a newer build.")
+        return True
+    say("", " llama.cpp could not be upgraded, so nothing was downloaded. Once",
+        " what is said above is fixed, run kiln update, then download again.")
     return True
 
 
@@ -93,7 +173,7 @@ def fetch_unix(repo, name, local=""):
         print("[OK] already present: %s" % local)
         return 0
     print("[*] Downloading %s from %s ..." % (name, repo))
-    rc = subprocess.run([PY, "-", repo, name, local], input=UNIX_FETCH,
+    rc = subprocess.run([PY, "-", repo, name, local], input=FETCH,
                         universal_newlines=True).returncode
     # A fetch killed by a signal exits 128+N, as the shell reported it.
     return 128 - rc if rc < 0 else rc
@@ -231,12 +311,6 @@ BUILD_MENU = """\
   vision, no MTP head, and they need llama.cpp b12942 or newer.
   The two share a vision projector.
 """
-# No %-formatting in the one-liner: download.bat once ran it with
-# cmd.exe's own %VAR% substitution, and runs the same text today.
-WIN_FETCH = ("from huggingface_hub import hf_hub_download; import os; same='{t}'=='{l}'; "
-             "d=os.path.join('models', '{l}'); p=hf_hub_download(repo_id='{r}', filename='{t}', "
-             "local_dir='models' if same else os.path.join('models', '.download')); "
-             "same or os.replace(p, d); print('    saved:', d, '(' + str(round(os.path.getsize(d)/1e9, 1)) + ' GB)')")
 
 
 def ask(prompt):
@@ -303,7 +377,8 @@ def fetch_windows(repo, target, local=""):
         print(" [OK] already present: %s" % local)
         return True
     say("", " [*] Downloading %s from %s ..." % (target, repo))
-    return subprocess.call([PY, "-c", WIN_FETCH.format(t=target, l=local, r=repo)]) == 0
+    return subprocess.run([PY, "-", repo, target, local], input=FETCH,
+                          universal_newlines=True).returncode == 0
 
 
 def windows(want):

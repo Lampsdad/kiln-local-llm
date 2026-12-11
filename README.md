@@ -53,7 +53,7 @@ looks like this:
 
 ```text
  ------------------------------------------------------------
-  kiln           v1.4.1
+  kiln           v1.4.2
   llama.cpp      installed  build 13019
   MTP support    available
   cloudflared    installed
@@ -200,7 +200,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | KL-divergence of each Qwen3.8-27B quant vs Q8_0 | `kiln quality` | `./kiln.sh quality` |
 | Reclaim disk from superseded GGUFs | `kiln clean` | `./kiln.sh clean` |
 | Update kiln itself | `kiln self-update` | `./kiln.sh self-update` |
-| Upgrade llama.cpp | `kiln update` | `mv llama-bin llama-bin-backup && ./kiln.sh setup` |
+| Upgrade llama.cpp | `kiln update` | `./kiln.sh update` |
 | Put kiln on PATH, or take it off | `kiln path`, `kiln path --remove` | `./kiln.sh path`, `./kiln.sh path --remove` |
 | Every command and model | `kiln help` | `./kiln.sh help` |
 
@@ -275,10 +275,12 @@ touched. `--check` only says whether there is one
 ([more](docs/reference.md#keeping-kiln-up-to-date)).
 
 **llama.cpp.** Qwen4 needs b13005 or newer, Inkling 2 Mini b12942,
-Gemma 4 b11059 and the 27B's MTP head b9180. On Windows run
-`kiln update`. On macOS and Linux run
-`mv llama-bin llama-bin-backup && ./kiln.sh setup`, which keeps the old
-build in `llama-bin-backup/`.
+Gemma 4 b11059 and the 27B's MTP head b9180. `kiln update` fetches the
+newest build, on every platform and from any folder, and keeps the old
+one by its number, in `llama-bin-b13019/` for b13019. A model can run
+faster on one build than another, so the old one is there to go back to.
+`kiln get` runs it for you when the model you ask for needs a newer
+build than the one you have, and asks first at a terminal.
 
 **Uninstalling.**
 
