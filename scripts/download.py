@@ -107,6 +107,24 @@ def update_command():
     return ["bash", os.path.join(ROOT, "kiln.sh"), "update"]
 
 
+def at_terminal():
+    """Someone at a terminal can answer on stdin. On Windows NUL is a
+    character device, so isatty says yes to it too, as when kiln tui
+    runs this with stdin closed: there, only a console counts."""
+    if not os.isatty(0):
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        mode = ctypes.c_uint32()
+        return bool(ctypes.windll.kernel32.GetConsoleMode(
+            msvcrt.get_osfhandle(0), ctypes.byref(mode)))
+    except (ImportError, AttributeError, OSError):
+        return False
+
+
 def build_too_old(vid):
     """True, having said why, when the llama.cpp in llama-bin/ is older
     than this model needs and kiln update could not bring it up to date.
@@ -122,7 +140,13 @@ def build_too_old(vid):
     if not have or have >= need:
         return False
     say(" This model needs llama.cpp b%d or newer, and this one is b%d." % (need, have),
-        " Upgrading llama.cpp first; the current build is kept in llama-bin-backup.", "")
+        " kiln update installs the newest build for every model, and keeps",
+        " this one in llama-bin-b%d to go back to if one runs slower on it." % have, "")
+    # Asked only at a terminal. kiln tui runs this with stdin closed,
+    # once its download dialog has said the same.
+    if at_terminal() and ask(" Upgrade llama.cpp now? [Y/n] ").strip().lower().startswith("n"):
+        say("", " llama.cpp was left as it was, and nothing was downloaded.")
+        return True
     # No stdin: update.bat ends on a pause, which would hold the
     # download up until a key was pressed.
     rc = subprocess.call(update_command(), stdin=subprocess.DEVNULL)

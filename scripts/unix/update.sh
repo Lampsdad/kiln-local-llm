@@ -2,7 +2,7 @@
 # ============================================================
 #  kiln update on macOS and Linux, WSL included: the newest
 #  llama.cpp build into llama-bin/, with the one it replaces
-#  kept in llama-bin-backup/. The Unix half of
+#  kept by its number, in llama-bin-bNNNNN/. The Unix half of
 #  scripts/windows/update.bat. ./kiln.sh update runs it.
 #
 #    update.sh mac|linux|fedora

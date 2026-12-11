@@ -277,8 +277,10 @@ touched. `--check` only says whether there is one
 **llama.cpp.** Qwen4 needs b13005 or newer, Inkling 2 Mini b12942,
 Gemma 4 b11059 and the 27B's MTP head b9180. `kiln update` fetches the
 newest build, on every platform and from any folder, and keeps the old
-one in `llama-bin-backup/`. `kiln get` runs it for you when the model
-you ask for needs a newer build than the one you have.
+one by its number, in `llama-bin-b13019/` for b13019. A model can run
+faster on one build than another, so the old one is there to go back to.
+`kiln get` runs it for you when the model you ask for needs a newer
+build than the one you have, and asks first at a terminal.
 
 **Uninstalling.**
 

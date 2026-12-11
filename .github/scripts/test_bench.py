@@ -362,6 +362,16 @@ class Files(unittest.TestCase):
         bench.record([result("base", None, 0, "oom")], "quick")
         self.assertEqual(bench.speeds(bench.load()), {})
 
+    def test_a_setup_measured_again_under_another_id_has_one_speed(self):
+        # Its id names the quant once another quant is the one installed.
+        bench.record([result("base", 80.0, 114688, quant="UD-Q5_K_XL"),
+                      result("base-nomtp", 40.0, 204800, quant="UD-Q5_K_XL")], "quick")
+        bench.record([result("base:UD-Q5_K_XL", 82.0, 114688, variant="base",
+                             quant="UD-Q5_K_XL")], "quick")
+        speeds = bench.speeds(bench.load())
+        self.assertEqual(sorted(speeds), ["base-nomtp", "base:UD-Q5_K_XL"])
+        self.assertEqual(speeds["base:UD-Q5_K_XL"]["gen_tps"], 82.0)
+
     def test_speeds_from_another_gpu_are_dropped(self):
         bench.record([result("base", 80.0, 114688)], "quick")
         bench.machine = lambda: {"gpu": "other"}

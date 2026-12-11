@@ -749,8 +749,13 @@ def document(results, depth):
             key = quality_key(r)
             history.pop(key, None)
             history[key] = r
-    for r in results:
-        kept.pop(r["id"], None)
+    # The same file can come back under another id: a setup's id names
+    # its quant once a different quant of the model is the one installed.
+    # Either way it is the same setup, and its new numbers replace the old.
+    ids = {r["id"] for r in results}
+    ran = {(r.get("variant"), r.get("quant"), bool(r.get("no_mtp"))) for r in results}
+    kept = {k: e for k, e in kept.items() if k not in ids
+            and (e.get("variant"), e.get("quant"), bool(e.get("no_mtp"))) not in ran}
     kept.update(_stamped(results, when, here.get("llama_build")))
     return {"version": 1, "when": when,
             "depth": depth, "machine": here, "results": results,

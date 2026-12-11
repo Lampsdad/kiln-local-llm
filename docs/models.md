@@ -446,7 +446,7 @@ and tool calls are most of what Cursor sends.
 
 **It needs llama.cpp b11059 or newer.** `kiln get` upgrades an older
 build before it downloads, and `kiln update` does it on its own. Both
-keep the old build in `llama-bin-backup/`. `kiln start` refuses an
+keep the old build by its number, in `llama-bin-bNNNNN/`. `kiln start` refuses an
 older build, and does so before it stops the server you are running.
 Gemma's MTP support is older than that, but the fixes for its draft head (b10742), its vision tower (b10798) and
 required tool calls (b11059) came later.

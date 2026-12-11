@@ -221,8 +221,7 @@ class Shipped(unittest.TestCase):
     def test_published_captures_are_bound_to_their_stock_model(self):
         for variants, line in [
                 (("qwen4-35b", "qwen4-35b-ablit"), "qwen4-bf16"),
-                (("base", "ablit"), "qwen38-27b-bf16"),
-                (("gemma-26b",), "gemma4-26b-bf16")]:
+                (("base", "ablit"), "qwen38-27b-bf16")]:
             self.assertEqual({v for v in hardware.MODELS if fidelity.line_of(v) == line},
                              set(variants))
             ref = fidelity.load(line)

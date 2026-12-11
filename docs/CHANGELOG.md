@@ -13,15 +13,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `kiln update` upgrades llama.cpp to the newest build on macOS and
   Linux too, from any folder.
 - `kiln get` now upgrades llama.cpp itself when a model needs a newer
-  build, then downloads the model, on every platform.
+  build, then downloads the model, on every platform. At a terminal it
+  asks first.
+- The llama.cpp build an upgrade replaces is kept by its number
+  (`llama-bin-b13019/`), so you can go back to it if a model runs
+  slower on the new one.
 - Downloads in `kiln tui` show a progress bar with speed and time left,
   so a big download no longer looks stalled.
 - The benchmark can verify quality on your machine: press `b`, then `v`,
   and each setup's predictions are compared with the published full-model
-  sample (Qwen4, Qwen3.8-27B, Gemma 4 26B-A4B), shown as one percentage
-  of "same next token as the full model".
-- Generation speed is shown as a percentage of what your GPU's memory
-  bandwidth allows, so you can see if you're running below potential.
+  sample (Qwen4, Qwen3.8-27B), shown as one percentage of "same next
+  token as the full model".
+- Generation speed is also shown against a rough ceiling from your GPU's
+  memory bandwidth. Real setups reach well under it; llama.cpp gets about
+  a third of the way on Qwen4.
 - Upgrading llama.cpp from `kiln tui` (`g`) works on macOS and Linux,
   not just Windows.
 - On Windows, `kiln update` stops safely instead of half-overwriting a
@@ -32,8 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`kiln update` on macOS and Linux, WSL included.** It replaces
   `llama-bin/` with the newest llama.cpp build, picked as `kiln setup`
   picks it (the CUDA build matched to the driver, then Vulkan, then
-  CPU; Metal on Apple Silicon), and keeps the build it replaces in
-  `llama-bin-backup/`, as `kiln update` does on Windows. It downloads
+  CPU; Metal on Apple Silicon), and keeps the build it replaces by its
+  number, in `llama-bin-b13019/` for b13019, as `kiln update` now does
+  on Windows too. It downloads
   nothing when the newest build is already installed and whole. It
   reinstalls a build that has lost its CUDA, Vulkan or Metal backend,
   or whose CUDA runtime is older than the driver now takes (12 under a
@@ -45,9 +51,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on the old build until its next start.
 - **`kiln get` upgrades llama.cpp itself when the model needs a newer
   build**, on every platform, and then downloads it. Before, it stopped
-  and printed the commands to run. In `kiln tui`, the download dialog
-  says so before you confirm. If the upgrade fails, nothing is
-  downloaded, and it says what went wrong.
+  and printed the commands to run. At a terminal it asks first, since
+  the new build is the one every model then runs on; in `kiln tui`, the
+  download dialog says so before you confirm. If the upgrade fails, or
+  you say no, nothing is downloaded, and it says why.
 - **A download in `kiln tui` shows its progress bar**: how far each file
   has got, its size, the speed and the time left, at the bottom of
   Activity, redrawn once a second. Before, the app showed nothing
@@ -59,7 +66,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Windows downloads now run the same fetch script.
 - **Optional on-device quality check.** Press `b`, then `v` in the TUI
   to compare next-token predictions with published stock BF16 samples for
-  Qwen4-35B-A3B, Qwen3.8-27B and Gemma 4 26B-A4B IT. Each reference
+  Qwen4-35B-A3B and Qwen3.8-27B. Each reference
   ships with kiln and works offline. Results show top-token agreement,
   approximate prediction drift, and the catalog baseline where available.
   Earlier checks on
@@ -68,9 +75,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Generation speed against a bandwidth estimate.** For recognized
   GPUs, the benchmark compares MTP-off generation speed with the peak
   memory bandwidth divided by estimated active weight bytes per token.
+  It is a rough ceiling that no real setup reaches: llama.cpp gets
+  about a third of the way on Qwen4 on an RTX 5090.
 
 ### Changed
 
+- **`kiln update` keeps the build it replaces by its number** on every
+  platform: `llama-bin-b13019/` rather than `llama-bin-backup/`, so the
+  next update keeps its own build beside it, not over it. A model can
+  run faster on one build than another; the update says how to go
+  back. A build whose number cannot be read still goes to
+  `llama-bin-backup/`. Builds kept earlier stay until you delete them.
 - **Upgrading llama.cpp from `kiln tui` works on macOS and Linux too.**
   `g` and the `Next:` step that upgrades llama.cpp were Windows only.
   The step now appears on every platform for a build too old for a
@@ -85,7 +100,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   llama-server from it is running. The update then went on to write
   the new build over the running one, which can fail partway and leave
   a mix of the two. It now stops with nothing changed and says to run
-  `kiln stop` first.
+  `kiln stop` first, and finds that out before the 400 MB download.
+- **`kiln update` no longer deletes the build it kept before it knows
+  the new one is in.** It sets the old copy aside, and puts it back if
+  the move or the new build fails. On Windows, a new build with no
+  `llama-server.exe` in it now puts the old one back instead of ending
+  the script.
 
 ## [1.4.1] — 2026-12-07
 

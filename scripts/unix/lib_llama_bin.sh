@@ -21,10 +21,11 @@
 #    kiln_update_llama_bin MODE [ARCH]
 #                                    The same, over a build that is
 #                                    already there: kiln update. The
-#                                    build it replaces is kept in
-#                                    llama-bin-backup/, and nothing is
-#                                    downloaded when the newest build
-#                                    is installed whole already.
+#                                    build it replaces is kept by its
+#                                    number, in llama-bin-bNNNNN/, and
+#                                    nothing is downloaded when the
+#                                    newest build is installed whole
+#                                    already.
 #    kiln_mac_arch                   The ARCH for this Mac.
 #
 #  GitHub's /releases/latest is the v0.x stable line, which ships
@@ -276,16 +277,30 @@ EOF
     # shellcheck disable=SC2064
     trap "rm -rf '$stage'" RETURN
 
+    # Each failure returns rather than leaving it to set -e, which would
+    # exit past the RETURN trap and leave the stage in the temp folder.
     echo "[*] Downloading $(basename "$bin_url")..."
-    curl -fL "$bin_url" -o "$stage/bin.tgz"
+    curl -fL "$bin_url" -o "$stage/bin.tgz" || {
+        echo "ERROR: the download failed. llama-bin/ was left as it was."
+        return 1
+    }
     mkdir -p "$stage/bin"
-    tar -xzf "$stage/bin.tgz" -C "$stage/bin"
+    tar -xzf "$stage/bin.tgz" -C "$stage/bin" || {
+        echo "ERROR: $(basename "$bin_url") would not unpack. llama-bin/ was left as it was."
+        return 1
+    }
 
     if [ -n "$cudart_url" ]; then
         echo "[*] Downloading $(basename "$cudart_url") (CUDA runtime, not in the server tarball)..."
-        curl -fL "$cudart_url" -o "$stage/cudart.tgz"
+        curl -fL "$cudart_url" -o "$stage/cudart.tgz" || {
+            echo "ERROR: the download failed. llama-bin/ was left as it was."
+            return 1
+        }
         mkdir -p "$stage/cudart"
-        tar -xzf "$stage/cudart.tgz" -C "$stage/cudart"
+        tar -xzf "$stage/cudart.tgz" -C "$stage/cudart" || {
+            echo "ERROR: $(basename "$cudart_url") would not unpack. llama-bin/ was left as it was."
+            return 1
+        }
     elif [ "$kind" = "cuda" ]; then
         echo "ERROR: this CUDA build needs the matching cudart tarball and it was not in the release."
         return 1
@@ -323,20 +338,29 @@ EOF
 
     # The old build moves aside rather than being deleted first, so a
     # failed move leaves a working llama.cpp in llama-bin/, not none.
-    # An update keeps it in llama-bin-backup/, in place of the one
-    # kept last time, as update.bat does.
-    local old="llama-bin.old.$$" had_old=0
+    # An update keeps it by its number, in llama-bin-bNNNNN/, since a
+    # model can run faster on one build than the next; a build whose
+    # number cannot be read goes to llama-bin-backup/. A folder already
+    # at that name (the same build reinstalled) is set aside, not
+    # deleted, until the new build is in place.
+    local old="llama-bin.old.$$" had_old=0 prior=""
     if [ -e llama-bin ] || [ -L llama-bin ]; then
         if [ "$update" = 1 ]; then
-            old="llama-bin-backup"
-            rm -rf "$old" 2>/dev/null || true
-            # Still there, mv would put llama-bin/ inside it.
+            if [ "$have" -gt 0 ] 2>/dev/null; then
+                old="llama-bin-b$have"
+            else
+                old="llama-bin-backup"
+            fi
             if [ -e "$old" ] || [ -L "$old" ]; then
-                echo "ERROR: could not delete the old $old/ to make room. Nothing was changed."
-                return 1
+                prior="$old.prior.$$"
+                if ! mv "$old" "$prior"; then
+                    echo "ERROR: could not move the old $old/ aside to make room. Nothing was changed."
+                    return 1
+                fi
             fi
         fi
         if ! mv llama-bin "$old"; then
+            if [ -n "$prior" ]; then mv "$prior" "$old" || true; fi
             echo "ERROR: could not move the existing llama-bin/ aside. Nothing was changed."
             return 1
         fi
@@ -349,19 +373,30 @@ EOF
         if [ "$had_old" = 1 ]; then
             if mv "$old" llama-bin; then
                 echo "       The previous llama-bin/ is back in place."
+                if [ -n "$prior" ]; then mv "$prior" "$old" || true; fi
             else
                 echo "       The previous llama-bin/ is still at $old."
             fi
         fi
         return 1
     fi
+    if [ -n "$prior" ]; then rm -rf "$prior"; fi
     echo "[OK] llama.cpp $tag ($kind) installed to llama-bin/."
     if [ "$update" != 1 ]; then
         rm -rf "$old"
+    elif [ "$had_old" = 1 ] && [ "$old" = "llama-bin-$tag" ]; then
+        # The same build, reinstalled to repair it: nothing to go back to.
+        echo "     The copy it replaced is in $old/. Delete it once this one works."
     elif [ "$had_old" = 1 ]; then
-        echo "     The build it replaced is in llama-bin-backup/. Delete that"
-        echo "     folder once the new one works. A server already running"
-        echo "     keeps the old build until it is next started."
+        # A name not taken yet: going back once before can have left
+        # llama-bin-$tag/ behind, and mv would put llama-bin inside it.
+        local aside="llama-bin-$tag"
+        if [ -e "$aside" ] || [ -L "$aside" ]; then aside="llama-bin-$tag.new"; fi
+        echo "     The build it replaced is in $old/. A model can run faster on"
+        echo "     one build than another; to go back to it:"
+        echo "       mv llama-bin $aside && mv $old llama-bin"
+        echo "     Delete $old/ once you no longer need it. A server already"
+        echo "     running keeps the old build until it is next started."
     fi
     # Captured first. With pipefail, grep -q stopping at the first match
     # makes the server's SIGPIPE count as a failure, so the check would

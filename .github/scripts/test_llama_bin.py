@@ -406,9 +406,14 @@ class UpdateSandbox(Sandbox):
 @unittest.skipIf(sys.platform == "win32", "lib_llama_bin.sh is the macOS/Linux half")
 class Update(UpdateSandbox):
     """kiln update on macOS and Linux: the newest build over the one there,
-    which is kept in llama-bin-backup/, as update.bat keeps it on Windows."""
+    which is kept by its number, in llama-bin-bNNNNN/, as update.bat
+    keeps it on Windows. A model can run faster on one build than the
+    next, so a build kept earlier is never deleted to make room."""
 
-    def test_an_older_build_is_replaced_and_kept_in_llama_bin_backup(self):
+    def listing(self):
+        return sorted(n for n in os.listdir(self.root) if n.startswith("llama-bin"))
+
+    def test_an_older_build_is_replaced_and_kept_by_its_number(self):
         self.installed("b11000", ["libggml-vulkan.so"])
         r = self.update("vulkan")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -416,20 +421,83 @@ class Update(UpdateSandbox):
         self.assertIn("b11670 (vulkan)", r.stdout)
         self.assertIn("(build 11670,", self.build_in("llama-bin", "llama-server"))
         self.assertFalse(os.path.exists(self.bin("old.txt")))
-        self.assertEqual(self.build_in("llama-bin-backup", "old.txt"), "b11000")
-        self.assertIn("The build it replaced is in llama-bin-backup/", r.stdout)
-        self.assertEqual(sorted(n for n in os.listdir(self.root) if n.startswith("llama-bin")),
-                         ["llama-bin", "llama-bin-backup"])
+        self.assertEqual(self.build_in("llama-bin-b11000", "old.txt"), "b11000")
+        self.assertIn("The build it replaced is in llama-bin-b11000/", r.stdout)
+        self.assertIn("mv llama-bin llama-bin-b11670 && mv llama-bin-b11000 llama-bin", r.stdout)
+        self.assertEqual(self.listing(), ["llama-bin", "llama-bin-b11000"])
 
-    def test_the_backup_from_last_time_makes_way(self):
-        os.makedirs(os.path.join(self.root, "llama-bin-backup"))
-        with open(os.path.join(self.root, "llama-bin-backup", "older.txt"), "w") as fh:
-            fh.write("b10000")
+    def test_builds_kept_earlier_are_left_alone(self):
+        for name, tag in (("llama-bin-backup", "b10000"), ("llama-bin-b10500", "b10500")):
+            os.makedirs(os.path.join(self.root, name))
+            with open(os.path.join(self.root, name, "older.txt"), "w") as fh:
+                fh.write(tag)
         self.installed("b11000", ["libggml-vulkan.so"])
         r = self.update("vulkan")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.root, "llama-bin-backup"))),
-                         ["libggml-vulkan.so", "llama-server", "old.txt"])
+        self.assertEqual(self.listing(), ["llama-bin", "llama-bin-b10500", "llama-bin-b11000",
+                                          "llama-bin-backup"])
+        self.assertEqual(self.build_in("llama-bin-backup", "older.txt"), "b10000")
+        self.assertEqual(self.build_in("llama-bin-b10500", "older.txt"), "b10500")
+
+    def test_a_build_whose_number_cannot_be_read_goes_to_llama_bin_backup(self):
+        self.installed("b11000", ["libggml-vulkan.so"])
+        with open(self.bin("llama-server"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("a llama.cpp build whose number cannot be read", r.stdout)
+        self.assertEqual(self.build_in("llama-bin-backup", "old.txt"), "b11000")
+        self.assertEqual(self.listing(), ["llama-bin", "llama-bin-backup"])
+
+    def test_the_same_build_reinstalled_replaces_its_own_copy_only_once_it_is_in(self):
+        os.makedirs(os.path.join(self.root, "llama-bin-b11670"))
+        with open(os.path.join(self.root, "llama-bin-b11670", "stale.txt"), "w") as fh:
+            fh.write("stale")
+        self.installed("b11670")        # no backend: reinstalled
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.build_in("llama-bin-b11670", "old.txt"), "b11670")
+        self.assertEqual(self.listing(), ["llama-bin", "llama-bin-b11670"])
+        # Nothing to go back to: the hint would rename a folder onto itself.
+        self.assertIn("Delete it once this one works", r.stdout)
+        self.assertNotIn("mv llama-bin", r.stdout)
+
+    def test_the_way_back_does_not_move_into_a_folder_already_there(self):
+        # Left by going back once before: mv llama-bin llama-bin-b11670
+        # would put llama-bin inside it.
+        os.makedirs(os.path.join(self.root, "llama-bin-b11670"))
+        self.installed("b11000", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("mv llama-bin llama-bin-b11670.new && mv llama-bin-b11000 llama-bin",
+                      r.stdout)
+
+    def test_a_failed_move_keeps_the_copy_already_kept(self):
+        self.write_stub("mv", MV % shutil.which("mv"))
+        with open(os.path.join(self.fix, "fail-mv"), "w"):
+            pass
+        os.makedirs(os.path.join(self.root, "llama-bin-b11670"))
+        with open(os.path.join(self.root, "llama-bin-b11670", "kept.txt"), "w") as fh:
+            fh.write("kept")
+        self.installed("b11670")
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.build_in("llama-bin", "old.txt"), "b11670")
+        self.assertEqual(self.build_in("llama-bin-b11670", "kept.txt"), "kept")
+        self.assertEqual(self.listing(), ["llama-bin", "llama-bin-b11670"])
+
+    def test_a_failed_download_leaves_nothing_in_the_temp_folder(self):
+        os.remove(os.path.join(self.fix, "llama-b11670-bin-ubuntu-vulkan-x64.tar.gz"))
+        tmp = os.path.join(os.path.dirname(self.root), "tmp")
+        os.makedirs(tmp)
+        env = self.env
+        self.env = lambda: dict(env(), TMPDIR=tmp)
+        self.installed("b11000", ["libggml-vulkan.so"])
+        r = self.update("vulkan")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the download failed. llama-bin/ was left as it was", r.stdout)
+        self.assertEqual(os.listdir(tmp), [])
+        self.assertEqual(self.build_in("llama-bin", "old.txt"), "b11000")
 
     def test_the_newest_build_whole_is_left_alone(self):
         self.installed("b11670", ["libggml-vulkan.so"])
@@ -438,7 +506,7 @@ class Update(UpdateSandbox):
         self.assertIn("Already on the newest llama.cpp build (b11670)", r.stdout)
         self.assertEqual(self.downloads(), [])
         self.assertTrue(os.path.exists(self.bin("old.txt")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
+        self.assertEqual(self.listing(), ["llama-bin"])
 
     def test_the_newest_build_without_its_backend_is_reinstalled(self):
         # kiln update is how a damaged llama-bin/ gets repaired too.
@@ -448,7 +516,7 @@ class Update(UpdateSandbox):
         self.assertNotIn("Already on the newest", r.stdout)
         self.assertEqual(self.downloads(),
                          [URL % ("b11670", "llama-b11670-bin-ubuntu-vulkan-x64.tar.gz")])
-        self.assertTrue(os.path.exists(os.path.join(self.root, "llama-bin-backup", "old.txt")))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "llama-bin-b11670", "old.txt")))
 
     def test_a_mac_keeps_metal_through_an_update(self):
         self.installed("b11000", ["libggml-metal.dylib"])
@@ -465,7 +533,7 @@ class Update(UpdateSandbox):
         r = self.update("vulkan")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(os.path.isfile(self.bin("llama-server")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
+        self.assertEqual(self.listing(), ["llama-bin"])
         self.assertNotIn("The build it replaced", r.stdout)
 
     def test_a_new_build_that_will_not_run_leaves_the_old_one(self):
@@ -478,7 +546,7 @@ class Update(UpdateSandbox):
         self.assertIn("the new llama-server will not run on this machine", r.stdout)
         self.assertIn("error while loading shared libraries", r.stdout)
         self.assertEqual(self.build_in("llama-bin", "old.txt"), "b11000")
-        self.assertFalse(os.path.exists(os.path.join(self.root, "llama-bin-backup")))
+        self.assertEqual(self.listing(), ["llama-bin"])
 
     def test_a_failed_move_puts_the_old_build_back(self):
         self.write_stub("mv", MV % shutil.which("mv"))
@@ -562,7 +630,7 @@ class UpdateFromAnyDirectory(UpdateSandbox):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Update llama.cpp", r.stdout)
         self.assertIn("installed to llama-bin/", r.stdout)
-        self.assertEqual(self.build_in("llama-bin-backup", "old.txt"), "b11000")
+        self.assertEqual(self.build_in("llama-bin-b11000", "old.txt"), "b11000")
         self.assertNotIn("(build 11000,", self.build_in("llama-bin", "llama-server"))
         self.assertEqual(os.listdir(self.elsewhere), [])
 

@@ -52,10 +52,11 @@ class Upgrade(unittest.TestCase):
     it before anything downloads, on every platform. kiln update runs by
     the checkout's full path, since kiln is typed from any directory."""
 
-    def check(self, builds, rc=0, nt=False):
+    def check(self, builds, rc=0, nt=False, answer=None):
         """build_too_old for Qwen4 (b13005), with llama-bin's build read as
-        each of builds in turn and kiln update exiting rc. Returns (result,
-        the commands run, what was said)."""
+        each of builds in turn and kiln update exiting rc. With an answer,
+        stdin is a terminal that gives it. Returns (result, the commands
+        run, what was said)."""
         reads = list(builds)
         calls = []
 
@@ -69,12 +70,20 @@ class Upgrade(unittest.TestCase):
         def call(cmd, **kw):
             calls.append((cmd, kw))
             return rc
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            return answer
         with mock.patch.object(download, "kv", kv), \
+                mock.patch.object(download, "at_terminal", lambda: answer is not None), \
+                mock.patch.object(download, "ask", ask), \
                 mock.patch.object(download.os.path, "isfile", lambda p: True), \
                 mock.patch.object(download.os, "name", "nt" if nt else "posix"), \
                 mock.patch.object(download.subprocess, "call", call), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             got = download.build_too_old("qwen4-35b")
+        self.assertEqual(len(asked), answer is not None)
         return got, calls, out.getvalue()
 
     def test_an_old_build_is_upgraded_and_the_download_goes_on(self):
@@ -83,9 +92,34 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(calls, [(["bash", os.path.join(ROOT, "kiln.sh"), "update"],
                                   {"stdin": download.subprocess.DEVNULL})])
         self.assertIn("needs llama.cpp b13005 or newer, and this one is b11355", out)
-        self.assertIn("kept in llama-bin-backup", out)
+        self.assertIn("keeps\n this one in llama-bin-b11355", out)
         self.assertIn("On to the download", out)
         self.assertNotIn("mv llama-bin", out)
+
+    def test_at_a_terminal_it_asks_first(self):
+        for answer in ("", "y", "Y", "yes"):
+            with self.subTest(answer=answer):
+                got, calls, out = self.check([11355, 13050], answer=answer)
+                self.assertFalse(got, out)
+                self.assertEqual(len(calls), 1)
+
+    def test_closed_stdin_is_not_a_terminal(self):
+        # As kiln tui runs it. On Windows that is NUL, which isatty
+        # calls a terminal.
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import download; " \
+               "print(download.at_terminal())"
+        out = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "scripts")],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             universal_newlines=True, timeout=60).stdout
+        self.assertEqual(out.strip(), "False")
+
+    def test_no_at_the_terminal_changes_nothing(self):
+        for answer in ("n", "N", "no"):
+            with self.subTest(answer=answer):
+                got, calls, out = self.check([11355], answer=answer)
+                self.assertTrue(got)
+                self.assertEqual(calls, [])
+                self.assertIn("llama.cpp was left as it was, and nothing was downloaded", out)
 
     def test_windows_runs_update_bat_with_no_stdin_for_its_pause(self):
         got, calls, out = self.check([11355, 13050], nt=True)

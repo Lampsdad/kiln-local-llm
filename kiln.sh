@@ -377,8 +377,9 @@ usage() {
                      downloaded and running
    setup             llama.cpp, cloudflared and models/
    update            upgrade llama.cpp to the newest build, keeping the
-                     old one in llama-bin-backup/ (kiln get does this
-                     itself for a model that needs a newer build)
+                     old one by its number, in llama-bin-bNNNNN/ (kiln
+                     get does this itself for a model that needs a
+                     newer build)
    hardware          what this GPU can run, and at what context
    get [VARIANT|both]
                      download weights; no argument takes the build

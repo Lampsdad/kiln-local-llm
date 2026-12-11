@@ -404,8 +404,7 @@ MODELS.update({
                         state_mib=850),
     "gemma-26b": _gemma("gemma-4-26B-A4B-it", "26B-A4B", 461766816,
                         1193058784, 2, rename={"IQ4_XS": "UD-IQ4_XS"},
-                        kv_bytes=17024, draft_ctx_bytes=6144, state_mib=213,
-                        fidelity="gemma4-26b-bf16"),
+                        kv_bytes=17024, draft_ctx_bytes=6144, state_mib=213),
     # unsloth spells this one in lower case, repo and files alike.
     "gemma-12b": _gemma("gemma-4-12b-it", "12B", 465109248, 175115840, 3,
                         kv_bytes=12800, draft_ctx_bytes=4096,

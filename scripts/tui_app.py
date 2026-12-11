@@ -376,8 +376,8 @@ On the main screen
   b        benchmark: measure each setup and pick one.
              Estimated speed, under Models, shows what
              the chosen model measured on this machine,
-             and with v, how closely it matches the full
-             model (98% same next token is the most)
+             and with v, how often it picks the same next
+             token as the full model
   k / u / t  copy the API key / local URL / tunnel URL
   o        connect OpenCode: once, and every start then
              makes the model served its default (from WSL,
@@ -852,7 +852,9 @@ class BenchScreen(Screen):
             return
         if r.get("quant") and r["quant"] != m["quant"]:
             if self.ctl.plat == "windows":
-                cli = 'set "QUANT=%s" && %s' % (r["quant"], cli)
+                # In its own cmd: a set typed into the window would stay
+                # for every later start there, and PowerShell has no set.
+                cli = 'cmd /c "set QUANT=%s&& %s"' % (r["quant"], cli)
             else:
                 cli = "QUANT=%s %s" % (r["quant"], cli)
         notes = self.app.start_notes(selected, bool(r.get("no_mtp")))
@@ -1550,7 +1552,9 @@ class KilnApp(App):
         if not n:
             self.notify("Nothing to do: the server is up.")
         elif n["action"] == "start":
-            self.prefer(n["variant"], self.no_mtp)
+            # A quant chosen in the benchmark stays with its model.
+            self.prefer(n["variant"], self.no_mtp,
+                        self.preferred_quant if n["variant"] == self.preferred else None)
             self.start_model(n["variant"])
         elif n["action"] == "get":
             self.download(n.get("variant") or "")
@@ -1670,9 +1674,11 @@ class KilnApp(App):
             body = "kiln picks the quant this machine is sized for."
         if m and control.too_old(self.status["llama"], m):
             body += ("\n\nIt needs llama.cpp b%d or newer and this is b%s, so "
-                     "llama.cpp is upgraded first. The current build is kept "
-                     "in llama-bin-backup." % (m["min_build"],
-                                               self.status["llama"]["build"]))
+                     "llama.cpp is upgraded first, for every model. This "
+                     "build is kept in llama-bin-b%s, to go back to if a "
+                     "model runs slower on the new one."
+                     % (m["min_build"], self.status["llama"]["build"],
+                        self.status["llama"]["build"]))
             if (self.status["platform"] == "windows"
                     and self.status["server"]["state"] != "stopped"):
                 body += (" Windows will not replace it while the server runs "

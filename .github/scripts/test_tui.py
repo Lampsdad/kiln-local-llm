@@ -584,6 +584,46 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go, FakeControl(st))
         self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
 
+    def test_a_quant_picked_on_windows_starts_from_any_shell(self):
+        # set "QUANT=..." typed into cmd stays for every later start in
+        # that window, and PowerShell has no set at all.
+        st = canned_status()
+        base = st["models"][0]
+        base["quant_options"] = [
+            {k: base[k] for k in ("quant", "ctx", "ctx_no_mtp")},
+            {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
+        ctl = FakeControl(st)
+        ctl.plat = "windows"
+
+        async def go(app, pilot):
+            await pilot.press("b")
+            app.screen.selected_result = lambda: {
+                "id": "base:UD-Q4_K_XL", "variant": "base", "label": "Qwen3.8-27B",
+                "quant": "UD-Q4_K_XL", "mtp": True, "gen_tps": 80.0}
+            app.screen.action_use()
+            await pilot.pause()
+            self.assertIn('cmd /c "set QUANT=UD-Q4_K_XL&& kiln start base"',
+                          app.screen.body)
+        self.drive(go, ctl)
+
+    def test_next_step_starts_the_quant_the_benchmark_picked(self):
+        st = canned_status()
+        base = st["models"][0]
+        base["quant_options"] = [
+            {k: base[k] for k in ("quant", "ctx", "ctx_no_mtp")},
+            {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
+
+        async def go(app, pilot):
+            await pilot.pause()
+            app.prefer("base", False, "UD-Q4_K_XL")
+            await pilot.press("n")
+            await pilot.pause(0.1)
+            self.assertIn("UD-Q4_K_XL", app.screen.heading)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
+
     def test_a_model_with_no_reference_says_nothing_of_quality(self):
         self.assertEqual(self.tui_app.quality_view({"id": "9b"}, []), [])
 
@@ -833,7 +873,7 @@ class App(unittest.TestCase):
             self.assertIsInstance(app.screen, self.tui_app.Confirm)
             self.assertIn("needs llama.cpp b13005 or newer and this is b11355",
                           app.screen.body)
-            self.assertIn("llama-bin-backup", app.screen.body)
+            self.assertIn("kept in llama-bin-b11355", app.screen.body)
             self.assertNotIn("stop the server first", app.screen.body)
             await pilot.press("y")
             await pilot.pause(0.2)

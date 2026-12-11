@@ -40,15 +40,18 @@ included, and passes that to the setup, update and start scripts.
 
 `kiln update` replaces `llama-bin/` with the newest llama.cpp build
 for this machine, picked as setup picks it, and keeps the build it
-replaces in `llama-bin-backup/`. It downloads nothing when the newest
+replaces by its number: b13019 goes to `llama-bin-b13019/`. A model can
+run faster on one build than another, so to go back, stop the server and
+swap the folders (`kiln update` says how). Builds kept
+earlier stay until you delete them. It downloads nothing when the newest
 build is already installed and whole. Like every verb, it acts on the
 kiln checkout, whichever folder you type it in. `kiln get` runs it
 first when the model you ask for needs a newer build than
-`llama-bin/` holds, so the download does not stop to ask. On macOS and
+`llama-bin/` holds, and at a terminal it asks first. On macOS and
 Linux a model already serving keeps running on the old build until its
 next start. On Windows, stop the server first (`kiln stop`): Windows
 will not move `llama-bin\` while a server is running from it, and the
-update stops without changing anything.
+update stops, before it downloads anything, without changing anything.
 
 Override the model and the quant with environment variables:
 
@@ -193,8 +196,8 @@ requests go to the local server and the reference ships with kiln.
 **Agreement** counts how often your setup and the stock model choose the
 same next token at 128 fixed prefixes. **Drift** estimates how much their
 predicted probabilities differ. Lower drift means closer predictions.
-Kiln ships published BF16 samples for Qwen4-35B-A3B, Qwen3.8-27B and
-Gemma 4 26B-A4B IT. The Qwen3.8 reference reconstructs predictions
+Kiln ships published BF16 samples for Qwen4-35B-A3B and Qwen3.8-27B.
+The Qwen3.8 reference reconstructs predictions
 from captured hidden states and the stock output weights. Both Qwen
 abliterated builds use their stock model as the comparison, so their
 scores include the effect of the weight edits.
@@ -366,7 +369,7 @@ docs/                  models, clients and reference pages, the changelog,
 | Script | Purpose |
 |---|---|
 | `install.sh` | One-time setup. `install_mac.sh` / `install_linux.sh` / `install_fedora.sh` run it for their platform. |
-| `update.sh` | `kiln update`: the newest llama.cpp build into `llama-bin/`, keeping the old one in `llama-bin-backup/`. `kiln get` runs it for a model that needs a newer build. |
+| `update.sh` | `kiln update`: the newest llama.cpp build into `llama-bin/`, keeping the old one by its number in `llama-bin-bNNNNN/`. `kiln get` runs it for a model that needs a newer build. |
 | `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh` and `update.sh`. |
 | `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop`, `start.sh` and the Slurm job. |
 | `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, reads the tunnel's URL, and moves OpenCode and pi onto the model served. Behind `kiln stop`, the status board, `start.sh`, `benchmark.sh` and `quality.sh`. |

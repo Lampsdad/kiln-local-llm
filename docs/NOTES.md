@@ -767,7 +767,7 @@ not redone here.
 
 ## Published BF16 quality references
 
-The three JSON files ending in `-bf16.json` under `scripts/fidelity/`
+The two JSON files ending in `-bf16.json` under `scripts/fidelity/`
 contain short extracts of published captures. Each uses the first 321
 token IDs of one sequence. For sample index `i` from 0 to 127, the prefix
 length is `48 + floor(272 * i / 127)`. Prefix length `p` takes its
@@ -784,6 +784,9 @@ tokenizes the bundled passage to the exact original IDs before scoring.
   The capture is Apache-2.0. The code excerpt is from OpenAI's HumanEval
   (MIT). On an RTX 5090, abliterated Q4_K_M with q8_0 KV and MTP off
   matched 127 of 128 choices on this passage in 7.1 seconds after load.
+  It is one passage of plain code, which a model predicts more easily
+  than prose, so expect scores here to run high. The same file scored
+  92.2% against the Q8_0 reference below, on a mixed corpus.
   [Pinned capture](https://huggingface.co/Grawnch/Qwen4-35B-A3B-BF16-Reference-Logits/tree/c4bd7c36b9722d6ab0cda670ded6ac3ba8dccb36) · [HumanEval license](../scripts/fidelity/LICENSE-HumanEval)
 - **Qwen3.8-27B.** Malaiwah's stock BF16 reference, context 0024 from
   the Gutenberg edition of Jane Austen's *Pride and Prejudice* (including
@@ -794,13 +797,11 @@ tokenizes the bundled passage to the exact original IDs before scoring.
   between reconstruction and live BF16 over six qualification contexts.
   The capture is Apache-2.0 and the passage is public domain in the US.
   [Pinned capture](https://huggingface.co/datasets/malaiwah/qwen38-27b-fidelity-suite-v3/tree/73252e77e96bbf5596484e29dd8041f9f38c95f1) · [Project Gutenberg edition](https://www.gutenberg.org/ebooks/1342) · [Apache license](../scripts/fidelity/LICENSE-Apache-2.0)
-- **Gemma 4 26B-A4B IT.** Phaedawg's stock reference, context 0000.
-  Use the token IDs from `suite/tokens/context-0000.json` and apply
-  full-vocabulary log-softmax to the selected rows in
-  `reference/logits_0.safetensors`. The passage in the JSON is a
-  shortened, tokenized excerpt of “Anarchism” by English Wikipedia
-  contributors from the November 2023 dump, under CC BY-SA 3.0.
-  [Pinned capture and source manifest](https://huggingface.co/datasets/phaedawg/gemma-4-26b-a4b-it-distribution-fidelity-768x2048-v1/tree/a455ab99c8b69ef03f9639bf87e17b8676804b6d) · [Article history and attribution](https://en.wikipedia.org/w/index.php?title=Anarchism&action=history) · [Passage license](https://creativecommons.org/licenses/by-sa/3.0/)
+
+Gemma 4 has no reference. The one published capture found,
+Phaedawg's for Gemma 4 26B-A4B IT, states no license (no license file,
+tag or statement on its card, checked 2026-12-10), so kiln does not
+ship an extract of it.
 
 ## Qwen4 quality reference
 
