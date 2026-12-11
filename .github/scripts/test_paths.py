@@ -136,6 +136,9 @@ class Entry(unittest.TestCase):
         "selfupdate": (["--help"], {}, 0, "usage: kiln self-update"),
         # argv[0] is the module's own file, as when it was run directly.
         "bench": (["--help"], {}, 0, "usage: bench.py"),
+        "fidelity": (["--help"], {}, 0, "usage: fidelity.py"),
+        # With no file it says how to run it.
+        "gguf": ([], {}, 2, "What a GGUF file holds"),
         # It ignores its arguments, and this turns it off.
         "clients": ([], {"KILN_NO_CLIENTS": "1"}, 0, ""),
     }
@@ -183,8 +186,11 @@ class Forwarders(unittest.TestCase):
     the old path: a start.sh that was running when kiln updated itself,
     a systemd unit, the docs."""
 
-    # sweep came after the move, so nothing names scripts/sweep.py.
-    NAMES = sorted(n for n in entry.MODULES if n != "sweep")
+    # sweep came after the move, and fidelity and gguf (v1.4.2) were
+    # merged in after it, so nothing on this branch names scripts/ for
+    # them: bench and kiln tui import them from kiln/.
+    NAMES = sorted(n for n in entry.MODULES
+                   if n not in ("sweep", "fidelity", "gguf"))
 
     def test_each_old_path_is_still_there(self):
         for name in self.NAMES:

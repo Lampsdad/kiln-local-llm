@@ -214,7 +214,6 @@ def canned_status(state="stopped", bench_doc=None):
         "next": {"action": "start", "variant": "base", "label": "Start",
                  "text": "Serve a model to Cursor"},
         "start_default": "base", "busy": None,
-        "features": {"update": False},
     }
 
 
@@ -362,7 +361,7 @@ class App(unittest.TestCase):
             await pilot.pause(0.2)
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "ablit",
-                                         "no_mtp": True, "local": True}])
+                                         "quant": "UD-Q5_K_XL", "no_mtp": True, "local": True}])
 
     @staticmethod
     def with_clients(cursor_here, cursor_wired=False, opencode_wired=False):
@@ -551,6 +550,152 @@ class App(unittest.TestCase):
             self.assertIn("Not downloaded", self.speed_text(app)[1])
         self.drive(go)
 
+    # ---- quality, against a reference ------------------------------
+
+    REF = {"label": "the full test model", "floor": {"top1": 97.7, "kld": 0.02},
+           "positions": [10], "top": [[[1, -0.1]]],
+           "files": {"base:UD-Q5_K_XL": {"top1": 92.2, "kld": 0.069,
+                                         "bytes": 1000},
+                     "9b:Q8_0": {"top1": 95.5, "kld": 0.03, "bytes": 5}}}
+
+    def with_reference(self, size=1000):
+        """base and 9b scored against REF, base's file 'size' bytes."""
+        fid = self.tui_app.fidelity
+        saved = (fid.line_of, fid.load, fid.file_bytes)
+        self.addCleanup(lambda: setattr(fid, "line_of", saved[0]) or setattr(
+            fid, "load", saved[1]) or setattr(fid, "file_bytes", saved[2]))
+        fid.line_of = lambda v: "t" if v in ("base", "9b") else ""
+        fid.load = lambda line: self.REF if line == "t" else None
+        fid.file_bytes = lambda v, q: size if v == "base" else 0
+
+    def quality_doc(self, top1=92.0, kld=0.07):
+        return {"when": "2026-12-10 11:00", "machine": {"llama_build": "13145"},
+                "results": [
+                    {"id": "base", "variant": "base", "quant": "UD-Q5_K_XL",
+                     "mtp": True, "no_mtp": False, "gen_tps": 240.0,
+                     "fidelity": {"top1": top1, "kld": kld, "n": 128}},
+                    {"id": "base-nomtp", "variant": "base",
+                     "quant": "UD-Q5_K_XL", "mtp": False, "no_mtp": True,
+                     "gen_tps": 193.0, "limit_tps": 655,
+                     "fidelity": {"top1": top1, "kld": kld, "n": 128}}]}
+
+    def test_estimated_speed_says_how_close_it_is_to_the_full_model(self):
+        self.with_reference()
+        self.bench.load = lambda: self.quality_doc()
+
+        async def go(app, pilot):
+            text = self.speed_text(app)[1]
+            self.assertIn("MTP off   193 t/s generating (29% of the 655 t/s "
+                          "bandwidth estimate)", text)
+            self.assertNotIn("240 t/s generating (", text)
+            self.assertIn("Quality reference: the full test model", text)
+            self.assertIn("Measured here, MTP on: 92.0% agreement", text)
+            self.assertIn("Catalog UD-Q5_K_XL: 92.2%", text)
+        self.drive(go)
+
+    def test_another_file_size_has_no_catalog_baseline(self):
+        self.with_reference(size=999)
+        self.bench.load = lambda: self.quality_doc(top1=60.0, kld=0.4)
+
+        async def go(app, pilot):
+            text = self.speed_text(app)[1]
+            self.assertNotIn("Catalog", text)
+            self.assertIn("60.0% agreement", text)
+        self.drive(go)
+
+    def test_quality_is_optional_in_the_benchmark(self):
+        self.with_reference()
+
+        async def go(app, pilot):
+            text = self.speed_text(app)[1]
+            self.assertIn("Catalog UD-Q5_K_XL: 92.2%", text)
+            self.assertIn("Press b, then v", text)
+            await pilot.press("b")
+            self.assertFalse(app.screen.quality)
+            await pilot.press("v")
+            self.assertTrue(app.screen.quality)
+            await pilot.press("v")
+            self.assertFalse(app.screen.quality)
+        self.drive(go)
+
+    def test_using_another_quant_starts_that_file_and_updates_the_selected_row(self):
+        st = canned_status()
+        base = st["models"][0]
+        base["quant_options"] = [
+            {k: base[k] for k in ("quant", "ctx", "ctx_no_mtp")},
+            {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
+        async def go(app, pilot):
+            await pilot.press("b")
+            choice = next(s for s in app.screen.setups if s.id == "base:UD-Q4_K_XL")
+            app.screen.use(vars(choice))
+            await pilot.pause()
+            self.assertEqual(app.selected()["quant"], "UD-Q4_K_XL")
+            self.assertEqual(app.selected()["ctx"], 131072)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
+
+    def test_a_quant_picked_on_windows_starts_from_any_shell(self):
+        # set "QUANT=..." typed into cmd stays for every later start in
+        # that window, and PowerShell has no set at all.
+        st = canned_status()
+        base = st["models"][0]
+        base["quant_options"] = [
+            {k: base[k] for k in ("quant", "ctx", "ctx_no_mtp")},
+            {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
+        ctl = FakeControl(st)
+        ctl.plat = "windows"
+
+        async def go(app, pilot):
+            await pilot.press("b")
+            app.screen.selected_result = lambda: {
+                "id": "base:UD-Q4_K_XL", "variant": "base", "label": "Qwen3.8-27B",
+                "quant": "UD-Q4_K_XL", "mtp": True, "gen_tps": 80.0}
+            app.screen.action_use()
+            await pilot.pause()
+            self.assertIn('cmd /c "set QUANT=UD-Q4_K_XL&& kiln start base"',
+                          app.screen.body)
+        self.drive(go, ctl)
+
+    def test_next_step_starts_the_quant_the_benchmark_picked(self):
+        st = canned_status()
+        base = st["models"][0]
+        base["quant_options"] = [
+            {k: base[k] for k in ("quant", "ctx", "ctx_no_mtp")},
+            {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
+
+        async def go(app, pilot):
+            await pilot.pause()
+            app.prefer("base", False, "UD-Q4_K_XL")
+            await pilot.press("n")
+            await pilot.pause(0.1)
+            self.assertIn("UD-Q4_K_XL", app.screen.heading)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
+
+    def test_a_model_with_no_reference_says_nothing_of_quality(self):
+        self.assertEqual(self.tui_app.quality_view({"id": "9b"}, []), [])
+
+    def test_qwen4_catalog_and_older_local_scores_name_their_own_reference(self):
+        model = {"id": "qwen4-35b", "quant": "", "get": {"quant": "Q4_K"}}
+        found = [{"mtp": True, "fidelity": {"top1": 88.0, "kld": 0.03,
+                                             "reference": "previous reference"}}]
+        lines = self.tui_app.quality_view(model, found)
+        self.assertIn("BF16", lines[0])
+        self.assertIn("Q8_0", lines[1])
+        self.assertIn("previous reference", lines[2])
+
+    def test_the_results_table_has_a_quality_column(self):
+        cells = self.tui_app.result_cells(
+            {"id": "base", "label": "L", "mtp": True, "ctx": 114688,
+             "gen_tps": 90.0, "fidelity": {"top1": 93.04, "kld": 0.05}})
+        self.assertEqual(cells["quality"], "93.0%")
+        self.assertEqual(self.tui_app.result_cells(
+            {"id": "x", "label": "L", "gen_tps": 1.0})["quality"], "-")
+        self.assertIn(("quality", "Agreement"),
+                      self.tui_app.result_columns(False, True))
+
     def test_estimated_speed_keeps_its_place_as_the_terminal_shrinks(self):
         # Reported twice: in a short terminal the panel folded into the
         # Models border (WSL, models on disk) or vanished (Windows, none
@@ -640,7 +785,7 @@ class App(unittest.TestCase):
             await self.start(app, pilot)
             self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
         _, ctl = self.drive(go)
-        start = {"action": "start", "variant": "base", "no_mtp": False,
+        start = {"action": "start", "variant": "base", "quant": "UD-Q5_K_XL", "no_mtp": False,
                  "local": False}
         self.assertEqual(ctl.requests, [start, start])
         self.assertEqual(self.tui_app.offered(), {"base"})
@@ -663,7 +808,7 @@ class App(unittest.TestCase):
         ran = []
 
         class FakeRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 ran.append([c.id for c in chosen])
                 self.chosen, self.emit = chosen, emit
 
@@ -705,7 +850,7 @@ class App(unittest.TestCase):
         self.assertEqual(ran, [["base", "base-nomtp"]])
         self.assertNotIsInstance(self.screen_after, self.tui_app.BenchScreen)
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
-                                         "no_mtp": False, "local": False}])
+                                         "quant": "UD-Q5_K_XL", "no_mtp": False, "local": False}])
         self.assertEqual(self.tui_app.offered(), {"base"})
 
     def test_a_model_that_fails_its_benchmark_is_not_started(self):
@@ -764,6 +909,63 @@ class App(unittest.TestCase):
             await pilot.pause(0.2)
         _, ctl = self.drive(go)
         self.assertEqual(ctl.requests, [{"action": "get", "variant": "9b"}])
+
+    def test_a_download_too_new_for_llama_cpp_says_it_upgrades_first(self):
+        # kiln get upgrades llama.cpp itself, on every platform, so the
+        # download is still the one request.
+        st = canned_status()
+        st["llama"]["build"] = "11355"
+        st["models"][2]["min_build"] = 13005
+
+        async def go(app, pilot):
+            await pilot.press("down", "down", "d")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertIn("needs llama.cpp b13005 or newer and this is b11355",
+                          app.screen.body)
+            self.assertIn("kept in llama-bin-b11355", app.screen.body)
+            self.assertNotIn("stop the server first", app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.requests, [{"action": "get", "variant": "9b"}])
+
+    def test_windows_says_to_stop_the_server_before_it_upgrades(self):
+        st = canned_status(state="ready")
+        st["platform"] = "windows"
+        st["llama"]["build"] = "11355"
+        st["models"][2]["min_build"] = 13005
+
+        async def go(app, pilot):
+            await pilot.press("down", "down", "d")
+            await pilot.pause(0.1)
+            self.assertIn("stop the server first (x)", app.screen.body)
+        self.drive(go, FakeControl(st))
+
+    def test_a_download_llama_cpp_can_run_does_not_mention_it(self):
+        st = canned_status()
+        st["models"][2]["min_build"] = 10000
+
+        async def go(app, pilot):
+            await pilot.press("down", "down", "d")
+            await pilot.pause(0.1)
+            self.assertNotIn("upgraded first", app.screen.body)
+        self.drive(go, FakeControl(st))
+
+    def test_g_upgrades_llama_cpp_on_every_platform(self):
+        for plat in ("linux", "mac", "windows"):
+            with self.subTest(plat=plat):
+                st = canned_status()
+                st["platform"] = plat
+
+                async def go(app, pilot):
+                    await pilot.press("g")
+                    await pilot.pause(0.1)
+                    self.assertIsInstance(app.screen, self.tui_app.Confirm)
+                    await pilot.press("y")
+                    await pilot.pause(0.2)
+                _, ctl = self.drive(go, FakeControl(st))
+                self.assertEqual(ctl.requests, [{"action": "update"}])
 
     def test_delete_asks_and_enter_answers_no(self):
         async def go(app, pilot):
@@ -871,11 +1073,43 @@ class App(unittest.TestCase):
             self.assertIn("[red]boom[/red] done", text)
         self.drive(go)
 
+    def test_a_progress_bar_leaves_one_line_at_its_end(self):
+        # huggingface_hub redraws its bar with CRs; Activity keeps what a
+        # terminal would show of it once the file is done.
+        bar = ("w.gguf:  10%|#         | 1.0G/10G\r"
+               "w.gguf:  60%|######    | 6.0G/10G\r"
+               "w.gguf: 100%|##########| 10G/10G\n    saved: models/w.gguf")
+
+        async def go(app, pilot):
+            await pilot.press("o")
+            for _ in range(40):
+                await pilot.pause(0.1)
+                job = app.ctl.jobs.get(app.job_id)
+                if job and not job.running:
+                    break
+            await pilot.pause(0.6)
+            lines = [line.text for line in app.query_one("#log").lines]
+            self.assertIn("w.gguf: 100%|##########| 10G/10G", lines)
+            self.assertIn("    saved: models/w.gguf", lines)
+            self.assertFalse([l for l in lines if "60%" in l or "10%|" in l], lines)
+        self.drive(go, FakeControl(output=bar))
+
+    def test_an_unfinished_line_keeps_only_its_latest_redraw(self):
+        latest = self.tui_app.latest_redraw
+        self.assertEqual(latest("a: 10%\ra: 20%\ra: 30%"), "a: 30%")
+        self.assertEqual(latest("\ra: 30%"), "a: 30%")
+        # A CR at the very end has not been written over yet.
+        self.assertEqual(latest("a: 10%\ra: 30%\r"), "a: 30%\r")
+        self.assertEqual(self.tui_app.visible(latest("a: 10%\ra: 30%\r")), "a: 30%")
+        self.assertEqual(latest("no redraw"), "no redraw")
+        # Thousands of redraws stay one redraw long.
+        self.assertEqual(latest("\rx: 1%" * 5000), "x: 1%")
+
     def test_benchmark_run_ends_in_a_pick_that_starts(self):
         bench = self.bench
 
         class FakeRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.chosen, self.depth, self.emit = chosen, depth, emit
 
             def cancel(self):
@@ -929,11 +1163,11 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go)
         self.assertEqual(self.chosen, ["base-nomtp"])
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
-                                         "no_mtp": True, "local": False}])
+                                         "quant": "UD-Q5_K_XL", "no_mtp": True, "local": False}])
 
     def test_no_quitting_from_a_dialog_over_a_running_benchmark(self):
         class SlowRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.stopped = threading.Event()
 
             def cancel(self):
@@ -1047,7 +1281,7 @@ class App(unittest.TestCase):
         bench = self.bench
 
         class CrashingRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.chosen, self.emit = chosen, emit
                 self.results = []
 
@@ -1091,7 +1325,7 @@ class App(unittest.TestCase):
                    "[Errno 13] Permission denied")
 
         class UnsavedRunner:
-            def __init__(self, ctl, chosen, depth, emit):
+            def __init__(self, ctl, chosen, depth, emit, quality=False):
                 self.chosen, self.depth, self.emit = chosen, depth, emit
 
             def cancel(self):

@@ -32,8 +32,10 @@ MODULES = {
     "cursor": "kiln.features.cursor",
     "selfupdate": "kiln.features.selfupdate",
     "bench": "kiln.features.bench",
+    "fidelity": "kiln.features.fidelity",
     "sweep": "kiln.features.sweep",
     "tui": "kiln.features.tui",
+    "gguf": "kiln.backends.gguf",
 }
 # The feature switches (kiln/core/features.py), one module for all five
 # verbs: it reads the verb as its first argument.

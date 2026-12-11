@@ -581,6 +581,7 @@ exit /b 0
 :: First match wins, so registry order is preference order.
 :pick
 if defined MODEL exit /b 0
+if defined QUANT if /i not "!QUANT!"=="%~1" exit /b 0
 set "CAND=models\%V_PREFIX%-%~1%V_SPLIT%.gguf"
 if exist "%CAND%" set "MODEL=%CAND%"
 exit /b 0
