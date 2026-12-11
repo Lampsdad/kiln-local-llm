@@ -90,8 +90,11 @@ off. `kiln features` lists them, `kiln disable NAME` turns one off and
 | `tunnel` | `kiln start` opens no tunnel, as `KILN_NO_TUNNEL=1` does, and the board and TUI drop the tunnel's rows and the `l` and `t` keys. `kiln stop` still stops a tunnel left from before. |
 | `cursor` | No `kiln cursor`, no hint or `C` key, and starts and stops leave Cursor's settings as they are. Run `kiln cursor --off` first to give Cursor its own settings back. |
 | `selfupdate` | No daily check for a newer kiln, so no notice on the board and no `U` key. `kiln self-update` still runs when you type it. |
-| `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI. `tui` needs it. |
+| `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its quality check (`v`) or bandwidth estimate either. `tui` needs it. |
 | `tui` | No `kiln tui`; `kiln` with no command prints the status board. |
+
+Serving a model is never a feature: `kiln setup`, `kiln update`,
+`kiln get`, `kiln start`, `kiln stop` and the status board always run.
 
 A feature that another one needs stays on: `kiln disable bench` names
 `tui` and the command that turns it off first. Turning on a feature
