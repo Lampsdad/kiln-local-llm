@@ -154,6 +154,18 @@ shellcheck --severity=error $(git ls-files '*.sh')
 python3 .github/scripts/run_tests.py   # app tests skip without Textual
 ```
 
+Add `-j 8` to run up to eight test processes at once, as CI does.
+Omit it for a serial run. Set `KILN_REQUIRE_TEXTUAL=1` to fail if
+Textual is missing. Run from the repository root with a Python that
+has the Textual version requested by `kiln/features/tui.py`.
+
+CI discovers every `test_*.py` in `.github/scripts/`. Linux runs the
+whole suite on each Python version. On macOS and Windows, extra runners
+take groups of slow files listed in `run_tests.py`. New files go to
+the main group automatically. Each process gets a private temporary
+directory. Keep test fixtures independent of execution order and avoid
+fixed ports or writes to the shared checkout.
+
 `kiln tui` runs kiln commands rather than reimplementing them. A new
 verb reaches it through `build_args` in `scripts/control.py`, the one
 place a request becomes a command line. Keep everything in it a literal

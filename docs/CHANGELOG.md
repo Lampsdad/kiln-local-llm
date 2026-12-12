@@ -17,6 +17,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `.kiln/config.json`; with no file, kiln behaves exactly as before.
   `kiln disable` refuses while another feature needs the one named,
   and says which. See [reference.md](reference.md#turning-features-off).
+- **A dashboard in `kiln tui` while a model serves.** Activity splits in
+  two. On the left is a readable tail of the server's log, and `v` shows
+  it as written. On the right are numbers only: generation speed now and
+  for recent replies, prompt speed, time to the first token, MTP's
+  acceptance, the session's requests and tokens, how full the context
+  is, and the GPU's load (NVIDIA). One line gives the all-time totals,
+  kept in `.kiln/usage.json`. Under 100 columns, `a` switches between
+  the log and the numbers. Downloads and other jobs still show their
+  own output while they run. See
+  [reference.md](reference.md#the-full-screen-app).
 
 ### Removed
 
@@ -42,7 +52,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   slower on the new one.
 - Downloads in `kiln tui` show a progress bar with speed and time left,
   so a big download no longer looks stalled.
-- The benchmark can verify quality on your machine: press `b`, then `v`,
+- The benchmark can check fidelity on your machine: press `b`, then `v`,
   and each setup's predictions are compared with the published full-model
   sample (Qwen4, Qwen3.8-27B), shown as one percentage of "same next
   token as the full model".
@@ -86,7 +96,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every platform, for every huggingface_hub kiln accepts (0.22 on) and
   every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
   Windows downloads now run the same fetch script.
-- **Optional on-device quality check.** Press `b`, then `v` in the TUI
+- **Optional on-device fidelity check.** Press `b`, then `v` in the TUI
   to compare next-token predictions with published stock BF16 samples for
   Qwen4-35B-A3B and Qwen3.8-27B. Each reference
   ships with kiln and works offline. Results show top-token agreement,

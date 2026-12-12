@@ -13,7 +13,7 @@ on the reference's top ten tokens, with all other tokens pooled. Missing
 candidate probabilities are estimated from the last returned logprob.
 These statistics describe the short sample bundled with each reference.
 
-Part of the bench feature: bench.py runs it for `bench --quality` and
+Part of the bench feature: bench.py runs it for `bench --fidelity` and
 the benchmark's `v` in kiln tui. The references are in fidelity_data/.
 """
 import argparse
@@ -156,7 +156,7 @@ def score(post, ref, step=None):
             with open(CORPUS, encoding="utf-8") as fh:
                 text = fh.read()
         except OSError as e:
-            raise Unavailable("cannot read the quality corpus: %s" % e)
+            raise Unavailable("cannot read the fidelity corpus: %s" % e)
     tokens = post("/tokenize", {"content": text})
     if not isinstance(tokens, dict) or tokens.get("tokens") != ids:
         raise Unavailable("the server tokenizer differs from the reference")

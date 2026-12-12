@@ -90,7 +90,7 @@ off. `kiln features` lists them, `kiln disable NAME` turns one off and
 | `tunnel` | `kiln start` opens no tunnel, as `KILN_NO_TUNNEL=1` does, and the board and TUI drop the tunnel's rows and the `l` and `t` keys. `kiln stop` still stops a tunnel left from before. |
 | `cursor` | No `kiln cursor`, no hint or `C` key, and starts and stops leave Cursor's settings as they are. Run `kiln cursor --off` first to give Cursor its own settings back. |
 | `selfupdate` | No daily check for a newer kiln, so no notice on the board and no `U` key. `kiln self-update` still runs when you type it. |
-| `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its quality check (`v`) or bandwidth estimate either. `tui` needs it. |
+| `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its fidelity check (`v`) or bandwidth estimate either. `tui` needs it. |
 | `tui` | No `kiln tui`; `kiln` with no command prints the status board. |
 
 Serving a model is never a feature: `kiln setup`, `kiln update`,
@@ -126,6 +126,48 @@ m  start with or without the MTP head   l  with or without the tunnel
 
 A download shows its progress at the bottom of Activity: each file's
 percentage, size, speed and time left, redrawn once a second.
+
+While a model serves, Activity becomes a dashboard: the server's log on
+the left, and numbers on the right, like these:
+
+```text
+IDLE   last reply 152 t/s
+▅▆▇▆▇█▇▆▅▇  last 10 replies
+prompt 1.1k t/s · first token 0.9 s
+MTP accepted 41%  (avg len 2.2)
+──────────────────────────────
+SESSION   up 1 h 12 m
+requests 41 · in 1.2M · out 86k
+CONTEXT ███░░░░░░░░░  61k / 233k
+GPU 97% · VRAM 29.4/32 GB · 412 W · 64°C
+all time requests 1.2k · in 48M · out 3.1M
+```
+
+- **Left:** the server's log as it is written, one readable line for each
+  step of a request, and nothing else. `v` shows the log as llama-server
+  wrote it.
+- **Right:** numbers only, never what a prompt or a reply said, so the
+  screen is safe to share. From the top: what the server is doing now,
+  the speed of the last 20 replies, the last prompt's speed and its
+  time to the first token, and how many of MTP's drafted tokens were
+  kept. Then this session's requests and tokens, how full the context
+  window is, the GPU's load, memory, power and temperature (NVIDIA
+  only), and one line for all time. When Activity is too short for all
+  of them, the all-time line goes first, then the GPU's, so the speeds
+  stay.
+- **Narrow terminals:** under 100 columns, `a` switches between the log
+  and the numbers.
+- **Other jobs:** a download, a benchmark or any other job still takes
+  Activity while it runs, progress bar included. Once it is done,
+  Activity goes back to the dashboard, and `a` shows the job's output
+  again. If the job fails, its output stays.
+
+All time is kept in `.kiln/usage.json`. It counts each request once,
+from the log. Requests served while kiln tui was closed are added the
+next time it opens, unless the server restarted in between, which
+starts a new log. "In" counts the prompt tokens the server worked
+through; tokens it reused from its prompt cache are not counted.
+Delete the file to start again from zero.
 
 `D` takes `d`'s place on the footer once a model is on disk. It lists
 the files it would delete and asks, with Cancel as the default, and
@@ -200,19 +242,21 @@ benchmark runs without the app:
 | `python scripts/bench.py --list` | the setups on this machine |
 | `python scripts/bench.py` | measure the ones `--list` marks |
 | `python scripts/bench.py base-nomtp` | or name them |
-| `python scripts/bench.py --quality` | include the on-device quality check |
+| `python scripts/bench.py --fidelity` | include the on-device fidelity check |
 | `python scripts/bench.py --report` | the last results, as markdown |
 
 `kiln bench` is a different tool. It sweeps quants, batch sizes and KV
 precision with llama-bench, which cannot run speculative decoding, so it
 does not show what MTP is worth.
 
-### On-device quality check
+### On-device fidelity check
 
-In the benchmark screen, press `v` to enable **Verify quality**, select
+In the benchmark screen, press `v` to enable **Verify fidelity**, select
 the setups to compare, then press `r`. Quick and thorough runs both
 support verification. Speed-only runs skip the extra inference. All
 requests go to the local server and the reference ships with kiln.
+`kiln quality` is a different check: the KL divergence of each
+Qwen3.8-27B quant against Q8_0.
 
 **Agreement** counts how often your setup and the stock model choose the
 same next token at 128 fixed prefixes. **Drift** estimates how much their
@@ -237,14 +281,14 @@ local checks for the same variant with their quant, MTP setting, context,
 speed and agreement. Kiln keeps up to 32 configurations on the same GPU
 in `kiln-benchmark.json`. The Qwen4 BF16 comparison took about seven
 seconds after model load on an RTX 5090. Laptop timing depends on the
-backend and offload. [Sample sources and measurement details](NOTES.md#published-bf16-quality-references)
+backend and offload. [Sample sources and measurement details](NOTES.md#published-bf16-fidelity-references)
 
 **Bandwidth estimate** compares measured MTP-off generation speed to
 the GPU's peak bandwidth divided by the weight bytes active per token.
 This models generation with the active weights on one GPU. KV-cache
 traffic, CPU offload and compute costs can substantially change actual
 performance. Unknown GPU configurations get the raw tokens per second.
-[Measurement details](NOTES.md#qwen4-quality-reference)
+[Measurement details](NOTES.md#qwen4-fidelity-reference)
 
 
 ---
@@ -384,9 +428,11 @@ docs/                  models, clients and reference pages, the changelog,
 | `features.py` / `config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, and its TUI keys. |
 | `tunnel.py` | The tunnel's facts for the TUI: whether `cloudflared` is installed, the tunnel's URL, why the last start had none. |
 | `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
-| `fidelity.py` | The benchmark's quality check (`bench --quality`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
+| `fidelity.py` | The benchmark's fidelity check (`bench --fidelity`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
 | `gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads (the benchmark's bandwidth estimate). In `kiln/backends/`. |
-| `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app. |
+| `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app, its Activity dashboard included. |
+| `usage.py` | The dashboard's numbers, in a shape any engine can produce: requests, tokens, speeds, MTP and context, for the session and for all time (`.kiln/usage.json`). In `kiln/core/`. |
+| `serverlog.py` | Reads llama-server's `server.log` as it is written, for the dashboard: each request's timings as usage events, and the readable log. In `kiln/backends/llamacpp/`. |
 
 **macOS and Linux** (`scripts/unix/`)
 

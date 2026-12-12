@@ -42,28 +42,51 @@ jobs:
           done < <(git ls-files '*.sh')
           exit $status
 
-      # Lints every .sh at error severity. shellcheck comes from apt, so its
-      # version is whatever Ubuntu ships.
+      # Lints every .sh at error severity. Use the image copy,
+      # falling back to apt when the image lacks ShellCheck.
       - name: ShellCheck
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq shellcheck
+          if ! command -v shellcheck; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
           # --external-sources lets it follow the sourced lib_*.sh files
           shellcheck --severity=error --external-sources $(git ls-files '*.sh')
 
   python:
-    name: Python ${{ matrix.python }} on ${{ matrix.os }}
+    name: Python ${{ matrix.python }} on ${{ matrix.os }}${{ matrix.suffix }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        # Each OS runs the tests on its own. Windows also runs the .bat
-        # front door, and macOS runs the shell libraries under the system
-        # bash 3.2.
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.12"]
+        # Each OS/Python pair runs every test. Split the slower platforms
+        # across runners. run_tests.py assigns new files to main by default.
         include:
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.12"
+            group: main
+          - os: macos-latest
+            python: "3.12"
+            group: git
+            suffix: " (git)"
+          - os: windows-latest
+            python: "3.12"
+            group: main
+          - os: windows-latest
+            python: "3.12"
+            group: native
+            suffix: " (native)"
+          - os: windows-latest
+            python: "3.12"
+            group: cli
+            suffix: " (cli)"
+          - os: windows-latest
+            python: "3.12"
+            group: git
+            suffix: " (git)"
           # 3.8 is the oldest Python the scripts promise. It runs on 22.04
           # because that is the runner image setup-python ships it for.
           - os: ubuntu-22.04
@@ -96,15 +119,16 @@ jobs:
       # tui.py asks for, so the TUI tests exercise the real app. Not on
       # 3.8: tui.py refuses anything older than 3.9.
       - name: Install Textual, at the version tui.py asks for
-        if: matrix.python != '3.8'
+        if: matrix.python != '3.8' && (!matrix.group || matrix.group == 'main')
         shell: bash
         run: |
           req=$(python -c "import sys; sys.path.insert(0, '.'); from kiln.features import tui; print(tui.REQUIREMENT)")
-          python -m pip install "$req"
+          python -m pip install --disable-pip-version-check --no-compile "$req"
 
       # Every script must still compile under this Python. On 3.8 this is
       # the check that holds the scripts to the syntax they promise.
       - name: Byte-compile every Python script
+        if: matrix.group == 'main' || !matrix.group
         shell: bash
         run: python -m py_compile $(git ls-files '*.py')
 
@@ -115,8 +139,8 @@ jobs:
       - name: Run every test file
         shell: bash
         env:
-          KILN_REQUIRE_TEXTUAL: ${{ matrix.python != '3.8' && '1' || '0' }}
-        run: python .github/scripts/run_tests.py
+          KILN_REQUIRE_TEXTUAL: ${{ matrix.python != '3.8' && (!matrix.group || matrix.group == 'main') && '1' || '0' }}
+        run: python .github/scripts/run_tests.py -j 8 --group "${{ matrix.group || 'all' }}"
 
       # kiln.bat is the Windows front door. These run it from cmd.exe the way
       # a Windows user does, through the root kiln.bat. The runner has no GPU,
@@ -125,7 +149,7 @@ jobs:
       # always() keeps them running when the test step above has failed, so
       # the front door is checked on every run.
       - name: kiln.bat help exits 0
-        if: always() && runner.os == 'Windows'
+        if: always() && matrix.group == 'native'
         shell: cmd
         timeout-minutes: 5
         run: |
@@ -133,7 +157,7 @@ jobs:
           if errorlevel 1 exit /b 1
 
       - name: kiln.bat status runs with no GPU
-        if: always() && runner.os == 'Windows'
+        if: always() && matrix.group == 'native'
         shell: cmd
         timeout-minutes: 5
         run: |

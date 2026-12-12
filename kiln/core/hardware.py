@@ -1050,6 +1050,55 @@ def detect_gpu():
     return 0, "", "unknown"
 
 
+# What the card is doing, for kiln tui's Activity dashboard, as
+# nvidia-smi names it and as gpu_now() hands it back.
+GPU_NOW = (("utilization.gpu", "util"), ("memory.used", "used_mib"),
+           ("memory.total", "total_mib"), ("power.draw", "watts"),
+           ("temperature.gpu", "temp"))
+
+
+def gpu_now(timeout=2):
+    """The NVIDIA card's load right now, from one nvidia-smi query: a
+    dict with whichever of util (%), used_mib, total_mib, watts and temp
+    (C) it reports. {} when the query failed or timed out, None with no
+    nvidia-smi here (no NVIDIA card, or a Mac): there is nothing to ask
+    again. Polled every few seconds, so without a console window of its
+    own on Windows, and never longer than timeout."""
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "--query-gpu=" + ",".join(q for q, _ in GPU_NOW),
+             "--format=csv,noheader,nounits"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            errors="replace", timeout=timeout,
+            creationflags=0x08000000 if os.name == "nt" else 0)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_gpu_now(out.stdout) if out.returncode == 0 else {}
+
+
+def parse_gpu_now(text):
+    """gpu_now's dict from nvidia-smi's CSV. A field the card does not
+    report ([N/A], [Not Supported]) is left out. With several cards, the
+    one detect_gpu sizes for: the most memory, the first of equals."""
+    best = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != len(GPU_NOW):
+            continue
+        got = {}
+        for (_, key), raw in zip(GPU_NOW, parts):
+            try:
+                got[key] = float(raw)
+            except ValueError:
+                pass
+        if got and (not best or got.get("total_mib", 0) > best.get("total_mib", 0)):
+            best = got
+    return best
+
+
 # Peak memory bandwidth (decimal GB/s) for identifiable configurations.
 # Match the complete device name so an unknown laptop, Ti or Max variant
 # never inherits a different chip's bandwidth.
@@ -1312,6 +1361,20 @@ def quant_of(fam, filename):
     Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf."""
     base = SPLIT_RE.sub(".gguf", os.path.basename(filename))
     return base[len(fam["prefix"]) + 1:-len(".gguf")]
+
+
+def served_quant(alias, filename):
+    """The quant a server serving alias was started with, from the name
+    of its weights file: Q4_K out of Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf
+    served as qwen4-35b-a3b. "" unless the file is one of that alias's
+    model's own quants."""
+    filename = filename or ""
+    fam = MODELS.get(family_of(filename))
+    if (not fam or fam["alias"] != alias
+            or not SPLIT_RE.sub(".gguf", filename).endswith(".gguf")):
+        return ""
+    quant = quant_of(fam, filename)
+    return quant if quant in dict(fam["quants"]) else ""
 
 
 def _combos(family_id):

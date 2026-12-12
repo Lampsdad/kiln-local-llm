@@ -3,7 +3,7 @@
 Find the setup that suits this machine by measuring it.
 
     bench.py --list                   the setups worth comparing here
-    bench.py [--quality] [--thorough] [ID ...]    measure them and print a table
+    bench.py [--fidelity] [--thorough] [ID ...]   measure them and print a table
 
 kiln tui drives this interactively. The command line is here for
 scripts, and for pasting results into a hardware report.
@@ -29,7 +29,7 @@ real requests are timed against it:
   MTP accept  the share of drafted tokens the model kept
   deep        (thorough) prefill and generation with 32K tokens of
               context, which is closer to what an agent loop sends
-  quality     for a model with a reference (fidelity.py): how often it
+  fidelity    for a model with a reference (fidelity.py): how often it
               picks the reference model's next token, and how far its
               predictions drift on the reference's short sample
   limit       the most tokens a second this card could write with this
@@ -105,7 +105,7 @@ DEPTHS = {
 }
 
 # Rough minutes per setup, for the estimate shown before a run: load
-# plus the requests. Load dominates and depends on the disk. The quality
+# plus the requests. Load dominates and depends on the disk. The fidelity
 # check, for a line with a reference, adds about 10 s on a desktop GPU.
 MINUTES = {"quick": 1.5, "thorough": 3.0}
 
@@ -339,11 +339,11 @@ class Runner:
                                          document["save_error"] says why not
     """
 
-    def __init__(self, ctl, chosen, depth="quick", emit=None, quality=False):
+    def __init__(self, ctl, chosen, depth="quick", emit=None, fidelity=False):
         self.ctl = ctl
         self.setups = list(chosen)
         self.depth = depth
-        self.quality = quality
+        self.fidelity = fidelity
         self.emit = emit or (lambda *a: None)
         self.results = []
         self._cancel = threading.Event()
@@ -446,8 +446,8 @@ class Runner:
             result["ctx"] = info.get("ctx", 0)
             result["vram_used_mib"] = vram_used_mib()
             result.update(self._requests(result["ctx"]))
-            if self.quality:
-                result.update(self._quality(setup))
+            if self.fidelity:
+                result.update(self._fidelity(setup))
             if not setup.mtp:
                 limit = speed_limit(setup.variant, setup.quant,
                                     hardware.detect_gpu()[1])
@@ -557,7 +557,7 @@ class Runner:
             out["deep_gen_tps"] = median([t.get("predicted_per_second")])
         return out
 
-    def _quality(self, setup):
+    def _fidelity(self, setup):
         """Score local predictions and retain speed results if verification is unavailable."""
         ref = fidelity.load(fidelity.line_of(setup.variant))
         if not ref:
@@ -572,7 +572,7 @@ class Runner:
 
         def step(i, n):
             if i % 16 == 0:
-                self._step("Quality: comparing with the reference (%d/%d)"
+                self._step("Fidelity: comparing with the reference (%d/%d)"
                            % (i, n))
         try:
             got = fidelity.score(post, ref, step)
@@ -717,19 +717,21 @@ def speeds(doc):
                     (doc.get("machine") or {}).get("llama_build"))
 
 
-def quality_key(r):
+def fidelity_key(r):
     score = r["fidelity"]
     return (r["variant"], r["quant"], bool(r.get("mtp")), r.get("ctx"),
             score.get("reference"), score.get("recorded"))
 
 
-def previous_quality(doc, results):
+def previous_fidelity(doc, results):
     """Earlier checks on this GPU for variants in the current run."""
     variants = {r.get("variant") for r in results}
-    current = {quality_key(r) for r in results if r.get("fidelity")}
+    current = {fidelity_key(r) for r in results if r.get("fidelity")}
     lines = []
+    # "quality_history" is the file's key from before the check was
+    # called fidelity; kept, so the checks already saved still show.
     for r in (doc or {}).get("quality_history", []):
-        if r["variant"] not in variants or quality_key(r) in current:
+        if r["variant"] not in variants or fidelity_key(r) in current:
             continue
         lines.append("%s · %s %s · MTP %s · %s context · %.1f t/s · "
                      "%.1f%% agreement with %s" % (
@@ -753,10 +755,10 @@ def document(results, depth):
     history = {}
     if (old.get("machine") or {}).get("gpu") == here.get("gpu"):
         kept = dict(speeds(old))
-        history = {quality_key(r): r for r in old.get("quality_history", [])}
+        history = {fidelity_key(r): r for r in old.get("quality_history", [])}
     for r in _stamped(results, when, here.get("llama_build")).values():
         if r.get("fidelity"):
-            key = quality_key(r)
+            key = fidelity_key(r)
             history.pop(key, None)
             history[key] = r
     # The same file can come back under another id: a setup's id names
@@ -818,7 +820,7 @@ def setup_title(r):
                           "MTP" if r.get("mtp") else "no MTP")
 
 
-def quality_text(r):
+def fidelity_text(r):
     """'91.2%' top-token agreement with the reference, or "" when unscored."""
     f = r.get("fidelity") or {}
     return "%.1f%%" % f["top1"] if f.get("top1") is not None else ""
@@ -831,8 +833,8 @@ def limit_pct(r):
     return None
 
 
-def quality_notes(results):
-    """What the quality and limit columns are measured against, for the
+def fidelity_notes(results):
+    """What the agreement and limit columns are measured against, for the
     lines and cards in these results."""
     notes = []
     for r in results:
@@ -847,7 +849,7 @@ def quality_notes(results):
                 notes.append("%s catalog baseline: %.1f%% agreement, drift %.4f"
                              % (setup_title(r), f["expected"], f["expected_drift"]))
         elif r.get("fidelity_error"):
-            notes.append("%s: quality unavailable (%s)" % (setup_title(r),
+            notes.append("%s: fidelity unavailable (%s)" % (setup_title(r),
                                                           r["fidelity_error"]))
     if any(limit_pct(r) is not None for r in results):
         notes.append("Bandwidth estimate uses peak GPU bandwidth divided by active weight "
@@ -880,15 +882,15 @@ def report(doc, uncensored=False, line="qwen"):
             _num(r.get("prefill_tps")), _num(r.get("gen_tps"), "%.1f"),
             _num(limit_pct(r), "%.0f%%"),
             _num(r.get("accept_pct"), "%.0f%%"),
-            "%s, drift %.4f" % (quality_text(r), f["kld"]) if f else "-",
+            "%s, drift %.4f" % (fidelity_text(r), f["kld"]) if f else "-",
             _num(r.get("deep_gen_tps"), "%.1f"),
             _num((r.get("vram_used_mib") or 0) / 1024 or None, "%.1f GB")))
-    notes = quality_notes(doc["results"])
+    notes = fidelity_notes(doc["results"])
     if notes:
         lines += [""] + [n + "." for n in notes]
-    previous = previous_quality(doc, doc["results"])
+    previous = previous_fidelity(doc, doc["results"])
     if previous:
-        lines += ["", "Earlier quality checks on this GPU", ""] + previous
+        lines += ["", "Earlier fidelity checks on this GPU", ""] + previous
     rec = recommend(doc["results"], uncensored=uncensored, line=line)
     if rec:
         lines += ["", "Pick: %s -- %s." % (setup_title(rec["pick"]),
@@ -918,7 +920,7 @@ def main(argv=None):
                    help="more runs, plus a 32K-token deep-context test")
     p.add_argument("--report", action="store_true",
                    help="print the last results as markdown")
-    p.add_argument("--quality", action="store_true",
+    p.add_argument("--fidelity", action="store_true",
                    help="also compare supported setups with their recorded reference")
     args = p.parse_args(argv)
 
@@ -966,7 +968,7 @@ def main(argv=None):
         elif kind == "result" and a[0].get("error"):
             print("  failed: " + a[0]["error"])
 
-    runner = Runner(ctl, chosen, depth, emit, quality=args.quality)
+    runner = Runner(ctl, chosen, depth, emit, fidelity=args.fidelity)
     interrupted = False
     try:
         doc = runner.run()

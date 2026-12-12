@@ -21,10 +21,11 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
+
+from http_fixture import start_server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
@@ -103,8 +104,7 @@ class Base(unittest.TestCase):
         with open(os.path.join(repo, "api_key.txt"), "w") as fh:
             fh.write(KEY)
 
-        self.srv = HTTPServer(("127.0.0.1", 0), FakeLlama)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.srv = start_server(FakeLlama)
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
 

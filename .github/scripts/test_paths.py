@@ -25,8 +25,9 @@ sys.dont_write_bytecode = True
 # it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
 import kiln.__main__ as entry  # noqa: E402
+from kiln.backends.llamacpp import serverlog  # noqa: E402
 from kiln.core import (config, control, download, hardware,  # noqa: E402
-                       paths, plan, platform, server)
+                       paths, plan, platform, server, usage)
 from kiln.features import bench, cursor, selfupdate, tui, tunnel  # noqa: E402
 
 
@@ -43,7 +44,7 @@ class Root(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "kiln.sh")))
         self.assertTrue(os.path.isfile(os.path.join(ROOT, "kiln.bat")))
         for mod in (paths, control, download, hardware, platform, bench,
-                    cursor, selfupdate, tui, tunnel, config):
+                    cursor, selfupdate, tui, tunnel, config, serverlog):
             with self.subTest(mod.__name__):
                 self.assertEqual(norm(mod.ROOT), norm(ROOT))
 
@@ -62,6 +63,8 @@ class Root(unittest.TestCase):
                 ("tunnel.TUNNEL_ERROR", tunnel.TUNNEL_ERROR,
                  (".kiln", "tunnel-error")),
                 ("config.PATH", config.PATH, (".kiln", "config.json")),
+                ("usage.PATH", usage.PATH, (".kiln", "usage.json")),
+                ("serverlog.LOG", serverlog.LOG, ("server.log",)),
                 ("tui.VENV's folder", os.path.dirname(tui.VENV), (".kiln",)),
                 ("bench.RESULTS_FILE", bench.RESULTS_FILE,
                  ("kiln-benchmark.json",))):

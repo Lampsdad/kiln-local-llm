@@ -6,6 +6,7 @@ client configs, so a test patches server.KEY_FILE and server.PORT.
 """
 import http.client
 import json
+import ntpath
 import socket
 import urllib.error
 import urllib.request
@@ -96,7 +97,9 @@ def forget(base):
 
 def probe(base, key):
     """What answers at base (ending /v1): None if it is not llama-server,
-    else a dict with "auth" and, when authorised, "alias", "ctx", "vision".
+    else a dict with "auth" and, when authorised, "alias", "ctx", "vision"
+    and "model_file", the name of the weights file it was started with
+    ("" when it does not say).
 
     Checking the response rather than the port is the point: anything can
     be listening on 8080 -- a docker container, another dev server -- and
@@ -127,7 +130,8 @@ def probe(base, key):
     status, body = get(root + "/props", key)
     if status == 401:
         return {"auth": False}
-    info = {"auth": True, "alias": alias, "ctx": 0, "vision": False}
+    info = {"auth": True, "alias": alias, "ctx": 0, "vision": False,
+            "model_file": ""}
     props = parse_json(body) if status == 200 else None
     if isinstance(props, dict):
         gen = props.get("default_generation_settings")
@@ -139,6 +143,12 @@ def probe(base, key):
         modalities = props.get("modalities")
         if isinstance(modalities, dict):
             info["vision"] = bool(modalities.get("vision"))
+        # The path it was given, which says the quant (control.py). Only
+        # the name: a Windows server's path has backslashes, and ntpath
+        # splits on both.
+        path = props.get("model_path")
+        if isinstance(path, str):
+            info["model_file"] = ntpath.basename(path)
     return info
 
 

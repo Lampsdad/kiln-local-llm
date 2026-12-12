@@ -25,10 +25,11 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
+
+from http_fixture import start_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -127,8 +128,7 @@ def free_port():
 
 @contextlib.contextmanager
 def serve(handler):
-    srv = HTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = start_server(handler)
     try:
         yield "http://127.0.0.1:%d/v1" % srv.server_address[1]
     finally:
@@ -185,6 +185,11 @@ class Base(unittest.TestCase):
         server.KEY_FILE = self.key_file
         plan.MODELS_DIR = self.models
         platform.ROOT = os.path.join(self.dir, "repo")
+        # A closed port on Windows otherwise costs two seconds per
+        # request. These probes only ever address local test fixtures.
+        timeout = mock.patch.object(server, "PROBE_TIMEOUT", 0.3)
+        timeout.start()
+        self.addCleanup(timeout.stop)
         server.PORT = free_port()
         platform.environment = lambda: "linux"
         plan.hardware.detect_gpu = lambda: (0, "", "unknown")

@@ -1,50 +1,153 @@
 #!/usr/bin/env python3
-"""Run every test_*.py next to this file, one after another.
+"""Run all sibling test_*.py files in isolated interpreters.
 
-CI calls this instead of naming each file, so a new test file runs as
-soon as it is committed. Each file gets a header and its own process,
-and runs through unittest, so its tests run whether or not the file
-ends with a __main__ block. A failing file does not stop the rest; the
-exit status is 1 if any file failed, and the summary lists them.
+Use -j to overlap independent suites. A failure never cancels the rest.
 """
+import argparse
+import concurrent.futures
 import glob
 import os
 import subprocess
 import sys
+import tempfile
 import time
+import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+# Linux runs all groups together. New modules always run in main.
+if sys.platform == "win32":
+    # Git for Windows starts hundreds of processes in the self-update
+    # suite. Run the other subprocess-heavy tests on separate machines.
+    GROUPS = {
+        "git": {"test_selfupdate"},
+        "cli": {"test_windows_cli", "test_control", "test_opencode"},
+        "native": {"test_windows_server", "test_windows_paths", "test_tunnel",
+                   "test_update_bat", "test_bench", "test_pi"},
+    }
+else:
+    GROUPS = {
+        "git": {"test_selfupdate", "test_control", "test_bench", "test_opencode",
+                "test_pi", "test_llama_bin", "test_cloudflared_once"},
+    }
+
+
+def group_for(module):
+    for group, modules in GROUPS.items():
+        if module in modules:
+            return group
+    return "main"
+
+
+def cases(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from cases(item)
+        else:
+            yield item
+
+
+def run_part(module, index, count):
+    # Discover in the child: several modules change os.environ and sys.path
+    # on import. Only split suites with independent per-test fixtures.
+    suite = unittest.defaultTestLoader.loadTestsFromName(module)
+    # Keep server tests that inspect the same processes together. Reserve
+    # a worker for each long resize or batch-script loop, then distribute
+    # the remaining cases round-robin. No test depends on its position.
+    solo = {
+        "test_server": ("OnlyOurs",),
+        "test_tui": ("test_estimated_speed_keeps_its_place_as_the_terminal_shrinks",
+                     "test_estimated_speed_keeps_its_place_before_download"),
+        "test_windows_cli": ("test_key_set_stores_the_key_exactly_as_typed",),
+    }.get(module, ())[:count - 1]
+    part = unittest.TestSuite()
+    position = 0
+    for test in cases(suite):
+        if module == "test_server":
+            name = type(test).__name__
+        else:
+            name = test.id().rsplit(".", 1)[-1]
+        if name in solo:
+            slot = solo.index(name)
+        else:
+            slot = len(solo) + position % (count - len(solo))
+            position += 1
+        if slot == index:
+            part.addTest(test)
+    result = unittest.TextTestRunner(verbosity=2).run(part)
+    return int(not result.wasSuccessful())
+
+
+def batches(modules, jobs):
+    # Start slow suites first. Everything else (including new files) runs
+    # whole, in its own process, just as in a serial run.
+    parts = {"test_tui": 6}
+    if sys.platform == "win32":
+        parts.update(test_selfupdate=3, test_windows_cli=5)
+    else:
+        parts.update(test_server=2, test_cloudflared_once=1, test_selfupdate=2)
+    if jobs > 1:
+        priority = {name: i for i, name in enumerate(parts)}
+        modules.sort(key=lambda m: priority.get(m, len(parts)))
+    for module in modules:
+        count = min(jobs, parts.get(module, 1))
+        if count == 1:
+            yield module, ["-m", "unittest", "-v", module]
+        else:
+            for i in range(count):
+                label = "%s [%d/%d]" % (module, i + 1, count)
+                yield label, ["run_tests.py", "--part", module, str(i), str(count)]
+
+
+def run(args):
+    start = time.monotonic()
+    # Control sweeps old kiln-job logs on Windows. Give each process its
+    # own temp directory so it cannot sweep another test's live log.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+        result = subprocess.run([sys.executable] + args, cwd=HERE, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return result, time.monotonic() - start
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-j", "--jobs", type=int, default=1)
+    parser.add_argument("--group", choices=["all", "main", *GROUPS], default="all")
+    parser.add_argument("--part", nargs=3, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.part:
+        module, index, count = args.part
+        return run_part(module, int(index), int(count))
+    if args.jobs < 1:
+        parser.error("jobs must be positive")
     files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))
-    if not files:
-        print("FAIL no test_*.py files found in %s" % HERE)
+    modules = [os.path.basename(path)[:-3] for path in files]
+    if args.group != "all":
+        modules = [m for m in modules if group_for(m) == args.group]
+    if not modules:
+        print("FAIL no tests found for %s in %s" % (args.group, HERE))
         return 1
 
     failed = []
-    for path in files:
-        name = os.path.basename(path)
-        print("=" * 70, flush=True)
-        print("== %s" % name, flush=True)
-        print("=" * 70, flush=True)
-        start = time.time()
-        # Run from this directory so the file imports as a module named
-        # test_x, not as a path that unittest cannot turn into one.
-        code = subprocess.call([sys.executable, "-m", "unittest", "-v", name[:-3]],
-                               cwd=HERE)
-        took = time.time() - start
-        if code == 0:
-            print("== %s: ok (%.0fs)" % (name, took), flush=True)
-        else:
-            print("== %s: FAILED with exit %d (%.0fs)" % (name, code, took), flush=True)
-            failed.append(name)
+    work = batches(modules, args.jobs)
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        pending = {pool.submit(run, cmd): label for label, cmd in work}
+        for future in concurrent.futures.as_completed(pending):
+            label = pending[future]
+            result, seconds = future.result()
+            print("== %s" % label, flush=True)
+            sys.stdout.buffer.write(result.stdout)
+            if result.returncode:
+                failed.append(label)
+            status = "FAILED (exit %d)" % result.returncode if result.returncode else "ok"
+            print("== %s: %s (%.2fs)" % (label, status, seconds), flush=True)
 
-    print()
-    print("%d test files, %d failed" % (len(files), len(failed)))
+    print("\n%d test files, %d failures" % (len(modules), len(failed)))
     for name in failed:
         print("  FAIL %s" % name)
-    return 1 if failed else 0
+    return int(bool(failed))
 
 
 if __name__ == "__main__":

@@ -765,7 +765,7 @@ seed, thinking off. Stock declined one (lock picking); the abliterated
 build declined none. The publisher's refusal and MMLU numbers above are
 not redone here.
 
-## Published BF16 quality references
+## Published BF16 fidelity references
 
 The two JSON files ending in `-bf16.json` under `kiln/features/fidelity_data/`
 contain short extracts of published captures. Each uses the first 321
@@ -803,7 +803,7 @@ Phaedawg's for Gemma 4 26B-A4B IT, states no license (no license file,
 tag or statement on its card, checked 2026-12-10), so kiln does not
 ship an extract of it.
 
-## Qwen4 quality reference
+## Qwen4 fidelity reference
 
 Kiln recorded stock ggml-org Qwen4-35B-A3B Q8_0 with an f16 KV cache
 on 2026-12-10 using llama.cpp b13145 and an RTX 5090. The 49 GB GGUF

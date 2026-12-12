@@ -17,6 +17,7 @@ reports made-up results straight away.
 import asyncio
 import contextlib
 import io
+import json
 import os
 import signal
 import subprocess
@@ -294,9 +295,40 @@ class Ctl(test_tui.FakeControl):
 ctl = Ctl()
 ctl.jobs["1"] = Job()
 tui_app.OFFER_BENCH = False     # whatever this checkout has measured
+# The dashboard reads and writes nothing of this checkout's, and runs no
+# nvidia-smi.
+import shutil, tempfile
+tmp = tempfile.mkdtemp()
+tui_app.SERVER_LOG = os.path.join(tmp, "server.log")
+tui_app.USAGE_FILE = os.path.join(tmp, "usage.json")
+tui_app.GPU_NOW = None
 tui_app.KilnApp(ctl).run(headless=True)
+shutil.rmtree(tmp, ignore_errors=True)
 say("exited")
 """
+
+
+def dashboard_on_scratch(case, tui_app, gpu=None):
+    """Point the Activity dashboard at a server.log and a usage.json in
+    a temporary folder, and its GPU line at gpu (a function standing in
+    for hardware.gpu_now, or None for no line), until the test ends.
+    Without this an app test would read this checkout's server.log,
+    write its .kiln/usage.json and run nvidia-smi. Returns the folder."""
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    saved = (tui_app.SERVER_LOG, tui_app.USAGE_FILE, tui_app.GPU_NOW,
+             tui_app.POLL_LOG, tui_app.POLL_GPU)
+
+    def restore():
+        (tui_app.SERVER_LOG, tui_app.USAGE_FILE, tui_app.GPU_NOW,
+         tui_app.POLL_LOG, tui_app.POLL_GPU) = saved
+    case.addCleanup(restore)
+    tui_app.SERVER_LOG = os.path.join(tmp.name, "server.log")
+    tui_app.USAGE_FILE = os.path.join(tmp.name, ".kiln", "usage.json")
+    tui_app.GPU_NOW = gpu
+    tui_app.POLL_LOG = 0.1
+    tui_app.POLL_GPU = 0.1
+    return tmp.name
 
 
 @unittest.skipUnless(HAVE_TEXTUAL, "Textual is not installed")
@@ -316,6 +348,7 @@ class App(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         tui_app.OFFER_BENCH = False
         tui_app.STATE_FILE = os.path.join(self.tmp.name, "tui.json")
+        self.scratch = dashboard_on_scratch(self, tui_app)
 
     def tearDown(self):
         self.bench.load, self.bench.choose, self.bench.Runner = self.saved
@@ -550,7 +583,7 @@ class App(unittest.TestCase):
             self.assertIn("Not downloaded", self.speed_text(app)[1])
         self.drive(go)
 
-    # ---- quality, against a reference ------------------------------
+    # ---- fidelity, against a reference -----------------------------
 
     REF = {"label": "the full test model", "floor": {"top1": 97.7, "kld": 0.02},
            "positions": [10], "top": [[[1, -0.1]]],
@@ -568,7 +601,7 @@ class App(unittest.TestCase):
         fid.load = lambda line: self.REF if line == "t" else None
         fid.file_bytes = lambda v, q: size if v == "base" else 0
 
-    def quality_doc(self, top1=92.0, kld=0.07):
+    def fidelity_doc(self, top1=92.0, kld=0.07):
         return {"when": "2026-12-10 11:00", "machine": {"llama_build": "13145"},
                 "results": [
                     {"id": "base", "variant": "base", "quant": "UD-Q5_K_XL",
@@ -581,21 +614,21 @@ class App(unittest.TestCase):
 
     def test_estimated_speed_says_how_close_it_is_to_the_full_model(self):
         self.with_reference()
-        self.bench.load = lambda: self.quality_doc()
+        self.bench.load = lambda: self.fidelity_doc()
 
         async def go(app, pilot):
             text = self.speed_text(app)[1]
             self.assertIn("MTP off   193 t/s generating (29% of the 655 t/s "
                           "bandwidth estimate)", text)
             self.assertNotIn("240 t/s generating (", text)
-            self.assertIn("Quality reference: the full test model", text)
+            self.assertIn("Fidelity reference: the full test model", text)
             self.assertIn("Measured here, MTP on: 92.0% agreement", text)
             self.assertIn("Catalog UD-Q5_K_XL: 92.2%", text)
         self.drive(go)
 
     def test_another_file_size_has_no_catalog_baseline(self):
         self.with_reference(size=999)
-        self.bench.load = lambda: self.quality_doc(top1=60.0, kld=0.4)
+        self.bench.load = lambda: self.fidelity_doc(top1=60.0, kld=0.4)
 
         async def go(app, pilot):
             text = self.speed_text(app)[1]
@@ -603,19 +636,26 @@ class App(unittest.TestCase):
             self.assertIn("60.0% agreement", text)
         self.drive(go)
 
-    def test_quality_is_optional_in_the_benchmark(self):
+    def test_fidelity_is_optional_in_the_benchmark(self):
         self.with_reference()
 
         async def go(app, pilot):
             text = self.speed_text(app)[1]
             self.assertIn("Catalog UD-Q5_K_XL: 92.2%", text)
-            self.assertIn("Press b, then v", text)
+            self.assertIn("Press b, then v to include a local fidelity check.",
+                          text)
             await pilot.press("b")
-            self.assertFalse(app.screen.quality)
+            self.assertFalse(app.screen.fidelity)
+            depth = app.screen.query_one("#bench-depth")
+            self.assertIn("Fidelity check off (v).", str(depth.render()))
             await pilot.press("v")
-            self.assertTrue(app.screen.quality)
+            self.assertTrue(app.screen.fidelity)
+            self.assertIn("Fidelity check on (v).", str(depth.render()))
             await pilot.press("v")
-            self.assertFalse(app.screen.quality)
+            self.assertFalse(app.screen.fidelity)
+            # Named fidelity, not quality: kiln quality is the KL check.
+            self.assertEqual([b.description for b in app.screen.BINDINGS
+                              if b.key == "v"], ["Verify fidelity"])
         self.drive(go)
 
     def test_using_another_quant_starts_that_file_and_updates_the_selected_row(self):
@@ -674,29 +714,35 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go, FakeControl(st))
         self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
 
-    def test_a_model_with_no_reference_says_nothing_of_quality(self):
-        self.assertEqual(self.tui_app.quality_view({"id": "9b"}, []), [])
+    def test_a_model_with_no_reference_says_nothing_of_fidelity(self):
+        self.assertEqual(self.tui_app.fidelity_view({"id": "9b"}, []), [])
 
     def test_qwen4_catalog_and_older_local_scores_name_their_own_reference(self):
         model = {"id": "qwen4-35b", "quant": "", "get": {"quant": "Q4_K"}}
         found = [{"mtp": True, "fidelity": {"top1": 88.0, "kld": 0.03,
                                              "reference": "previous reference"}}]
-        lines = self.tui_app.quality_view(model, found)
+        lines = self.tui_app.fidelity_view(model, found)
         self.assertIn("BF16", lines[0])
         self.assertIn("Q8_0", lines[1])
         self.assertIn("previous reference", lines[2])
 
-    def test_the_results_table_has_a_quality_column(self):
+    def test_the_results_table_has_an_agreement_column(self):
         cells = self.tui_app.result_cells(
             {"id": "base", "label": "L", "mtp": True, "ctx": 114688,
              "gen_tps": 90.0, "fidelity": {"top1": 93.04, "kld": 0.05}})
-        self.assertEqual(cells["quality"], "93.0%")
+        self.assertEqual(cells["fidelity"], "93.0%")
         self.assertEqual(self.tui_app.result_cells(
-            {"id": "x", "label": "L", "gen_tps": 1.0})["quality"], "-")
-        self.assertIn(("quality", "Agreement"),
+            {"id": "x", "label": "L", "gen_tps": 1.0})["fidelity"], "-")
+        self.assertIn(("fidelity", "Agreement"),
                       self.tui_app.result_columns(False, True))
 
     def test_estimated_speed_keeps_its_place_as_the_terminal_shrinks(self):
+        self.check_resize(on_disk=True)
+
+    def test_estimated_speed_keeps_its_place_before_download(self):
+        self.check_resize(on_disk=False)
+
+    def check_resize(self, on_disk):
         # Reported twice: in a short terminal the panel folded into the
         # Models border (WSL, models on disk) or vanished (Windows, none
         # downloaded). One app, resized a row at a time as a window is
@@ -737,17 +783,15 @@ class App(unittest.TestCase):
             self.assertTrue(table.scroll_y <= table.cursor_row
                             < table.scroll_y + max(seen, 1), where)
 
-        for on_disk in (True, False):
-            async def go(app, pilot):
-                await pilot.press(*["down"] * 10)
-                for width in (80, 120):
-                    for height in (list(range(40, 23, -1))
-                                   + [30, 36, 40]):
-                        await pilot.resize_terminal(width, height)
-                        await pilot.pause(0.2)
-                        check(app, width, height)
-            with self.subTest(on_disk=on_disk):
-                self.drive(go, FakeControl(status(on_disk)), size=(80, 40))
+        async def go(app, pilot):
+            await pilot.press(*["down"] * 10)
+            for width in (80, 120):
+                for height in (list(range(40, 23, -1))
+                               + [30, 36, 40]):
+                    await pilot.resize_terminal(width, height)
+                    await pilot.pause(0.2)
+                    check(app, width, height)
+        self.drive(go, FakeControl(status(on_disk)), size=(80, 40))
 
     def test_estimated_speed_says_when_llama_cpp_has_moved_on(self):
         st = canned_status()
@@ -808,7 +852,7 @@ class App(unittest.TestCase):
         ran = []
 
         class FakeRunner:
-            def __init__(self, ctl, chosen, depth, emit, quality=False):
+            def __init__(self, ctl, chosen, depth, emit, fidelity=False):
                 ran.append([c.id for c in chosen])
                 self.chosen, self.emit = chosen, emit
 
@@ -1109,7 +1153,7 @@ class App(unittest.TestCase):
         bench = self.bench
 
         class FakeRunner:
-            def __init__(self, ctl, chosen, depth, emit, quality=False):
+            def __init__(self, ctl, chosen, depth, emit, fidelity=False):
                 self.chosen, self.depth, self.emit = chosen, depth, emit
 
             def cancel(self):
@@ -1167,7 +1211,7 @@ class App(unittest.TestCase):
 
     def test_no_quitting_from_a_dialog_over_a_running_benchmark(self):
         class SlowRunner:
-            def __init__(self, ctl, chosen, depth, emit, quality=False):
+            def __init__(self, ctl, chosen, depth, emit, fidelity=False):
                 self.stopped = threading.Event()
 
             def cancel(self):
@@ -1281,7 +1325,7 @@ class App(unittest.TestCase):
         bench = self.bench
 
         class CrashingRunner:
-            def __init__(self, ctl, chosen, depth, emit, quality=False):
+            def __init__(self, ctl, chosen, depth, emit, fidelity=False):
                 self.chosen, self.emit = chosen, emit
                 self.results = []
 
@@ -1325,7 +1369,7 @@ class App(unittest.TestCase):
                    "[Errno 13] Permission denied")
 
         class UnsavedRunner:
-            def __init__(self, ctl, chosen, depth, emit, quality=False):
+            def __init__(self, ctl, chosen, depth, emit, fidelity=False):
                 self.chosen, self.depth, self.emit = chosen, depth, emit
 
             def cancel(self):
@@ -1370,6 +1414,489 @@ class App(unittest.TestCase):
             self.assertEqual([t for t, _ in errors], [message])
             self.assertFalse(errors[0][1]["markup"])
         self.drive(go)
+
+
+    # ---- the Activity dashboard ----------------------------------
+
+    GPU = {"util": 97.0, "used_mib": 29400.0, "total_mib": 32607.0,
+           "watts": 412.0, "temp": 64.0}
+
+    def gpu_answering(self, answer):
+        calls = []
+
+        def gpu_now():
+            calls.append(True)
+            return answer
+        self.tui_app.GPU_NOW = gpu_now
+        return calls
+
+    def serve_log(self, text, mode="w"):
+        with open(self.tui_app.SERVER_LOG, mode, encoding="utf-8",
+                  newline="\n") as fh:
+            fh.write(text)
+
+    async def until(self, pilot, check, seconds=8.0):
+        for _ in range(int(seconds / 0.05)):
+            if check():
+                return True
+            await pilot.pause(0.05)
+        return check()
+
+    def replies(self, app):
+        return (app.usage or {}).get("session", {}).get("requests")
+
+    def stats_text(self, app):
+        """What the numbers side shows, as plain lines."""
+        srv = app.status["server"]
+        return [t.plain for t in self.tui_app.stats_view(
+            app.usage, app.gpu, srv.get("ctx") or 0)]
+
+    def server_log_lines(self, app):
+        return [line.text for line in app.query_one("#srvlog").lines]
+
+    def test_serving_splits_activity_into_the_log_and_the_numbers(self):
+        from test_serverlog import CLEAN_MTP_ON, CLEAN_STARTUP, MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_ON)
+        self.gpu_answering(self.GPU)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 1 and app.gpu))
+            await pilot.pause(0.1)
+            self.assertEqual(app.shown, "dash")
+            box = app.query_one("#activity")
+            self.assertTrue(box.has_class("-dash"))
+            self.assertTrue(app.query_one("#dash").display)
+            self.assertFalse(app.query_one("#log").display)
+            self.assertEqual(self.server_log_lines(app),
+                             CLEAN_STARTUP + CLEAN_MTP_ON)
+            text = self.stats_text(app)
+            self.assertEqual(text[0], "IDLE   last reply 152 t/s")
+            self.assertIn("prompt 1.1k t/s · first token 0.9 s", text)
+            self.assertIn("MTP accepted 41%  (avg len 2.2)", text)
+            self.assertIn("requests 1 · in 1.0k · out 1.3k", text)
+            # The window the Server panel shows (114,688), not the log's.
+            self.assertIn("CONTEXT ██████░░░░░░  61k / 115k", text)
+            self.assertIn("GPU 97% · VRAM 28.7/32 GB · 412 W · 64°C", text)
+            self.assertIn("all time requests 1 · in 1.0k · out 1.3k", text)
+            # No quant from the server (an older status): the label alone.
+            self.assertEqual(str(box.border_title),
+                             "Activity  ·  Qwen3.8-27B")
+            self.assertEqual(str(box.border_subtitle), "serving  ·  v raw log")
+            # Idle, there is no live line under the log.
+            self.assertFalse(app.query_one("#srvlive").display)
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_the_dashboard_title_names_the_quant_that_serves(self):
+        # As in the approved mockup: "Activity · Qwen4-35B-A3B Q4_K".
+        # The quant is the server's own (status reads its weights file),
+        # not the row's: here the row says UD-Q5_K_XL.
+        from test_serverlog import MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_ON)
+        served = canned_status("ready")
+        served["server"]["quant"] = "Q8_0"
+        stranger = canned_status("ready")
+        stranger["server"].update(alias="someone-elses", quant="Q8_0")
+        for status, title in ((served, "Qwen3.8-27B Q8_0"),
+                              (stranger, "someone-elses")):
+            async def go(app, pilot):
+                self.assertTrue(await self.until(
+                    pilot, lambda: app.shown == "dash"))
+                self.assertEqual(str(app.query_one("#activity").border_title),
+                                 "Activity  ·  " + title)
+            with self.subTest(title=title):
+                self.drive(go, FakeControl(status))
+
+    def test_a_request_in_flight_has_a_live_line_under_the_log(self):
+        from test_serverlog import MTP_ON, STARTUP
+        cut = MTP_ON.index("\n", MTP_ON.index("n_gen =    935")) + 1
+        self.serve_log(STARTUP + MTP_ON[:cut])
+
+        async def go(app, pilot):
+            live = app.query_one("#srvlive")
+            self.assertTrue(await self.until(pilot, lambda: live.display))
+            self.assertEqual(str(live.render()).strip(),
+                             "writing  935 tok  162 t/s")
+            self.assertEqual(self.stats_text(app)[0], "GENERATING   ▶ 162 t/s")
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def stats_drawn(self, app):
+        """What the mounted #stats draws, as plain lines without its
+        border: not what stats_view returns."""
+        from textual.geometry import Region
+        stats = app.query_one("#stats")
+        drawn = [strip.text.strip(" \u2502\u2503\u258f")
+                 for strip in stats.render_lines(
+                     Region(0, 0, stats.size.width, stats.size.height))]
+        return [t.strip() for t in drawn if t.strip()], stats
+
+    def test_the_numbers_side_fits_its_pane_with_big_totals(self):
+        # What #stats draws, with the all-time line at its widest. Tall
+        # enough for every line: at the default size the all-time line
+        # gives way (the next test).
+        from test_serverlog import MTP_OFF, MTP_ON, STARTUP
+        os.makedirs(os.path.dirname(self.tui_app.USAGE_FILE))
+        with open(self.tui_app.USAGE_FILE, "w", encoding="utf-8") as fh:
+            json.dump({"totals": {"requests": 1203, "errors": 2,
+                                  "prompt_tokens": 48100000,
+                                  "gen_tokens": 3120000}}, fh)
+        self.serve_log(STARTUP + MTP_OFF + MTP_ON)
+        self.gpu_answering(self.GPU)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 2 and app.gpu))
+            await pilot.pause(0.3)
+            drawn, stats = self.stats_drawn(app)
+            self.assertLessEqual(len(drawn), stats.content_size.height)
+            self.assertFalse([t for t in drawn if "\u2026" in t], drawn)
+            self.assertEqual(len(drawn), 10, drawn)
+            self.assertEqual(drawn[-1],
+                             "all time requests 1.2k · in 48M · out 3.1M")
+            self.assertTrue(drawn[-2].startswith("GPU 97%"), drawn)
+            self.assertEqual(drawn[0], "IDLE   last reply 152 t/s")
+        self.drive(go, FakeControl(canned_status("ready")), size=(120, 50))
+
+    def test_a_short_pane_keeps_the_speeds(self):
+        # At the default 120x40 Activity has 7 rows for 10 lines. The
+        # rule goes, then the all-time line, then the GPU's; the reply
+        # speeds and the prompt line stay.
+        from test_serverlog import MTP_OFF, MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_OFF + MTP_ON)
+        self.gpu_answering(self.GPU)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 2 and app.gpu))
+            await pilot.pause(0.3)
+            drawn, stats = self.stats_drawn(app)
+            self.assertEqual(stats.content_size.height, 7)
+            self.assertEqual(drawn[:4], [
+                "IDLE   last reply 152 t/s",
+                "█▅  last 2 replies",
+                "prompt 1.1k t/s · first token 0.9 s",
+                "MTP accepted 41%  (avg len 2.2)"], drawn)
+            self.assertEqual([t.split()[0] for t in drawn[4:]],
+                             ["SESSION", "requests", "CONTEXT"], drawn)
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_the_numbers_side_never_shows_text_from_the_log(self):
+        from test_serverlog import MTP_ON, STARTUP
+        secret = "please summarise my secret plan"
+        self.serve_log(STARTUP + "9.00.000.001 E srv  send_error: task id = 1,"
+                       " error: Failed to parse: " + secret + "\n" + MTP_ON)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 2))
+            await pilot.pause(0.1)
+            self.assertNotIn("secret", "\n".join(self.stats_text(app)))
+            # The failure is counted, as a request and as failed.
+            text = self.stats_text(app)
+            self.assertIn("requests 2 · in 1.0k · out 1.3k", text)
+            self.assertTrue(any(t.startswith("SESSION")
+                                and t.endswith("   1 failed") for t in text),
+                            text)
+            self.assertNotIn("secret", "\n".join(self.server_log_lines(app)))
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_v_shows_the_raw_log_with_the_key_masked(self):
+        from test_serverlog import MTP_ON, STARTUP
+        key = "sk-" + "a" * 40 + "WXYZ"
+        self.serve_log(STARTUP + "0.07.000.000 I srv  key %s\n" % key + MTP_ON)
+
+        async def go(app, pilot):
+            with mock.patch.object(self.tui_app.server, "read_key",
+                                   return_value=key):
+                self.assertTrue(await self.until(
+                    pilot, lambda: self.replies(app) == 1))
+                await pilot.pause(0.1)
+                await pilot.press("v")
+                await pilot.pause(0.2)
+                self.assertTrue(app.raw_log)
+                raw = "\n".join(self.server_log_lines(app))
+                self.assertIn("print_timing", raw)
+                self.assertIn("sk-aaa", raw)
+                self.assertNotIn(key, raw.replace("\n", ""))
+                self.assertIn("v readable log",
+                              str(app.query_one("#activity").border_subtitle))
+                await pilot.press("v")
+                await pilot.pause(0.2)
+                self.assertFalse(app.raw_log)
+                self.assertEqual(self.server_log_lines(app)[0],
+                                 "server starting")
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_a_narrow_terminal_shows_the_numbers_or_the_log(self):
+        from test_serverlog import MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_ON)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 1))
+            await pilot.pause(0.1)
+            self.assertEqual(app.shown, "stats")
+            self.assertFalse(app.query_one("#srv").display)
+            self.assertTrue(app.query_one("#stats").display)
+            self.assertFalse(app.check_action("raw_log", ()))
+            self.assertIn("a server log",
+                          str(app.query_one("#activity").border_subtitle))
+            await pilot.press("a")
+            await pilot.pause(0.2)
+            self.assertEqual(app.shown, "srvlog")
+            self.assertTrue(app.query_one("#srv").display)
+            self.assertFalse(app.query_one("#stats").display)
+            self.assertTrue(app.check_action("raw_log", ()))
+            self.assertIn("request  task 460045", self.server_log_lines(app))
+            await pilot.press("a")
+            await pilot.pause(0.1)
+            self.assertEqual(app.shown, "stats")
+            # Wide again: the two side by side.
+            await pilot.resize_terminal(120, 40)
+            await pilot.pause(0.3)
+            self.assertEqual(app.shown, "dash")
+        self.drive(go, FakeControl(canned_status("ready")), size=(80, 40))
+
+    def job_control(self, code=0, seconds=0.0):
+        """A FakeControl whose jobs print a line, take seconds, and exit
+        with code."""
+        script = ("import sys, time; print('job says hi'); sys.stdout.flush();"
+                  " time.sleep(%r); sys.exit(%d)" % (seconds, code))
+
+        class Ctl(FakeControl):
+            def run(self, req):
+                control.build_args(req)
+                self.requests.append(req)
+                job = control.Job(str(len(self.jobs) + 1), req["action"],
+                                  control.title_for(req), ["x"])
+                self.jobs[job.id] = job
+                job.start([sys.executable, "-c", script], lambda: None)
+                return job
+        return Ctl(canned_status("ready"))
+
+    async def job_done(self, app, pilot):
+        return await self.until(pilot, lambda: (
+            app.job_id and not app.ctl.jobs[app.job_id].running
+            and not app.job_seen_running and app.job_state != "running"))
+
+    def test_a_job_has_activity_while_it_runs_then_hands_it_back(self):
+        async def go(app, pilot):
+            await self.until(pilot, lambda: app.shown == "dash")
+            await pilot.press("o")            # OpenCode: no confirmation
+            await pilot.pause(0.3)
+            # Its single log, as when nothing serves.
+            self.assertEqual(app.shown, "job")
+            self.assertFalse(app.query_one("#activity").has_class("-dash"))
+            self.assertTrue(app.query_one("#log").display)
+            self.assertTrue(app.check_action("activity_view", ()))
+            self.assertTrue(await self.job_done(app, pilot))
+            await pilot.pause(0.2)
+            self.assertEqual(app.shown, "dash")     # done: back
+            # a shows its output again, and the dashboard after it.
+            await pilot.press("a")
+            await pilot.pause(0.2)
+            self.assertEqual(app.shown, "job")
+            lines = [line.text for line in app.query_one("#log").lines]
+            self.assertIn("job says hi", lines)
+            self.assertIn("a dashboard",
+                          str(app.query_one("#activity").border_subtitle))
+            await pilot.press("a")
+            await pilot.pause(0.1)
+            self.assertEqual(app.shown, "dash")
+        self.drive(go, self.job_control(seconds=1.0))
+
+    def test_a_job_that_fails_keeps_its_output_on_screen(self):
+        async def go(app, pilot):
+            await self.until(pilot, lambda: app.shown == "dash")
+            await pilot.press("o")
+            self.assertTrue(await self.job_done(app, pilot))
+            await pilot.pause(0.2)
+            self.assertEqual(app.shown, "job")
+            self.assertIn("failed, exit 3",
+                          str(app.query_one("#activity").border_subtitle))
+        self.drive(go, self.job_control(code=3))
+
+    def test_with_nothing_serving_activity_is_the_single_log(self):
+        calls = self.gpu_answering(self.GPU)
+
+        async def go(app, pilot):
+            await pilot.pause(0.5)
+            self.assertEqual(app.shown, "job")
+            self.assertFalse(app.query_one("#dash").display)
+            self.assertFalse(app.check_action("activity_view", ()))
+            self.assertFalse(app.check_action("raw_log", ()))
+            await pilot.press("v", "a")
+            await pilot.pause(0.1)
+            self.assertFalse(app.raw_log)
+        self.drive(go)
+        self.assertEqual(calls, [])          # no GPU line to fill
+
+    def test_the_dashboard_keys_do_nothing_under_another_screen(self):
+        async def go(app, pilot):
+            await self.until(pilot, lambda: app.shown == "dash")
+            await pilot.press("question_mark")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Help)
+            await pilot.press("v", "a")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.Help)
+            self.assertFalse(app.raw_log)
+            self.assertEqual(app.shown, "dash")
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_help_names_the_dashboard_keys(self):
+        text = self.tui_app.help_text(())
+        self.assertIn("  a        while a model serves", text)
+        self.assertIn("  v        the dashboard's server log", text)
+
+    def test_all_time_is_saved_on_quitting_and_counted_once(self):
+        from test_serverlog import MTP_OFF, MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_ON)
+
+        def saved():
+            with open(self.tui_app.USAGE_FILE, encoding="utf-8") as fh:
+                return json.load(fh)["totals"]
+
+        # The session is the whole log, read from its start each time.
+        session = [1]
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == session[0]))
+            await pilot.press("q")
+            await pilot.pause(0.2)
+        self.drive(go, FakeControl(canned_status("ready")))
+        self.assertEqual(saved()["requests"], 1)
+        # The next kiln tui reads the log from its start again, plus a
+        # request served while none was open.
+        self.serve_log(MTP_OFF, "a")
+        session[0] = 2
+        self.drive(go, FakeControl(canned_status("ready")))
+        self.assertEqual(saved()["requests"], 2)
+        self.assertEqual(saved()["gen_tokens"], 1256 + 1042)
+
+    def test_a_usage_file_that_cannot_be_read_is_said_once(self):
+        os.makedirs(os.path.dirname(self.tui_app.USAGE_FILE))
+        with open(self.tui_app.USAGE_FILE, "w", encoding="utf-8") as fh:
+            fh.write('{"totals": ')
+
+        # From the app's first moment: the file is read as it mounts.
+        said = []
+        real = self.tui_app.KilnApp.notify
+
+        def record(app, message, **kw):
+            said.append(message)
+            return real(app, message, **kw)
+
+        async def go(app, pilot):
+            await pilot.pause(1.0)
+            warned = [t for t in said if "cannot be used" in t]
+            self.assertEqual(len(warned), 1, said)
+            self.assertIn("start again from zero", warned[0])
+        with mock.patch.object(self.tui_app.KilnApp, "notify", record):
+            self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_no_nvidia_smi_means_no_gpu_line_and_no_more_asking(self):
+        calls = self.gpu_answering(None)
+
+        async def go(app, pilot):
+            await self.until(pilot, lambda: app.shown == "dash" and calls)
+            await pilot.pause(0.6)              # six more polls' worth
+            self.assertEqual(len(calls), 1)
+            self.assertFalse([t for t in self.stats_text(app)
+                              if t.startswith("GPU")])
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_the_numbers_side_as_it_reads(self):
+        # The numbers side for one session, line for line: a reply
+        # without MTP, then task 460045 with it, read in full.
+        from test_serverlog import MTP_OFF, MTP_ON, STARTUP, feed
+        from kiln.core import usage
+        s = usage.Session()
+        for e in feed(STARTUP + MTP_OFF + MTP_ON)[0]:
+            s.add(e)
+        now = 1000000.0
+        snap = {"session": s.view(), "caught_up": True, "read": 1.0,
+                "started": now - 4320, "mtime": now - 2,
+                "alltime": {"requests": 1204, "errors": 2,
+                            "prompt_tokens": 48100000,
+                            "gen_tokens": 3120000}}
+        lines = [t.plain for t in self.tui_app.stats_view(
+            snap, self.GPU, 233472, now=now)]
+        self.assertEqual(lines, [
+            "IDLE   last reply 152 t/s",
+            "█▅  last 2 replies",
+            "prompt 1.1k t/s · first token 0.9 s",
+            "MTP accepted 41%  (avg len 2.2)",
+            "─" * 30,
+            "SESSION   up 1 h 12 m",
+            "requests 2 · in 4.3k · out 2.3k",
+            "CONTEXT ███░░░░░░░░░  61k / 233k",
+            "GPU 97% · VRAM 28.7/32 GB · 412 W · 64°C",
+            "all time requests 1.2k · in 48M · out 3.1M",
+        ])
+        # Every line fits the pane, with four-character numbers at their
+        # widest; the pane is #stats's width less its padding and border.
+        import re
+        pane = int(re.search(r"#stats \{\s*width: (\d+);",
+                             self.tui_app.KilnApp.CSS).group(1)) - 3
+        self.assertLessEqual(max(len(x) for x in lines), pane)
+        self.assertLessEqual(len("all time requests 999k · in 999G · out 9.9M"),
+                             pane)
+        self.assertLessEqual(
+            len("GPU 100% · VRAM 141.0/143 GB · 1000 W · 100°C"), pane)
+        for n, text in ((999, "999"), (1000, "1.0k"), (9949, "9.9k"),
+                        (9950, "10k"), (999499, "999k"), (999500, "1.0M"),
+                        (999500000, "1.0G")):
+            self.assertEqual(self.tui_app.compact(n), text)
+        # A short Activity keeps the speeds: the rule goes first, then
+        # the all-time line, then the GPU's. At 120x40 the pane has 7
+        # rows.
+        def short(rows, gpu=self.GPU, s=snap):
+            return [t.plain for t in self.tui_app.stats_view(
+                s, gpu, 233472, now=now, rows=rows)]
+        self.assertEqual(short(9), [x for x in lines if x != "─" * 30])
+        self.assertEqual(short(8), lines[:4] + lines[5:9])
+        self.assertEqual(short(7), [
+            "IDLE   last reply 152 t/s",
+            "█▅  last 2 replies",
+            "prompt 1.1k t/s · first token 0.9 s",
+            "MTP accepted 41%  (avg len 2.2)",
+            "SESSION   up 1 h 12 m",
+            "requests 2 · in 4.3k · out 2.3k",
+            "CONTEXT ███░░░░░░░░░  61k / 233k",
+        ])
+        # Without MTP there is room for the GPU; without a GPU line, for
+        # MTP. All time goes either way.
+        no_mtp = dict(snap, session=dict(snap["session"], draft=None))
+        self.assertEqual(short(7, s=no_mtp), lines[:3] + lines[5:9])
+        self.assertEqual(short(7, gpu=None), lines[:4] + lines[5:8])
+        # Narrow and short: what the server is doing, and the session.
+        self.assertEqual(short(4), [lines[0]] + lines[5:8])
+        self.assertEqual(short(1), [lines[0]])
+        # While it writes, the live speed; once its log has been quiet
+        # for LIVE_STALE, it is not writing any more.
+        s.add(usage.event("start", 0, task="9"))
+        s.add(usage.event("progress", 0, task="9", phase="gen", tokens=935,
+                          tps=162.01))
+        snap["session"] = s.view()
+        self.assertEqual(self.tui_app.stats_view(snap, now=now)[0].plain,
+                         "GENERATING   ▶ 162 t/s")
+        self.assertEqual(self.tui_app.live_text(snap, now=now),
+                         "    writing  935 tok  162 t/s")
+        stale = now + self.tui_app.LIVE_STALE
+        self.assertEqual(self.tui_app.stats_view(snap, now=stale)[0].plain,
+                         "IDLE   last reply 152 t/s")
+        self.assertEqual(self.tui_app.live_text(snap, now=stale), "")
+        # Catching up on a long log says how far it has got.
+        snap.update(caught_up=False, read=0.4)
+        self.assertEqual(self.tui_app.stats_view(snap, now=now)[0].plain,
+                         "READING server.log  40%")
+        # No GPU figures, no GPU line; a card without util or power.
+        self.assertEqual(self.tui_app.gpu_text(None), "")
+        self.assertEqual(self.tui_app.gpu_text({"used_mib": 1024.0,
+                                                "temp": 50.0}),
+                         "GPU  VRAM 1.0 GB · 50°C")
 
 
 if __name__ == "__main__":

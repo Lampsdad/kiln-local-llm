@@ -5,6 +5,9 @@ importable.
 Everything it shows comes from control.py, and everything it runs is a
 kiln verb through control.Control, so this file is layout, keys and
 wording. The benchmark is bench.py; BenchScreen is its interactive face.
+The Activity dashboard, shown while a model serves, reads server.log
+through the llama.cpp backend (backends/llamacpp/serverlog.py) and adds
+it up with core/usage.py; Watch below ties them together.
 
 Job output and anything read from the machine is shown as plain text,
 never parsed as markup: a model name or a log line with brackets in it
@@ -20,6 +23,8 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+from collections import deque
 
 from rich.console import Group
 from rich.table import Table
@@ -37,9 +42,12 @@ from textual.widgets import (Button, DataTable, Footer, Header, Label,
 from textual.widgets.selection_list import Selection
 
 sys.dont_write_bytecode = True
+from kiln.backends.llamacpp import serverlog  # noqa: E402
 from kiln.features import bench  # noqa: E402
 from kiln.core import control  # noqa: E402
+from kiln.core import hardware  # noqa: E402
 from kiln.core import server  # noqa: E402
+from kiln.core import usage  # noqa: E402
 from kiln.features import fidelity  # noqa: E402
 # Windows and figures read as they do in the benchmark's report.
 from kiln.features.bench import _num, kctx  # noqa: E402
@@ -77,6 +85,27 @@ RESIZE_SETTLE = 0.1
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
 NARROW = 100
+
+# The Activity dashboard. While a model serves, Activity splits into a
+# readable tail of server.log and the numbers (Watch, stats_view); on a
+# narrow terminal a shows one or the other. Module names, so the tests
+# can point them elsewhere. GPU_NOW None leaves the GPU line out.
+SERVER_LOG = serverlog.LOG
+USAGE_FILE = usage.PATH
+GPU_NOW = hardware.gpu_now
+POLL_LOG = 1.0
+POLL_GPU = 2.0
+# Lines the log side keeps, of the readable log and of the raw one.
+LOG_TAIL = 500
+# Chunks read between updates of the screen, catching up on a long log.
+CHUNKS_PER_UPDATE = 8
+# A request whose log has been quiet this long is no longer running:
+# the server was stopped between its lines, say.
+LIVE_STALE = 15.0
+# The views of Activity while a model serves, and what a hint calls them.
+DASH_VIEWS = ("dash", "stats", "srvlog")
+VIEW_NAMES = {"dash": "dashboard", "stats": "stats", "srvlog": "server log",
+              "job": "job output"}
 
 
 def gib(mib):
@@ -154,7 +183,7 @@ def measured(m, s):
                   key=lambda e: bool(e.get("no_mtp")))
 
 
-def quality_view(m, found):
+def fidelity_view(m, found):
     """Model reference, local checks and the catalog baseline if available."""
     ref = fidelity.load(fidelity.line_of(m["id"]))
     if not ref:
@@ -166,7 +195,7 @@ def quality_view(m, found):
     if not entry and ref.get("catalog_reference"):
         catalog = fidelity.load(ref["catalog_reference"])
         entry = fidelity.expected(catalog, m["id"], quant, size)
-    lines = ["Quality reference: " + ref["label"]]
+    lines = ["Fidelity reference: " + ref["label"]]
     if entry:
         lines.append("Catalog %s: %.1f%% top-token agreement with %s (drift %.4f)"
                      % (quant, entry["top1"], catalog["label"], entry["kld"]))
@@ -177,7 +206,7 @@ def quality_view(m, found):
                          % ("on" if e.get("mtp") else "off", f["top1"],
                             f.get("reference", "stock Q8_0"), f["kld"]))
     if m["quant"] and not any(e.get("fidelity") for e in found):
-        lines.append("Press b, then v to include a local quality check.")
+        lines.append("Press b, then v to include a local fidelity check.")
     return lines
 
 
@@ -189,7 +218,7 @@ def speed_view(m, s):
         return "Estimated speed", "", ""
     title = "Estimated speed  ·  " + m["label"]
     found = measured(m, s)
-    quality = quality_view(m, found)
+    fidelity = fidelity_view(m, found)
     if found:
         lines = []
         for e in found:
@@ -205,7 +234,7 @@ def speed_view(m, s):
             if e.get("deep_gen_tps"):
                 parts.append("%.0f t/s at 32K deep" % e["deep_gen_tps"])
             lines.append(head + "  ·  ".join(parts))
-        lines += quality
+        lines += fidelity
         # The oldest figure says how stale the set is.
         e = min(found, key=lambda e: e.get("when") or "")
         meta = "measured"
@@ -219,13 +248,13 @@ def speed_view(m, s):
         return title, "\n".join(lines), meta + "  ·  b re-measures"
     if not m["quant"]:
         return title, "\n".join(["Not downloaded. Once it is (d), b measures "
-                                 "how fast it runs here."] + quality), ""
+                                 "how fast it runs here."] + fidelity), ""
     n = sum(1 for x in bench.setups(s) if x.variant == m["id"] and x.quant == m["quant"])
     if n:
         return title, "\n".join(["Not measured here yet. b times it with "
                                  "real requests, about %d min."
                                  % bench.estimate_minutes(n, "quick")]
-                                + quality), ""
+                                + fidelity), ""
     if not s["llama"]["installed"]:
         return title, ("Not measured. Install llama.cpp (i), then b "
                        "measures it."), ""
@@ -240,6 +269,7 @@ class Activity(Vertical):
 
     def on_resize(self, event):
         self.app.fit_models()
+        self.app.show_stats()       # as many of its lines as now fit
 
 
 class ModelTable(DataTable):
@@ -316,6 +346,248 @@ def copy_native(text):
 
 
 # ---------------------------------------------------------------
+#  The Activity dashboard
+# ---------------------------------------------------------------
+
+SPARK = "▁▂▃▄▅▆▇█"
+
+
+def compact(n):
+    """1,046 as 1.0k, 61,154 as 61k, 1,204,000 as 1.2M."""
+    n = float(n or 0)
+    for div, unit in ((1e9, "G"), (1e6, "M"), (1e3, "k")):
+        # From 999,500 on it is 1.0M, not 1000k: never more than four
+        # characters below a trillion, which the numbers side counts on.
+        if n >= div * 0.9995:
+            v = n / div
+            return ("%.1f%s" if v < 9.95 else "%.0f%s") % (v, unit)
+    return "%d" % n
+
+
+def speed(tps):
+    return "%.1f" % tps if tps < 100 else "%.0f" % tps
+
+
+def sparkline(values):
+    """One block per value, from zero to the largest: the same speed
+    reads the same height whatever else is in the window."""
+    top = max(values) if values else 0
+    if top <= 0:
+        return ""
+    steps = len(SPARK) - 1
+    return "".join(SPARK[int(max(0.0, v) / top * steps + 0.5)] for v in values)
+
+
+def meter(used, top, width=12):
+    filled = int(round(width * min(1.0, used * 1.0 / top))) if top else 0
+    return "█" * filled + "░" * (width - filled)
+
+
+def uptime(seconds):
+    s = int(max(0, seconds))
+    if s >= 3600:
+        return "%d h %d m" % (s // 3600, s % 3600 // 60)
+    if s >= 60:
+        return "%d m" % (s // 60)
+    return "%d s" % s
+
+
+def gpu_text(g):
+    """The GPU line from hardware.gpu_now's dict, with only what the
+    card reported; "" when there is nothing."""
+    if not g:
+        return ""
+    parts = []
+    if "used_mib" in g:
+        vram = "VRAM %.1f" % (g["used_mib"] / 1024)
+        if "total_mib" in g:
+            vram += "/%.0f" % (g["total_mib"] / 1024)
+        parts.append(vram + " GB")
+    if "watts" in g:
+        parts.append("%.0f W" % g["watts"])
+    if "temp" in g:
+        parts.append("%.0f°C" % g["temp"])
+    if "util" in g:
+        return " · ".join(["GPU %.0f%%" % g["util"]] + parts)
+    return "GPU  " + " · ".join(parts) if parts else ""
+
+
+def live_now(snap, now):
+    """The request running now, or None: one whose log went quiet for
+    LIVE_STALE has stopped, whatever its last line said."""
+    live = snap["session"]["live"]
+    if live and now - snap["mtime"] > LIVE_STALE:
+        return None
+    return live
+
+
+def live_text(snap, now=None):
+    """The log side's last line, redrawn in place while a request runs."""
+    live = live_now(snap, time.time() if now is None else now)
+    if not live:
+        return ""
+    if live["phase"] == "gen":
+        return "    writing  %s tok  %s t/s" % ("{:,}".format(live["tokens"]),
+                                                speed(live["tps"]))
+    text = "    reading the prompt"
+    if live.get("done"):
+        text += "  %.0f%%" % (100 * live["done"])
+    if live.get("tokens"):
+        text += "  %s tok" % "{:,}".format(live["tokens"])
+    return text
+
+
+# What gives way first when Activity is too short for every line of the
+# numbers: the lowest of these. The rule, which holds no number, goes
+# first, then the all-time line and then the GPU's, so the speeds stay.
+# What the server is doing now, and the session's counts and context,
+# go last.
+KEEP = {"reading": 12, "now": 11, "requests": 10, "context": 9,
+        "session": 8, "spark": 7, "prompt": 6, "mtp": 5, "gpu": 4,
+        "alltime": 3, "rule": 1}
+
+
+def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None):
+    """The dashboard's numbers, as lines of text, at most rows of them
+    (see KEEP). Numbers only: nothing from a prompt or a reply, so the
+    screen can be shared. ctx_max is the window the Server panel shows;
+    the log's own figure stands in when the server has not said."""
+    now = time.time() if now is None else now
+    s = snap["session"]
+    lines = []
+
+    def line(what, *parts):
+        t = Text(no_wrap=True, overflow="ellipsis")
+        for text, style in parts:
+            t.append(text, style)
+        lines.append((KEEP[what], t))
+
+    if not snap["caught_up"]:
+        line("reading", ("READING server.log", "bold"),
+             ("  %.0f%%" % (100 * snap["read"]), ""))
+    live, last = live_now(snap, now), s["last"]
+    if live and live["phase"] == "gen":
+        line("now", ("GENERATING", "bold"),
+             ("   ▶ %s t/s" % speed(live["tps"]), "bold"))
+    elif live:
+        pct = "  %.0f%%" % (100 * live["done"]) if live.get("done") else ""
+        line("now", ("READING THE PROMPT" + pct, "bold"))
+    elif last:
+        line("now", ("IDLE", "bold"),
+             ("   last reply %s t/s" % speed(last["gen_tps"]), ""))
+    else:
+        line("now", ("WAITING FOR A REQUEST", "bold"))
+    if s["recent"]:
+        n = len(s["recent"])
+        line("spark", (sparkline(s["recent"]), ""),
+             ("  last %d %s" % (n, "reply" if n == 1 else "replies"), "dim"))
+    if last:
+        line("prompt", ("prompt %s t/s · first token %.1f s"
+                        % (compact(last["prompt_tps"]),
+                           last["first_token_s"]), ""))
+    if s["draft"]:
+        line("mtp", ("MTP accepted %.0f%%  (avg len %.1f)"
+                     % (100 * s["draft"]["accepted"],
+                        s["draft"]["mean_len"]), ""))
+    line("rule", ("─" * 30, "dim"))
+    head = [("SESSION", "bold")]
+    if snap["started"]:
+        head.append(("   up " + uptime(now - snap["started"]), ""))
+    if s["errors"]:
+        # Here rather than on the requests line, which is full.
+        head.append(("   %s failed" % compact(s["errors"]), ""))
+    line("session", *head)
+    line("requests", ("requests %s · in %s · out %s" % (
+        compact(s["requests"]), compact(s["prompt_tokens"]),
+        compact(s["gen_tokens"])), ""))
+    top = ctx_max or s["ctx_max"]
+    if top:
+        line("context", ("CONTEXT ", "bold"), (meter(s["ctx_used"], top), ""),
+             ("  %s / %s" % (compact(s["ctx_used"]), compact(top)), ""))
+    elif s["ctx_used"]:
+        line("context", ("CONTEXT ", "bold"),
+             ("%s used" % compact(s["ctx_used"]), ""))
+    g = gpu_text(gpu)
+    if g:
+        line("gpu", (g, ""))
+    a = snap["alltime"]
+    line("alltime", ("all time requests %s · in %s · out %s"
+                     % (compact(a["requests"]), compact(a["prompt_tokens"]),
+                        compact(a["gen_tokens"])), "dim"))
+    if rows is not None and len(lines) > rows:
+        cut = sorted(range(len(lines)), key=lambda i: lines[i][0])
+        gone = set(cut[:len(lines) - max(rows, 0)])
+        lines = [x for i, x in enumerate(lines) if i not in gone]
+    return [t for _, t in lines]
+
+
+class Watch:
+    """The dashboard's reading of server.log: the llama.cpp reader, the
+    session and all-time totals it adds up, and the last LOG_TAIL lines
+    of the log, readable and raw. step() runs in a worker thread; the
+    lock keeps quitting's stop() from landing in the middle of one."""
+
+    def __init__(self, log_path, usage_path):
+        self.reader = serverlog.Reader(log_path)
+        self.session = usage.Session()
+        self.alltime = usage.AllTime(usage_path)
+        self.clean = deque(maxlen=LOG_TAIL)
+        self.raw = deque(maxlen=LOG_TAIL)
+        self.lock = threading.Lock()
+        self.stopped = False
+        self.caught_up = False
+        self.offset = self.size = 0
+
+    def step(self):
+        """Read one chunk: (new readable lines, new raw lines, more)."""
+        with self.lock:
+            if self.stopped:
+                return [], [], False
+            b = self.reader.read()
+            for e in b.events:
+                self.session.add(e)
+                self.alltime.add(b.source, e)
+            clean, raw = [], []
+            for line, readable in b.lines:
+                raw.append(line)
+                if readable is not None:
+                    clean.append(readable)
+            self.raw.extend(raw)
+            self.clean.extend(clean)
+            self.caught_up = not b.more
+            self.offset, self.size = b.offset, b.size
+            if self.alltime.due():
+                self.alltime.save()
+            return clean, raw, b.more
+
+    def snapshot(self):
+        with self.lock:
+            return {"session": self.session.view(),
+                    "alltime": dict(self.alltime.totals),
+                    "started": self.reader.started,
+                    "mtime": self.reader.tail.mtime,
+                    "caught_up": self.caught_up,
+                    "read": self.offset * 1.0 / self.size if self.size else 1.0}
+
+    def lines(self, raw):
+        with self.lock:
+            return list(self.raw if raw else self.clean)
+
+    def notes(self):
+        """What the front end should say once: the file could not be
+        read, or written."""
+        with self.lock:
+            return [n for n in (self.alltime.warning, self.alltime.write_error)
+                    if n]
+
+    def stop(self):
+        """No more reading; what was counted is saved."""
+        with self.lock:
+            self.stopped = True
+            self.alltime.save()
+
+
+# ---------------------------------------------------------------
 #  Dialogs
 # ---------------------------------------------------------------
 
@@ -389,12 +661,16 @@ On the main screen
   R        rotate the API key
   c        cancel what is running
   r        refresh now
+  a        while a model serves, what Activity shows: the
+             dashboard (its log or its numbers on a narrow
+             terminal), or the last job's output
+  v        the dashboard's server log as written, or cleaned up
   q        quit -- a running model keeps serving
 
 On the benchmark screen
   space    include or leave out a setup
   t        quick or thorough
-  v        include an on-device quality check
+  v        include an on-device fidelity check
   r        run
   c        cancel the run
   a        start the selected result and make it the default
@@ -464,7 +740,7 @@ BENCH_INTRO = (
 # measures it; Load and VRAM give way on a narrow terminal.
 RESULT_COLUMNS = (("setup", "Setup"), ("ctx", "Context"), ("load", "Load"),
                   ("prefill", "Prefill t/s"), ("gen", "Gen t/s"),
-                  ("accept", "MTP accept"), ("quality", "Agreement"),
+                  ("accept", "MTP accept"), ("fidelity", "Agreement"),
                   ("deep", "Deep t/s"), ("vram", "VRAM"))
 
 
@@ -494,7 +770,7 @@ def result_cells(r, pick_id=None, state=None):
             "prefill": _num(r.get("prefill_tps")),
             "gen": generation,
             "accept": _num(r.get("accept_pct"), "%.0f%%"),
-            "quality": bench.quality_text(r) or "-",
+            "fidelity": bench.fidelity_text(r) or "-",
             "deep": _num(r.get("deep_gen_tps"), "%.1f"),
             "vram": gib(vram) if vram else "-"}
 
@@ -504,7 +780,7 @@ class BenchScreen(Screen):
         Binding("escape", "back", "Back"),
         Binding("r", "run", "Run"),
         Binding("t", "depth", "Quick/thorough"),
-        Binding("v", "quality", "Verify quality"),
+        Binding("v", "fidelity", "Verify fidelity"),
         Binding("c", "cancel", "Cancel run"),
         Binding("a", "use", "Use selected"),
         Binding("p", "copy_report", "Copy report"),
@@ -531,7 +807,7 @@ class BenchScreen(Screen):
         self.ticked = {s.id for s in selected}
         self.then_start = then_start
         self.depth = "quick"
-        self.quality = False
+        self.fidelity = False
         self.runner = None
         self.doc = bench.load()
         self.partial = ""
@@ -593,9 +869,9 @@ class BenchScreen(Screen):
                 "Thorough: more runs, plus generation with 32K tokens of "
                 "context already loaded")
         self.query_one("#bench-depth", Static).update(plain(
-            "%s.  %d selected, about %d min for speed.  Quality check %s (v)."
+            "%s.  %d selected, about %d min for speed.  Fidelity check %s (v)."
             % (what, n, bench.estimate_minutes(max(n, 1), self.depth),
-               "on" if self.quality else "off")))
+               "on" if self.fidelity else "off")))
 
     def show_results(self, results):
         rec = bench.recommend(results, uncensored=self.uncensored,
@@ -667,7 +943,7 @@ class BenchScreen(Screen):
                 rows.append(("✗", "%s: %s" % (bench.setup_title(r),
                                               r["error"])))
             elif r.get("fidelity_error"):
-                rows.append(("", "%s: quality unavailable (%s)." % (
+                rows.append(("", "%s: fidelity unavailable (%s)." % (
                     bench.setup_title(r), r["fidelity_error"])))
             elif r.get("fidelity"):
                 f = r["fidelity"]
@@ -678,9 +954,9 @@ class BenchScreen(Screen):
                     desc += " Catalog baseline %.1f%% (difference %+.1f points)." % (
                         f["expected"], f["top1"] - f["expected"])
                 rows.append(("", desc))
-        previous = bench.previous_quality(self.doc, results)
+        previous = bench.previous_fidelity(self.doc, results)
         if previous:
-            rows.append(("", "Earlier quality checks on this GPU"))
+            rows.append(("", "Earlier fidelity checks on this GPU"))
             rows.extend(("", line) for line in previous)
         self.verdict = rows
         grid = Table.grid(padding=(0, 1))
@@ -703,7 +979,7 @@ class BenchScreen(Screen):
         running = self.runner is not None
         if action == "run":
             return None if running or not self.setups else True
-        if action in ("depth", "quality"):
+        if action in ("depth", "fidelity"):
             return None if running else True
         if action == "cancel":
             return True if running else None
@@ -718,8 +994,8 @@ class BenchScreen(Screen):
         self.depth = "thorough" if self.depth == "quick" else "quick"
         self.show_depth()
 
-    def action_quality(self):
-        self.quality = not self.quality
+    def action_fidelity(self):
+        self.fidelity = not self.fidelity
         self.show_depth()
 
     def action_back(self):
@@ -769,7 +1045,7 @@ class BenchScreen(Screen):
         self.query_one("#progress", ProgressBar).update(total=len(chosen),
                                                         progress=0)
         self.runner = bench.Runner(
-            self.ctl, chosen, self.depth, quality=self.quality,
+            self.ctl, chosen, self.depth, fidelity=self.fidelity,
             emit=lambda *a: self.app.call_from_thread(self.on_bench, *a))
         self.refresh_bindings()
         self.measure()
@@ -995,6 +1271,21 @@ class KilnApp(App):
     }
     #log { height: 1fr; background: $surface; overflow-x: hidden; }
     #live { height: 1; color: $text-muted; }
+    /* The dashboard, while a model serves: the server log on the left,
+       the numbers on the right; on a narrow terminal, one of the two. */
+    #dash { display: none; height: 1fr; }
+    #activity.-dash #dash { display: block; }
+    #activity.-dash #log, #activity.-dash #live { display: none; }
+    #srv { width: 1fr; height: 1fr; }
+    #srvlog { height: 1fr; background: $surface; overflow-x: hidden; }
+    #srvlive { height: 1; color: $text-muted; }
+    #stats {
+        width: 48; height: 1fr; padding: 0 1;
+        border-left: solid $secondary;
+    }
+    #activity.-stats #srv { display: none; }
+    #activity.-stats #stats { width: 1fr; border-left: none; }
+    #activity.-srvlog #stats { display: none; }
     Screen.-narrow #machine { display: none; }
     Screen.-narrow #server { margin: 1 1 0 1; }
     /* 24 rows has no room for gaps between panels. */
@@ -1058,6 +1349,9 @@ class KilnApp(App):
         Binding("R", "simple('key-rotate')", "Rotate key", show=False),
         Binding("c", "cancel_job", "Cancel", show=False),
         Binding("r", "refresh", "Refresh", show=False),
+        # While a model serves; Activity's bottom edge names them.
+        Binding("a", "activity_view", "Activity view", show=False),
+        Binding("v", "raw_log", "Raw log", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
@@ -1093,6 +1387,22 @@ class KilnApp(App):
         self._jobs_stopped = False
         self._jobs_lock = threading.Lock()
         self._close_hook = None
+        # The job's title and state, for Activity's edges.
+        self.job_title = ""
+        self.job_state = ""
+        # The dashboard (see Watch). activity: the view asked for, None
+        # for the first one there is; shown: the one on screen.
+        self.watch = None
+        self.usage = None
+        self.gpu = None
+        self.gpu_gone = False
+        self.raw_log = False
+        self.activity = None
+        self.shown = "job"
+        self._serving = False
+        self._reading = False
+        self._gpu_busy = False
+        self._usage_said = set()
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -1105,6 +1415,11 @@ class KilnApp(App):
         with Activity(id="activity"):
             yield log_view(id="log", max_lines=5000)
             yield Static(id="live")
+            with Horizontal(id="dash"):
+                with Vertical(id="srv"):
+                    yield log_view(id="srvlog", max_lines=LOG_TAIL)
+                    yield Static(id="srvlive")
+                yield Static(id="stats")
         yield Footer()
 
     def on_mount(self):
@@ -1133,6 +1448,12 @@ class KilnApp(App):
         self.refresh_status()
         self.set_interval(POLL_STATUS, self.refresh_status)
         self.set_interval(POLL_JOB, self.poll_job)
+        # The log is read whatever is on screen: requests served while
+        # no kiln tui was open count towards all time once one is.
+        self.watch = Watch(SERVER_LOG, USAGE_FILE)
+        self.poll_usage()
+        self.set_interval(POLL_LOG, self.poll_usage)
+        self.set_interval(POLL_GPU, self.poll_gpu)
 
     # ---- state ------------------------------------------------
 
@@ -1208,6 +1529,16 @@ class KilnApp(App):
         self.show_speed(s)
         self.show_server(s)
         self.show_machine(s)
+        # A model has come up: the dashboard, unless a download or the
+        # like is running, whose log stays until it is done.
+        serving = s["server"]["state"] == "ready"
+        if serving and not self._serving:
+            job = self.ctl.jobs.get(self.job_id) if self.job_id else None
+            if not (job and job.running and job.action != "start"):
+                self.activity = None
+        self._serving = serving
+        self.show_activity()
+        self.show_stats()
         self.refresh_bindings()
         # Whatever changed above may change what Models can have.
         self.call_after_refresh(self.fit_models)
@@ -1459,6 +1790,7 @@ class KilnApp(App):
             if self.status:
                 self.show_models(self.status, False)
                 self.show_server(self.status)
+                self.show_activity()
         self.set_timer(RESIZE_SETTLE, self.fit_models)
 
     def on_data_table_row_highlighted(self, event):
@@ -1490,9 +1822,11 @@ class KilnApp(App):
         self.job_seen_running = False
         self.query_one("#log", RichLog).clear()
         self.query_one("#live", Static).update("")
-        box = self.query_one("#activity")
-        box.border_title = "Activity  ·  " + job.title
-        box.border_subtitle = "running"
+        self.job_title, self.job_state = job.title, "running"
+        # Its output takes Activity, a start's included, until the
+        # server it starts is serving (show_status).
+        self.activity = "job"
+        self.show_activity()
         self.refresh_bindings()
 
     def poll_job(self):
@@ -1515,21 +1849,28 @@ class KilnApp(App):
                 say(log, visible(redact(line, key)))
             live.update(plain(visible(redact(self.partial, key))))
         self.job_offset = v["offset"]
-        box = self.query_one("#activity")
         if v["running"]:
-            box.border_subtitle = ("serving" if job.action == "start" and
-                                   self.status and self.status["server"][
-                                       "state"] == "ready" else "running")
+            state = ("serving" if job.action == "start" and self.status and
+                     self.status["server"]["state"] == "ready" else "running")
             self.job_seen_running = True
         else:
-            box.border_subtitle = ("cancelled" if v["cancelled"] else
-                                   "done" if v["code"] == 0 else
-                                   "failed, exit %s" % v["code"])
-            if self.job_seen_running:
-                self.job_seen_running = False
-                self.finished(v)
+            state = ("cancelled" if v["cancelled"] else
+                     "done" if v["code"] == 0 else
+                     "failed, exit %s" % v["code"])
+        if state != self.job_state:
+            self.job_state = state
+            self.label_activity()
+        if not v["running"] and self.job_seen_running:
+            self.job_seen_running = False
+            self.finished(v)
 
     def finished(self, v):
+        # Done while a model serves: back to the dashboard (a shows the
+        # output again). Failed or cancelled: the output stays, as the
+        # notice below says.
+        if v["code"] == 0 and not v["cancelled"]:
+            self.activity = None
+            self.show_activity()
         self.refresh_bindings()
         self.refresh_status()
         if v["cancelled"]:
@@ -1545,13 +1886,208 @@ class KilnApp(App):
                         % (v["title"], v["code"]), severity="error",
                         timeout=10)
 
+    # ---- the dashboard ----------------------------------------
+
+    def activity_views(self):
+        """What a cycles through while a model serves, the dashboard
+        first; nothing when none serves, and Activity is the job's log."""
+        s = self.status
+        if not s or s["server"]["state"] != "ready":
+            return []
+        views = ["stats", "srvlog"] if self.narrow else ["dash"]
+        if self.job_id and self.job_id in self.ctl.jobs:
+            views.append("job")
+        return views
+
+    def show_activity(self):
+        """Lay Activity out for the view asked for, or the nearest one
+        there is: the job's log, the split dashboard, or on a narrow
+        terminal its numbers or its log."""
+        try:
+            box = self.query_one("#activity")
+        except NoMatches:
+            return
+        views = self.activity_views()
+        want = self.activity
+        if want == "dash" and self.narrow:
+            want = "stats"
+        elif want in ("stats", "srvlog") and not self.narrow:
+            want = "dash"
+        shown = want if want in views else (views[0] if views else "job")
+        changed = shown != self.shown
+        self.shown = shown
+        box.set_class(shown in DASH_VIEWS, "-dash")
+        box.set_class(shown == "stats", "-stats")
+        box.set_class(shown == "srvlog", "-srvlog")
+        self.label_activity()
+        if changed:
+            self.show_stats()
+            # Again once laid out: a pane that was hidden had no height
+            # to fit its lines to.
+            self.call_after_refresh(self.show_stats)
+            self.refresh_bindings()
+
+    def label_activity(self):
+        """Activity's edges: what it shows on top, its state and the
+        keys that change it underneath."""
+        try:
+            box = self.query_one("#activity")
+        except NoMatches:
+            return
+        views = self.activity_views()
+        hints = []
+        if len(views) > 1 and self.shown in views:
+            nxt = views[(views.index(self.shown) + 1) % len(views)]
+            hints.append("a " + VIEW_NAMES[nxt])
+        if self.shown in ("dash", "srvlog"):
+            hints.append("v " + ("readable log" if self.raw_log else "raw log"))
+        if self.shown in DASH_VIEWS:
+            box.border_title = Text("Activity  ·  " + self.serving_label())
+            state = "serving"
+        else:
+            box.border_title = Text("Activity  ·  " + self.job_title
+                                    if self.job_title else "Activity")
+            state = self.job_state
+        box.border_subtitle = Text("  ·  ".join([x for x in [state] + hints
+                                                 if x]))
+
+    def serving_label(self):
+        """What serves, for Activity's title: "Qwen4-35B-A3B Q4_K", or
+        the label alone when the server's file does not say its quant."""
+        srv = self.status["server"]
+        m = next((x for x in self.status["models"]
+                  if srv["alias"] and x["alias"] == srv["alias"]), None)
+        label = m["label"] if m else srv["alias"] or "the model"
+        quant = srv.get("quant")
+        return "%s %s" % (label, quant) if m and quant else label
+
+    def poll_usage(self):
+        if self._reading or self.watch is None:
+            return
+        self._reading = True
+        self.read_usage()
+
+    @work(thread=True, group="usage", exit_on_error=False)
+    def read_usage(self):
+        """What the server wrote since the last poll, all of it: a long
+        log is caught up on here, a few chunks per screen update."""
+        try:
+            more = True
+            while more and not self.watch.stopped:
+                got = {"clean": deque(maxlen=LOG_TAIL), "n_clean": 0,
+                       "raw": deque(maxlen=LOG_TAIL), "n_raw": 0}
+                for _ in range(CHUNKS_PER_UPDATE):
+                    clean, raw, more = self.watch.step()
+                    got["clean"].extend(clean)
+                    got["raw"].extend(raw)
+                    got["n_clean"] += len(clean)
+                    got["n_raw"] += len(raw)
+                    if not more:
+                        break
+                got["snap"] = self.watch.snapshot()
+                got["notes"] = self.watch.notes()
+                try:
+                    self.call_from_thread(self.show_usage, got)
+                except RuntimeError:     # the app has gone
+                    return
+        finally:
+            self._reading = False
+
+    def show_usage(self, got):
+        try:
+            log = self.query_one("#srvlog", RichLog)
+        except NoMatches:
+            return      # quitting
+        self.usage = got["snap"]
+        mode = "raw" if self.raw_log else "clean"
+        new = got[mode]
+        if got["n_" + mode] > len(new):
+            log.clear()     # more than the log keeps: the last of it
+        key = server.read_key() if new else ""
+        for line in new:
+            say(log, redact(line, key))
+        self.show_stats()
+        for note in got["notes"]:
+            if note not in self._usage_said:
+                self._usage_said.add(note)
+                self.notify(note, severity="warning", timeout=10,
+                            markup=False)
+
+    def show_stats(self):
+        if self.usage is None or self.shown not in DASH_VIEWS:
+            return
+        try:
+            stats = self.query_one("#stats", Static)
+            live = self.query_one("#srvlive", Static)
+        except NoMatches:
+            return
+        srv = (self.status or {}).get("server") or {}
+        # Before its first layout it has no height: show every line.
+        rows = stats.content_size.height or None
+        stats.update(Group(*stats_view(self.usage, self.gpu,
+                                       srv.get("ctx") or 0, rows=rows)))
+        text = live_text(self.usage)
+        live.update(plain(text))
+        # Idle, the log gets the row back.
+        live.display = bool(text)
+
+    def poll_gpu(self):
+        if (self._gpu_busy or self.gpu_gone or GPU_NOW is None
+                or self.shown not in ("dash", "stats")):
+            return
+        self._gpu_busy = True
+        self.read_gpu()
+
+    @work(thread=True, group="gpu", exit_on_error=False)
+    def read_gpu(self):
+        try:
+            got = GPU_NOW()
+        except Exception:
+            got = {}
+        try:
+            self.call_from_thread(self.show_gpu, got)
+        except RuntimeError:
+            pass
+        finally:
+            # A timer tick must not start another probe while the UI is
+            # still processing "no nvidia-smi" from this one.
+            self._gpu_busy = False
+
+    def show_gpu(self, got):
+        # None: no nvidia-smi here, so never ask again. {}: no answer
+        # this time, so no line until there is one.
+        if got is None:
+            self.gpu_gone = True
+        self.gpu = got or None
+        self.show_stats()
+
+    def action_activity_view(self):
+        views = self.activity_views()
+        if len(views) < 2:
+            return
+        now = self.shown if self.shown in views else views[0]
+        self.activity = views[(views.index(now) + 1) % len(views)]
+        self.show_activity()
+
+    def action_raw_log(self):
+        if self.watch is None:
+            return
+        self.raw_log = not self.raw_log
+        log = self.query_one("#srvlog", RichLog)
+        log.clear()
+        key = server.read_key()
+        for line in self.watch.lines(self.raw_log):
+            say(log, redact(line, key))
+        self.label_activity()
+
     # ---- actions ----------------------------------------------
 
     # App bindings stay live under every screen. These belong to the
     # main one: "s" on the benchmark screen must not start a model.
     MAIN_ONLY = {"next_step", "start", "stop", "download", "delete_model",
                  "benchmark", "copy", "toggle_mtp", "toggle_local",
-                 "simple", "cancel_job", "refresh"}
+                 "simple", "cancel_job", "refresh", "activity_view",
+                 "raw_log"}
 
     def check_action(self, action, parameters):
         if action in self.MAIN_ONLY and len(self.screen_stack) > 1:
@@ -1563,6 +2099,11 @@ class KilnApp(App):
         if ("%s:%s" % (action, parameters[0]) if parameters
                 else action) in s.get("hidden_keys", ()):
             return False
+        # The dashboard's keys, while there is something to switch.
+        if action == "activity_view":
+            return len(self.activity_views()) > 1
+        if action == "raw_log":
+            return self.shown in ("dash", "srvlog")
         busy = self.is_busy()
         if action == "download":
             m = self.selected()
@@ -1899,7 +2440,17 @@ class KilnApp(App):
             if self._jobs_stopped:
                 return []
             self._jobs_stopped = True
-        return self.ctl.shutdown()
+        try:
+            return self.ctl.shutdown()
+        finally:
+            # What the dashboard counted since its last save. A save
+            # that fails loses nothing: the next kiln tui counts it from
+            # the log, if the log is still there.
+            if self.watch is not None:
+                try:
+                    self.watch.stop()
+                except Exception:
+                    pass
 
     def quit_now(self):
         self.stop_jobs()

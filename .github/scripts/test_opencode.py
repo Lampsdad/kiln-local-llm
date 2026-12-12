@@ -23,8 +23,10 @@ import sys
 import tempfile
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
+
+from http_fixture import start_server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
@@ -46,8 +48,7 @@ def free_port():
 
 @contextlib.contextmanager
 def serve(handler):
-    srv = HTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = start_server(handler)
     try:
         yield "http://127.0.0.1:%d/v1" % srv.server_address[1]
     finally:
@@ -63,6 +64,7 @@ class FakeLlama(BaseHTTPRequestHandler):
     n_ctx = 212992
     guarded = ("/props",)
     seen = None
+    model_path = None       # /props has no model_path unless a test sets it
 
     def log_message(self, *a):
         pass
@@ -89,9 +91,11 @@ class FakeLlama(BaseHTTPRequestHandler):
             return self._send(200, {"object": "list", "data": [
                 {"id": self.alias, "object": "model", "owned_by": "llamacpp"}]})
         if self.path == "/props":
-            return self._send(200, {
-                "default_generation_settings": {"n_ctx": self.n_ctx},
-                "modalities": {"vision": True}})
+            props = {"default_generation_settings": {"n_ctx": self.n_ctx},
+                     "modalities": {"vision": True}}
+            if self.model_path is not None:
+                props["model_path"] = self.model_path
+            return self._send(200, props)
         self._send(404, {})
 
 
@@ -173,6 +177,11 @@ class Base(unittest.TestCase):
         server.KEY_FILE = self.key_file
         plan.MODELS_DIR = self.models
         platform.ROOT = os.path.join(self.dir, "repo")
+        # A closed port on Windows otherwise costs two seconds per
+        # request. These probes only ever address local test fixtures.
+        timeout = mock.patch.object(server, "PROBE_TIMEOUT", 0.3)
+        timeout.start()
+        self.addCleanup(timeout.stop)
         server.PORT = free_port()
         platform.environment = lambda: "linux"
         plan.hardware.detect_gpu = lambda: (0, "", "unknown")
@@ -335,7 +344,25 @@ class ProbeTest(Base):
         with serve(FakeLlama) as url:
             info = server.probe(url, KEY)
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
-                                "ctx": 212992, "vision": True})
+                                "ctx": 212992, "vision": True,
+                                "model_file": ""})
+
+    def test_the_weights_file_is_the_name_in_model_path(self):
+        # b13019's /props says the path the server was given (-m). Only
+        # the name is kept, from a Windows server's path too.
+        for path, name in (
+                ("/home/u/kiln/models/Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf",
+                 "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"),
+                ("C:\\kiln\\models\\Qwen3.8-27B-UD-Q5_K_XL.gguf",
+                 "Qwen3.8-27B-UD-Q5_K_XL.gguf"),
+                ("./models/Qwen3.8-9B-Q8_0.gguf", "Qwen3.8-9B-Q8_0.gguf"),
+                ("none", "none"),
+                (42, "")):
+            with self.subTest(path=path):
+                handler = type("Named", (FakeLlama,), {"model_path": path})
+                with serve(handler) as url:
+                    info = server.probe(url, KEY)
+                self.assertEqual(info["model_file"], name)
 
     def test_wrong_key_is_still_recognised(self):
         with serve(FakeLlama) as url:
@@ -367,7 +394,8 @@ class ProbeTest(Base):
         with serve(handler) as url:
             info = server.probe(url, KEY)
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
-                                "ctx": 212992, "vision": True})
+                                "ctx": 212992, "vision": True,
+                                "model_file": ""})
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
                          [("/v1/models", False), ("/v1/models", True),
                           ("/props", True)])

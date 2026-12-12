@@ -20,6 +20,8 @@ import time
 import unittest
 from unittest import mock
 
+from http_fixture import start_server
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
@@ -160,8 +162,7 @@ class Stub(http.server.BaseHTTPRequestHandler):
 class FindingTheServer(unittest.TestCase):
     def serve(self, reply, **attrs):
         handler = type("H", (Stub,), dict(attrs, reply=reply))
-        httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        httpd = start_server(handler)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         return httpd.server_address[1]
@@ -195,7 +196,14 @@ class FindingTheServer(unittest.TestCase):
         self.addCleanup(setattr, control, "processes", saved)
         control.processes = lambda plat, port: (False, False)
         port = self.serve((200, "<html>OpenTDF</html>"))
-        facts = control.server_facts("windows", port, "")
+        # Keep the loopback request real. The simulated Windows host
+        # has no server by name, irrespective of the runner's DNS.
+        by_name = control.roots("windows", port)[1]
+        real = control.llama_health
+        with mock.patch.object(control, "llama_health", side_effect=lambda
+                               root, key: 0 if root == by_name
+                               else real(root, key)):
+            facts = control.server_facts("windows", port, "")
         self.assertEqual((facts["state"], facts["shadowed"]),
                          ("stopped", True))
         # Not 127.0.0.1, which is what reaches the other program.
@@ -250,6 +258,30 @@ class FindingTheServer(unittest.TestCase):
         health = [auth is not None for path, auth in heard
                   if path == "/health"]
         self.assertEqual(health, [False, True, True, True])
+
+    def test_the_quant_that_serves_is_read_from_its_weights_file(self):
+        # kiln tui's dashboard title: "Qwen4-35B-A3B Q4_K". The quant is
+        # the server's own file's, by its name; "" when it does not say.
+        port = self.serve((200, '{"status": "ok"}'))
+        alias = control.hardware.MODELS["qwen4-35b"]["alias"]
+        for model_file, quant in (
+                ("Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf", "Q4_K"),
+                ("", ""), ("my-own.gguf", "")):
+            info = {"auth": True, "alias": alias, "ctx": 65536,
+                    "vision": False, "model_file": model_file}
+            with self.subTest(model_file=model_file), \
+                    mock.patch.object(control, "processes",
+                                      return_value=(True, False)), \
+                    mock.patch.object(control.server, "probe",
+                                      return_value=info):
+                facts = control.server_facts("linux", port, "")
+                self.assertEqual((facts["state"], facts["alias"],
+                                  facts["quant"]), ("ready", alias, quant))
+        # Not serving: no quant either.
+        with mock.patch.object(control, "processes",
+                               return_value=(False, False)):
+            facts = control.server_facts("linux", _free_port(), "")
+        self.assertEqual((facts["state"], facts["quant"]), ("stopped", ""))
 
     def test_locate_reports_where_it_answered(self):
         port = self.serve((200, '{"status": "ok"}'))
@@ -715,7 +747,16 @@ class Serialising(unittest.TestCase):
     def setUp(self):
         self.ctl = control.Control()
         self.ctl.command = lambda args: [sys.executable, "-c",
-                                         "import time; time.sleep(30)"]
+                                         "import time; print('ready'); time.sleep(30)"]
+
+    def wait_for_log(self, job):
+        # Shutdown unlinks the log on Unix. Wait until the reader has
+        # opened it, or the reader thread can die before it starts.
+        end = time.monotonic() + 10
+        while "ready" not in job.view(0)["text"]:
+            if time.monotonic() > end:
+                self.fail("job did not publish its first line")
+            time.sleep(0.01)
 
     def tearDown(self):
         # Waited for, so each job finishes and deletes its log here rather
@@ -742,8 +783,10 @@ class Serialising(unittest.TestCase):
                 job.wait(20)
 
     def test_shutdown_cancels_all_but_a_start(self):
-        self.ctl.run({"action": "opencode"})
+        other = self.ctl.run({"action": "opencode"})
         start = self.ctl.spawn("start", "s", ["start", "base"])
+        self.wait_for_log(start)
+        self.wait_for_log(other)
         gone = self.ctl.shutdown()
         self.assertEqual(len(gone), 1)
         self.assertFalse(start.cancelled)
@@ -752,6 +795,8 @@ class Serialising(unittest.TestCase):
         # A start job keeps running, and its log holds the API key.
         start = self.ctl.spawn("start", "s", ["start", "base"])
         other = self.ctl.spawn("opencode", "o", ["opencode"])
+        self.wait_for_log(start)
+        self.wait_for_log(other)
         self.ctl.shutdown()
         self.assertTrue(start.running)
         if not control.WINDOWS:

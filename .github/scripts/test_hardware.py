@@ -110,6 +110,31 @@ class Files(unittest.TestCase):
                     self.assertEqual(hardware.family_of(name), fid, name)
                     self.assertEqual(hardware.quant_of(fam, name), q, name)
 
+    def test_the_quant_that_serves_comes_from_its_file(self):
+        # What kiln tui's dashboard title shows (control.server_facts):
+        # every quant of every model, by the name llama-server was given.
+        for fid, fam in M.items():
+            for q, _ in fam["quants"]:
+                name = hardware.weights_file(fam, q)
+                self.assertEqual(hardware.served_quant(fam["alias"], name),
+                                 q, name)
+        q4 = M["qwen4-35b"]
+        self.assertEqual(hardware.served_quant(
+            q4["alias"], "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"), "Q4_K")
+        # Anything else is "", and the title shows the model alone.
+        for alias, name in (
+                # the abliterated file under the stock alias, whose
+                # prefix it starts with
+                (q4["alias"], "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
+                (M["qwen4-35b-ablit"]["alias"], "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"),
+                (q4["alias"], "Qwen4-35B-A3B-IQ1_S.gguf"),      # not kiln's
+                (q4["alias"], "Qwen4-35B-A3B-Q4_K.bin"),
+                (q4["alias"], "none"),          # a router: no one model
+                (q4["alias"], ""), (q4["alias"], None),
+                ("someone-elses", "Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"),
+                ("", "")):
+            self.assertEqual(hardware.served_quant(alias, name), "", name)
+
 
 class Split(unittest.TestCase):
     """A quant published in parts: llama-server is given part 1 and
@@ -433,8 +458,7 @@ class InklingAbliterated(unittest.TestCase):
     def test_sized_as_itself_on_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf")
-            with open(path, "wb") as fh:
-                fh.truncate(17627940768)
+            sized(path, 17627940768)
             rec = keys(["--size-model", path, "--vram", str(CARD_32)])
             self.assertEqual(rec["FAMILY"], "inkling-mini-ablit")
             self.assertEqual(rec["REC_FAMILY"], "inkling-mini-ablit")
@@ -1131,6 +1155,62 @@ class Bandwidth(unittest.TestCase):
                     mock.patch.object(hardware, "_run", lambda argv: cores + "\n"):
                 self.assertEqual(
                     hardware.memory_bandwidth("Apple M4 Max (unified memory)"), gbs)
+
+
+class GpuNow(unittest.TestCase):
+    """The dashboard's GPU line: one nvidia-smi query, read field by
+    field. nvidia-smi itself is never run here."""
+
+    def test_every_field_a_card_reports(self):
+        self.assertEqual(hardware.parse_gpu_now("97, 29400, 32607, 412.35, 64\n"),
+                         {"util": 97.0, "used_mib": 29400.0,
+                          "total_mib": 32607.0, "watts": 412.35, "temp": 64.0})
+
+    def test_a_field_the_card_does_not_report_is_left_out(self):
+        got = hardware.parse_gpu_now("12, 900, 8192, [N/A], [Not Supported]\n")
+        self.assertEqual(got, {"util": 12.0, "used_mib": 900.0,
+                               "total_mib": 8192.0})
+
+    def test_with_two_cards_the_one_kiln_sizes_for(self):
+        # detect_gpu budgets the card with the most memory.
+        got = hardware.parse_gpu_now("5, 100, 12288, 30, 40\n"
+                                     "90, 20000, 24576, 300, 70\n")
+        self.assertEqual(got["total_mib"], 24576.0)
+        self.assertEqual(hardware.parse_gpu_now("garbage\n\n"), {})
+
+    def test_no_nvidia_smi_means_nothing_to_ask(self):
+        with mock.patch.object(hardware.shutil, "which", return_value=None), \
+                mock.patch.object(hardware.subprocess, "run") as run:
+            self.assertIsNone(hardware.gpu_now())
+        run.assert_not_called()
+
+    def test_a_query_that_fails_or_hangs_is_an_empty_answer(self):
+        import subprocess
+        with mock.patch.object(hardware.shutil, "which",
+                               return_value="/x/nvidia-smi"):
+            with mock.patch.object(hardware.subprocess, "run", side_effect=
+                                   subprocess.TimeoutExpired("nvidia-smi", 2)):
+                self.assertEqual(hardware.gpu_now(), {})
+            failed = mock.Mock(returncode=9, stdout="")
+            with mock.patch.object(hardware.subprocess, "run",
+                                   return_value=failed):
+                self.assertEqual(hardware.gpu_now(), {})
+
+    def test_one_query_with_a_short_timeout_and_no_window(self):
+        done = mock.Mock(returncode=0, stdout="50, 1000, 32607, 100, 50\n")
+        with mock.patch.object(hardware.shutil, "which",
+                               return_value="/x/nvidia-smi"), \
+                mock.patch.object(hardware.subprocess, "run",
+                                  return_value=done) as run:
+            self.assertEqual(hardware.gpu_now()["util"], 50.0)
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[0], "/x/nvidia-smi")
+        self.assertIn("--query-gpu=utilization.gpu,memory.used,memory.total,"
+                      "power.draw,temperature.gpu", argv)
+        kw = run.call_args[1]
+        self.assertEqual(kw["timeout"], 2)
+        self.assertEqual(kw["creationflags"],
+                         0x08000000 if os.name == "nt" else 0)
 
 
 if __name__ == "__main__":

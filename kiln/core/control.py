@@ -418,7 +418,9 @@ def locate(plat, port, key):
 
 
 def server_facts(plat, port, key):
-    """stopped, loading, ready, or foreign -- something else answers."""
+    """stopped, loading, ready, or foreign -- something else answers.
+    Ready, it also says the alias served, its quant ("" when its
+    weights file does not say), its window and whether it sees images."""
     llama_up, cf_up = processes(plat, port)
     root, status, in_the_way = _locate(plat, port, key)
     info = server.probe(root + "/v1", key) if status == 200 else None
@@ -431,12 +433,16 @@ def server_facts(plat, port, key):
         # the way once it is (by machine name, on Windows).
         root = roots(plat, port)[-1]
     out = {"state": state, "port": port, "local_url": root + "/v1",
-           "alias": "", "ctx": 0, "vision": False, "auth": True,
-           "tunnel": "", "shadowed": in_the_way}
+           "alias": "", "quant": "", "ctx": 0, "vision": False,
+           "auth": True, "tunnel": "", "shadowed": in_the_way}
     if info:
         out.update(auth=info.get("auth", True),
                    alias=info.get("alias", ""), ctx=info.get("ctx", 0),
                    vision=info.get("vision", False))
+        # From the server's own weights file, so it is what serves now,
+        # whatever kiln would start; "" when that cannot be told.
+        out["quant"] = hardware.served_quant(out["alias"],
+                                             info.get("model_file", ""))
     # The tunnel feature's address and why there is none, while it is on.
     tunnel = features.board_rows({"state": state, "running": cf_up},
                                  clients=False).get("tunnel") or {}
