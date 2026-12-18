@@ -105,9 +105,11 @@ LIVE_STALE = 15.0
 # While it reads a prompt the server says how far it has got once a
 # batch, 4,096 tokens as kiln starts it, so a slow reader's log is quiet
 # for longer than that and it is still at work. It gets three batches
-# at its last speed, or PROMPT_QUIET before it has said one.
+# at its last speed, or PROMPT_QUIET before it has said one, and never
+# more than PROMPT_QUIET_MOST.
 PROMPT_STEP = 4096
 PROMPT_QUIET = 120.0
+PROMPT_QUIET_MOST = 300.0
 # The views of Activity while a model serves, and what a hint calls them.
 DASH_VIEWS = ("dash", "stats", "srvlog")
 VIEW_NAMES = {"dash": "dashboard", "stats": "stats", "srvlog": "server log",
@@ -304,8 +306,10 @@ def redact(text, key):
     Activity pane is on screen for anyone looking or sharing it; k still
     copies the key."""
     # Each line: llama-server takes one key a line from the file. A key
-    # of your own (kiln key set) can be short, and shows less of itself.
-    for one in (key or "").split():
+    # of your own (kiln key set) can be short, and shows less of itself,
+    # or have spaces in it.
+    for one in (key or "").splitlines():
+        one = one.strip()
         if len(one) >= 12:
             text = text.replace(one, one[:6] + "\u2026" + one[-4:])
         elif len(one) >= 4:
@@ -432,7 +436,8 @@ def live_now(snap, now):
     quiet = LIVE_STALE
     if live["phase"] == "prompt":
         tps = live.get("tps") or 0
-        quiet = max(quiet, 3 * PROMPT_STEP / tps) if tps > 0 else PROMPT_QUIET
+        quiet = (min(max(quiet, 3 * PROMPT_STEP / tps), PROMPT_QUIET_MOST)
+                 if tps > 0 else PROMPT_QUIET)
     return None if now - snap["mtime"] > quiet else live
 
 

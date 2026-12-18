@@ -682,7 +682,8 @@ class FrontDoor(unittest.TestCase):
         self.kiln("disable", "tunnel")
         os.remove(self.events)
         r = self.run_sh("scripts/unix/cursor_tunnel.sh")
-        self.assertEqual(r.returncode, 1)
+        # 0, so that systemd's Restart=on-failure leaves it stopped.
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
         self.assertIn("the tunnel is turned off here", r.stderr)
         self.assertEqual(self.seen(), [])
 

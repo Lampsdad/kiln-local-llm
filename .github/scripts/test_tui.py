@@ -520,6 +520,11 @@ class App(unittest.TestCase):
         self.assertTrue(both.endswith("WXYZ or hu\u2026"))
         # Too short to tell from ordinary text.
         self.assertEqual(self.tui_app.redact("a1b a1b", "a1b"), "a1b a1b")
+        # kiln key set takes any one line, spaces and all: masked whole,
+        # not word by word, which would show every short word of it.
+        spaced = "ab cd ef gh ij kl"
+        self.assertEqual(self.tui_app.redact("Bearer %s." % spaced, spaced),
+                         "Bearer ab cd \u2026j kl.")
 
     def test_a_build_too_old_is_said_before_any_dialog(self):
         st = canned_status()
@@ -1922,6 +1927,13 @@ class App(unittest.TestCase):
         snap["session"] = s.view()
         self.assertIsNotNone(self.tui_app.live_now(snap, now + 100))
         self.assertIsNone(self.tui_app.live_now(snap, now + 130))
+        # However slowly: a server that has gone is not shown at work
+        # for long.
+        s.add(usage.event("progress", 0, task="10", phase="prompt",
+                          tokens=8192, done=0.2, tps=2.0))
+        snap["session"] = s.view()
+        self.assertIsNone(self.tui_app.live_now(
+            snap, now + self.tui_app.PROMPT_QUIET_MOST + 1))
         s.add(usage.event("done", 0, task="10", ctx_used=None))
         snap["session"] = s.view()
         # Catching up on a long log says how far it has got.

@@ -261,6 +261,10 @@ class Lines(unittest.TestCase):
         self.assertEqual((r["prompt_tps"], r["gen_tps"]), (None, None))
         self.assertAlmostEqual(usage.gen_tps(r), 1042 / 4.17592, places=1)
         self.assertIn("    output   1,042 tok  249.5 t/s  4.18 s", clean)
+        # Windows spells it -nan(ind).
+        events, _ = feed(text.replace("-nan tokens", "-nan(ind) tokens"))
+        r = [e for e in events if e["kind"] == "reply"][0]
+        self.assertEqual((r["prompt_tokens"], r["prompt_tps"]), (3233, None))
 
     def test_the_verbose_lines_are_skipped(self):
         events, clean = feed(NOISE)

@@ -79,7 +79,7 @@ PROMPT_LIVE = re.compile(r"\| task (\d+) \| prompt processing, n_tokens = *(\d+)
                          r"tokens per second")
 # The rate is a division llama.cpp prints as it comes: inf or nan when
 # there was no time or no token to divide by.
-RATE = r"(-?[\d.]+|-?inf|-?nan)"
+RATE = r"(-?[\d.]+|-?inf|-?nan(?:\(\w+\))?)"
 PROMPT_EVAL = re.compile(r"\| task (\d+) \| prompt eval time = *([\d.]+) ms / "
                          r"*(\d+) tokens \(.*?" + RATE + r" tokens per second\)")
 EVAL = re.compile(r"\| task (\d+) \| +eval time = *([\d.]+) ms / *(\d+) tokens "
@@ -115,7 +115,10 @@ def speed(tps):
 
 def rate(text):
     """A printed rate as a number, or None for inf and nan."""
-    tps = float(text)
+    try:
+        tps = float(text)
+    except ValueError:      # -nan(ind), as Windows spells it
+        return None
     return tps if 0 <= tps < float("inf") else None
 
 

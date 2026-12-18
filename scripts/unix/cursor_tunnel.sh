@@ -15,8 +15,10 @@ cd "$ROOT"
 . "$ROOT/scripts/unix/lib_python.sh"
 . "$ROOT/scripts/unix/lib_features.sh"
 if ! kiln_feature_on tunnel; then
+    # Exit 0: `kiln disable tunnel` closes this script's tunnel, and
+    # Restart=on-failure must not then start it again and again.
     echo "kiln: the tunnel is turned off here, so none was opened. Turn it on with: kiln enable tunnel" >&2
-    exit 1
+    exit 0
 fi
 LOG="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/qwen-cursor-tunnel.log"
 # Fedora setup drops cloudflared in /usr/local/bin; the WSL/Debian
