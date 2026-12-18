@@ -58,8 +58,21 @@ fi
 kiln_model_args "$BINARY"
 
 # ── stop any running instances ───────────────────────────────
-# Linux leaves the tunnel up across restarts, for a stable URL.
-if [ "$PLATFORM" = linux ]; then
+# KILN_NO_TUNNEL=1 gives this start no tunnel: no public URL, though
+# the LAN can still reach the port. The benchmark in kiln tui sets it,
+# so measuring a setup never puts a server on the internet. So does
+# turning the tunnel off: kiln disable tunnel.
+TUNNEL_OFF=""
+kiln_feature_on tunnel || TUNNEL_OFF=1
+NO_TUNNEL=""
+if [ -n "${KILN_NO_TUNNEL:-}" ] || [ -n "$TUNNEL_OFF" ]; then
+    NO_TUNNEL=1
+fi
+# Linux leaves the tunnel up across restarts, for a stable URL. Not
+# for a start that is to have none: left until the new server had
+# loaded, the old public URL reached it for those minutes, and for
+# good when the load failed.
+if [ "$PLATFORM" = linux ] && [ -z "$NO_TUNNEL" ]; then
     echo "Stopping any existing llama-server (cloudflared left running for stable URL)..."
     kiln_stop_server "$PORT" || true
 else
@@ -140,24 +153,13 @@ rm -f "$KILN_TUNNEL_ERROR"
 kiln_hooks ready
 
 # ── start cloudflared tunnel ─────────────────────────────────
-# KILN_NO_TUNNEL=1 skips the tunnel: no public URL, though the LAN
-# can still reach the port. The benchmark in kiln tui sets it, so
-# measuring a setup never puts a server on the internet. So does
-# turning the tunnel off: kiln disable tunnel.
-TUNNEL_OFF=""
-kiln_feature_on tunnel || TUNNEL_OFF=1
-if [ -n "${KILN_NO_TUNNEL:-}" ] || [ -n "$TUNNEL_OFF" ] ||
-   ! command -v cloudflared &>/dev/null; then
-    if [ -n "${KILN_NO_TUNNEL:-}" ] || [ -n "$TUNNEL_OFF" ]; then
-        # Linux leaves the tunnel up across restarts for a stable URL,
-        # so one may still be forwarding to this port. No tunnel means
-        # none. (macOS and Fedora stopped it before the server started.)
-        [ "$PLATFORM" = linux ] && { kiln_stop_tunnel "$PORT" || true; }
-        if [ -n "${KILN_NO_TUNNEL:-}" ]; then
-            echo "Tunnel skipped (KILN_NO_TUNNEL) -- no public URL."
-        else
-            echo "Tunnel skipped (the tunnel is turned off: kiln enable tunnel) -- no public URL."
-        fi
+# Not for a start that is to have none (NO_TUNNEL, above: any tunnel
+# to this port was stopped before the server started).
+if [ -n "$NO_TUNNEL" ] || ! command -v cloudflared &>/dev/null; then
+    if [ -n "${KILN_NO_TUNNEL:-}" ]; then
+        echo "Tunnel skipped (KILN_NO_TUNNEL) -- no public URL."
+    elif [ -n "$TUNNEL_OFF" ]; then
+        echo "Tunnel skipped (the tunnel is turned off: kiln enable tunnel) -- no public URL."
     else
         echo "WARNING: cloudflared not found. Skipping tunnel."
     fi

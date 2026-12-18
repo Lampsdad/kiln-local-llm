@@ -476,6 +476,20 @@ class App(unittest.TestCase):
             self.assertFalse(app.local)
         self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
 
+    def test_cursor_turned_off_means_no_tunnel_until_asked(self):
+        # Nothing left that needs a public URL, so a start opens none.
+        st = self.switched_off(self.with_clients(cursor_here=True), "cursor")
+
+        async def go(app, pilot):
+            self.assertTrue(app.local)
+            await pilot.press("s")
+            await pilot.pause(0.1)
+            self.assertNotIn("public Cloudflare tunnel", app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual([r["local"] for r in ctl.requests], [True])
+
     def test_clients_row_names_what_is_wired(self):
         st = self.with_clients(cursor_here=True, opencode_wired=True)
         st["server"]["state"] = "ready"

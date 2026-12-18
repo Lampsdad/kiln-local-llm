@@ -12,7 +12,9 @@ given, and why the last start got none.
 Turned off (`kiln disable tunnel`), kiln start opens no tunnel, as
 KILN_NO_TUNNEL=1 does, and says so. The status board drops its
 cloudflared and tunnel rows, and kiln tui its Tunnel rows and the l and
-t keys. kiln stop still stops a tunnel left running from before.
+t keys. A tunnel that is up is closed as it is turned off: kiln.sh and
+kiln.bat do that, the way they do for kiln stop, which still stops one
+left running from before.
 """
 import os
 import re

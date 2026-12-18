@@ -14,6 +14,7 @@ Anything that would download, install or stop a server is replaced by a
 stub in that copy, except the unknown-variant path, which is refused
 before any of that happens. The static checks run on any platform.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -98,6 +99,15 @@ class StaticChecks(unittest.TestCase):
         self.assertIn("quality", section(text, ":cmd_help"))
         self.assertIn("KL-divergence of each quant vs Q8_0", section(text, ":cmd_help"))
         self.assertIn("kiln bench | quality | clean | help", text)
+
+    def test_help_names_the_feature_switches_on_both(self):
+        bat = section(read("scripts", "windows", "kiln.bat"), ":cmd_help")
+        sh = read("kiln.sh")
+        sh = sh[sh.index("usage() {"):sh.index("\nUSAGE\n")]
+        for verb in ("features", "enable", "disable"):
+            with self.subTest(verb=verb):
+                self.assertIn("echo   %C_AC%" + verb + "%C_0% ", bat)
+                self.assertIn("\n   " + verb + " ", sh)
 
     def test_help_names_every_self_update_flag(self):
         # The help on both platforms once left out --release, the only way
@@ -287,6 +297,66 @@ class FrontDoor(unittest.TestCase):
         p = self.run_kiln(os.path.join(dst, "kiln.bat"), "quality")
         self.assertEqual(p.returncode, 5, p.out)
         self.assertIn("QUALITY-STUB", p.out)
+
+    # In place of kiln_tunnel.ps1: writes down that it was asked, and
+    # answers as if a tunnel were up while the file tunnel-up is there.
+    # No test here may reach the real one, which stops a real tunnel.
+    TUNNEL = {"scripts/windows/kiln_tunnel.ps1":
+              'param([int]$Port = 8080, [switch]$Stop)\n'
+              '$root = Join-Path $PSScriptRoot "..\\.."\n'
+              'Add-Content -LiteralPath (Join-Path $root "events") '
+              '-Value "stop $Port $Stop"\n'
+              'if (Test-Path -LiteralPath (Join-Path $root "tunnel-up")) '
+              '{ exit 0 }\nexit 1\n'}
+
+    def events(self, dst):
+        try:
+            with open(os.path.join(dst, "events")) as fh:
+                return fh.read().split()
+        except FileNotFoundError:
+            return []
+
+    def test_a_verb_of_a_feature_that_is_off_names_the_switch(self):
+        dst = self.checkout(stubs=self.TUNNEL)
+        kiln = os.path.join(dst, "kiln.bat")
+        # By hand: kiln disable bench is refused while kiln tui needs it.
+        os.makedirs(os.path.join(dst, ".kiln"))
+        with open(os.path.join(dst, ".kiln", "config.json"), "w") as fh:
+            json.dump({"features": {"cursor": False, "bench": False}}, fh)
+        p = self.run_kiln(kiln, "cursor --status")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" cursor is turned off here. Turn it on with: kiln "
+                      "enable cursor", p.out)
+        p = self.run_kiln(kiln, "tui")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" tui needs bench, which is turned off here. Turn it "
+                      "on with: kiln enable bench", p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_disable_tunnel_closes_the_one_that_is_up(self):
+        dst = self.checkout(stubs=self.TUNNEL)
+        kiln = os.path.join(dst, "kiln.bat")
+        up = os.path.join(dst, "tunnel-up")
+        open(up, "w").close()
+        p = self.run_kiln(kiln, "disable tunnel")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("tunnel is off. kiln enable tunnel turns it back on.",
+                      p.out)
+        self.assertIn(" stopped cloudflared: the tunnel that was up is "
+                      "closed", p.out)
+        # None up: it says only what the switch did.
+        os.remove(up)
+        p = self.run_kiln(kiln, "disable tunnel")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("tunnel is already off.", p.out)
+        self.assertNotIn("stopped cloudflared", p.out)
+        self.assertEqual(self.events(dst), ["stop", "8080", "True"] * 2)
+        # No other switch looks for a tunnel.
+        open(up, "w").close()
+        for tail in ("disable cursor", "enable cursor", "enable tunnel",
+                     "disable holodeck", "features"):
+            self.run_kiln(kiln, tail)
+        self.assertEqual(len(self.events(dst)), 6)
 
     def test_unknown_command_fails_and_still_prints_help(self):
         dst = self.checkout()

@@ -2,14 +2,22 @@
 # Run the Cursor quick tunnel and keep Cursor's OpenAI workaround in
 # step with it. cloudflared is a child of this process, not a pkill,
 # so a different cloudflared (T3's named tunnel) is left alone.
-# Cursor follows it the way it follows kiln start, through cursor.py, once
-# `kiln cursor` has been run in this checkout. On the way out the override
-# goes off again; systemd can also run `cursor.py --unfollow` on
-# ExecStopPost.
+# Cursor follows it the way it follows kiln start, through the hooks
+# (lib_features.sh), once `kiln cursor` has been run in this checkout.
+# On the way out the override goes off again; systemd can also run
+# `kiln/__main__.py hooks stop` on ExecStopPost.
+# The switches count here as they do for kiln start: with the tunnel
+# turned off none is opened, and with Cursor turned off it is left alone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-CURSOR=(python3 "$ROOT/kiln/__main__.py" cursor)
+cd "$ROOT"
+. "$ROOT/scripts/unix/lib_python.sh"
+. "$ROOT/scripts/unix/lib_features.sh"
+if ! kiln_feature_on tunnel; then
+    echo "kiln: the tunnel is turned off here, so none was opened. Turn it on with: kiln enable tunnel" >&2
+    exit 1
+fi
 LOG="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/qwen-cursor-tunnel.log"
 # Fedora setup drops cloudflared in /usr/local/bin; the WSL/Debian
 # installer uses ~/.local/bin. Prefer PATH, then those two locations.
@@ -32,7 +40,7 @@ CF=(
 )
 
 down() {
-    "${CURSOR[@]}" --unfollow || true
+    kiln_hooks stop
 }
 trap down EXIT
 
@@ -59,11 +67,11 @@ for _ in $(seq 1 60); do
     fi
     url="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' "$LOG" | tail -n 1 || true)"
     if [ -n "$url" ]; then
-        if [ ! -f "$ROOT/.kiln/cursor.json" ]; then
+        if kiln_feature_on cursor && [ ! -f "$ROOT/.kiln/cursor.json" ]; then
             echo "Run \`kiln cursor\` once to have Cursor follow this tunnel." >&2
-        elif ! "${CURSOR[@]}" --follow "$url"; then
-            echo "Cursor settings were not updated. The tunnel is still up." >&2
         fi
+        # Says what it did, and what it could not: never stops the tunnel.
+        kiln_hooks ready "${url}/v1"
         echo "Cursor base URL: ${url}/v1"
         break
     fi

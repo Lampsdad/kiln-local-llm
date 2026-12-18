@@ -153,6 +153,73 @@ class Switches(Temp):
     def run_main(self, *argv):
         return self.quiet(features.main, list(argv))
 
+    def test_a_file_saved_with_a_byte_order_mark_still_counts(self):
+        # Notepad and Windows PowerShell both write one. Read as broken,
+        # the file turned every feature back on, the tunnel included.
+        os.makedirs(self.dir)
+        with open(self.path, "w", encoding="utf-8-sig") as fh:
+            json.dump({"features": {"tunnel": False}}, fh)
+        (on, _, err) = self.quiet(features.is_on, "tunnel")
+        self.assertEqual((on, err), (False, ""))
+
+    def test_disable_undoes_what_the_feature_set_up_once(self):
+        calls = []
+        with mock.patch.object(features.get("cursor"), "off",
+                               lambda: calls.append("off")):
+            code, out, _ = self.run_main("disable", "cursor")
+            self.assertEqual((code, calls), (0, ["off"]))
+            # Already off: nothing left to undo.
+            self.run_main("disable", "cursor")
+            self.assertEqual(calls, ["off"])
+            self.run_main("enable", "cursor")
+            # Refused, so still on, and nothing is undone.
+            code, _, _ = self.run_main("disable", "client_config")
+            self.assertEqual((code, calls), (1, ["off"]))
+
+    def test_a_feature_that_cannot_undo_is_still_off(self):
+        def fails():
+            raise OSError("state.vscdb is locked")
+        with mock.patch.object(features.get("cursor"), "off", fails):
+            code, out, err = self.run_main("disable", "cursor")
+        self.assertEqual(code, 0)
+        self.assertIn("cursor is off.", out)
+        self.assertIn("did not finish undoing", err)
+        self.assertIn("state.vscdb is locked", err)
+        self.assertFalse(features.is_on("cursor"))
+
+    def test_why_a_verb_is_off_names_the_switch_to_turn(self):
+        self.put(json.dumps({"features": {"cursor": False, "bench": False}}))
+        self.assertEqual(features.why_off("cursor"),
+                         ("cursor is turned off here.",
+                          "Turn it on with: kiln enable cursor"))
+        # kiln enable tui would be refused: bench is what is off.
+        self.assertEqual(features.why_off("tui"),
+                         ("tui needs bench, which is turned off here.",
+                          "Turn it on with: kiln enable bench"))
+        code, out, _ = self.run_main("features", "--why", "tui")
+        self.assertEqual((code, out), (0, "tui needs bench, which is turned "
+                                          "off here.|Turn it on with: kiln "
+                                          "enable bench\n"))
+        with mock.patch.dict(features._loaded, {"pi": None}), \
+                mock.patch.dict(features._broken, {"pi": "ImportError: x"}):
+            self.assertEqual(features.why_off("pi"),
+                             ("pi cannot be loaded here.",
+                              "kiln features says why."))
+
+    def test_shared_code_is_listed_only_when_it_is_what_is_off(self):
+        text = "\n".join(features.listing())
+        self.assertNotIn("client_config", text)
+        self.assertIn("on   opencode ", text)
+        self.assertIn("(needs bench)", text)
+        self.put(json.dumps({"features": {"client_config": False}}))
+        text = "\n".join(features.listing())
+        self.assertIn("off  client_config", text)
+        self.assertIn("(off until client_config is on)", text)
+        # Still a feature to the shell, and to kiln enable.
+        self.assertIn("FEATURE_CLIENT_CONFIG=0", features.kv_lines())
+        code, out, _ = self.run_main("enable", "client_config")
+        self.assertEqual((code, out), (0, "client_config is on.\n"))
+
     def test_an_unknown_name_is_refused_and_writes_nothing(self):
         for verb in ("enable", "disable"):
             with self.subTest(verb):
@@ -410,6 +477,12 @@ class Next(Temp):
                                  "Cursor: ") + 120)
             # kiln.bat never said either.
             self.assertIsNone(cursor.next_hint({"front": "bat"}))
+            # With the tunnel turned off there is none for Cursor to
+            # follow, and none to connect it to.
+            config.set_enabled("tunnel", False)
+            self.assertIsNone(cursor.next_hint(ctx))
+            os.remove(cursor.RECORD)
+            self.assertIsNone(cursor.next_hint(ctx))
 
 
 class SelfUpdateOff(Temp):
@@ -503,6 +576,128 @@ class Entry(unittest.TestCase):
         self.assertTrue(all(line.endswith("=1")
                             for line in r.stdout.split()), r.stdout)
         self.assertEqual(r.stderr.count("cannot be used"), 1, r.stderr)
+
+
+@unittest.skipIf(os.name == "nt", "kiln.sh is the Unix front door")
+class FrontDoor(unittest.TestCase):
+    """kiln.sh and cursor_tunnel.sh in a copy of the checkout, with a
+    lib_tunnel.sh and a cloudflared that only write down what they were
+    asked: nothing here can reach a real tunnel."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = os.path.join(tmp.name, "kiln")
+        os.makedirs(self.root)
+        shutil.copy(os.path.join(ROOT, "kiln.sh"), self.root)
+        for name in ("scripts", "kiln"):
+            shutil.copytree(os.path.join(ROOT, name),
+                            os.path.join(self.root, name),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        self.events = os.path.join(self.root, "events")
+        self.up = os.path.join(self.root, "tunnel-up")
+        with open(os.path.join(self.root, "scripts", "unix",
+                               "lib_tunnel.sh"), "w") as fh:
+            fh.write('kiln_stop_tunnel() { echo "stop $1" >> "%s"; '
+                     '[ -f "%s" ]; }\n' % (self.events, self.up))
+        self.bin = os.path.join(tmp.name, "bin")
+        os.makedirs(self.bin)
+        fake = os.path.join(self.bin, "cloudflared")
+        with open(fake, "w") as fh:
+            fh.write('#!/bin/sh\necho "cloudflared $*" >> "%s"\n'
+                     'echo "INF https://kiln-test.trycloudflare.com"\n'
+                     'exec sleep 2\n' % self.events)
+        os.chmod(fake, 0o755)
+        self.env = dict(os.environ, HOME=tmp.name, XDG_RUNTIME_DIR=tmp.name,
+                        KILN_NO_UPDATE_CHECK="1",
+                        PATH=self.bin + os.pathsep + os.environ["PATH"])
+
+    def run_sh(self, script, *args):
+        return subprocess.run(
+            ["bash", os.path.join(self.root, script)] + list(args),
+            cwd=self.root, env=self.env, capture_output=True, text=True,
+            stdin=subprocess.DEVNULL, timeout=120)
+
+    def kiln(self, *args):
+        return self.run_sh("kiln.sh", *args)
+
+    def seen(self):
+        try:
+            with open(self.events) as fh:
+                return fh.read().split("\n")[:-1]
+        except FileNotFoundError:
+            return []
+
+    def test_a_verb_of_a_feature_that_is_off_names_the_switch(self):
+        # By hand: kiln disable bench is refused while kiln tui needs it.
+        os.makedirs(os.path.join(self.root, ".kiln"))
+        with open(os.path.join(self.root, ".kiln", "config.json"), "w") as fh:
+            json.dump({"features": {"cursor": False, "bench": False}}, fh)
+        r = self.kiln("cursor", "--status")
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (1, "", "kiln: cursor is turned off here. Turn it on "
+                                 "with: kiln enable cursor\n"))
+        r = self.kiln("tui")
+        self.assertEqual((r.returncode, r.stderr),
+                         (1, "kiln: tui needs bench, which is turned off "
+                             "here. Turn it on with: kiln enable bench\n"))
+        self.assertEqual(self.seen(), [])
+
+    def test_disable_tunnel_closes_the_one_that_is_up(self):
+        open(self.up, "w").close()
+        r = self.kiln("disable", "tunnel")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(r.stdout, "tunnel is off. kiln enable tunnel turns "
+                                   "it back on.\n stopped cloudflared: the "
+                                   "tunnel that was up is closed\n")
+        self.assertEqual(self.seen(), ["stop 8080"])
+
+    def test_disable_tunnel_with_none_up_says_only_that_it_is_off(self):
+        r = self.kiln("disable", "tunnel")
+        self.assertEqual((r.returncode, r.stdout),
+                         (0, "tunnel is off. kiln enable tunnel turns it "
+                             "back on.\n"))
+        # Asked again, it still looks for one left over.
+        r = self.kiln("disable", "tunnel")
+        self.assertEqual((r.returncode, r.stdout),
+                         (0, "tunnel is already off.\n"))
+        self.assertEqual(self.seen(), ["stop 8080", "stop 8080"])
+
+    def test_no_other_switch_touches_the_tunnel(self):
+        open(self.up, "w").close()
+        for args in (("disable", "cursor"), ("enable", "cursor"),
+                     ("enable", "tunnel"), ("disable", "holodeck"),
+                     ("features",)):
+            self.kiln(*args)
+        self.assertEqual(self.seen(), [])
+
+    def test_help_names_the_switches(self):
+        out = self.kiln("help").stdout
+        for line in ("   features          which features are on",
+                     "   enable NAME       turn a feature on",
+                     "   disable NAME      turn one off"):
+            self.assertIn(line, out)
+
+    def test_the_tunnel_service_opens_none_with_the_tunnel_off(self):
+        self.kiln("disable", "tunnel")
+        os.remove(self.events)
+        r = self.run_sh("scripts/unix/cursor_tunnel.sh")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("the tunnel is turned off here", r.stderr)
+        self.assertEqual(self.seen(), [])
+
+    def test_the_tunnel_service_leaves_cursor_alone_when_it_is_off(self):
+        asked = "Run `kiln cursor` once"
+        r = self.run_sh("scripts/unix/cursor_tunnel.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Cursor base URL: https://kiln-test.trycloudflare.com"
+                      "/v1", r.stdout)
+        self.assertIn(asked, r.stderr)
+        self.kiln("disable", "cursor")
+        r = self.run_sh("scripts/unix/cursor_tunnel.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(asked, r.stderr)
+        self.assertEqual(len(self.seen()), 2)
 
 
 if __name__ == "__main__":

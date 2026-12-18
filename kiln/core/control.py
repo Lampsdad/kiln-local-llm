@@ -466,11 +466,13 @@ def first_on_disk(models):
 
 
 def next_step(plat, llama, models, state, rec, clients=None,
-              tunnel_error="", serving_alias=""):
+              tunnel_error="", serving_alias="", tunnel=True):
     """The board's "Next:" line: the first unmet dependency, so following
     it repeatedly walks an empty checkout to a served model, and then to
     each coding tool on this machine wired up to it. clients is
-    client_facts(), read once the server is ready."""
+    client_facts(), read once the server is ready. tunnel is False when
+    the tunnel is turned off: a tool that can only be reached through
+    one is then not offered."""
     if not llama["installed"]:
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
@@ -519,7 +521,8 @@ def next_step(plat, llama, models, state, rec, clients=None,
     # order a local-first user reaches for them. One at a time: each n
     # wires one, and the line moves on to the next.
     for cid, c in clients.items():
-        if c["here"] and not c["wired"]:
+        if c["here"] and not c["wired"] and (
+                tunnel or not c.get("needs_tunnel")):
             return {"action": cid, "label": c["label"],
                     "text": "Connect %s (found on this machine)"
                             % c["label"]}
@@ -865,7 +868,8 @@ class Control:
             "next": next_step(self.plat, slow["llama"], models,
                               srv["state"], rec, clients,
                               srv.get("tunnel_error", ""),
-                              srv.get("alias", "")),
+                              srv.get("alias", ""),
+                              features.is_on("tunnel")),
             "start_default": first_on_disk(models),
             "busy": busy.summary() if busy else None,
             # Which features are on (features.py): the TUI hides the

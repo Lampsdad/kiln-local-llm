@@ -23,6 +23,8 @@ kiln.sh, kiln.bat and the start scripts ask through the one entry,
 kiln/__main__.py:
 
     features --kv          FEATURE_<NAME>=1 or 0 for every feature
+    features --why NAME    for a verb of a feature that is off: what is
+                           off, a |, and the command that turns it on
     next --kv sh|bat       the status board's Next hint for a running
                            server, from the first feature that has one:
                            NEXT_NOTE, NEXT_VERB, NEXT_TEXT (and NEXT_GAP,
@@ -105,11 +107,17 @@ class Feature:
                  run for this feature (control.ACTIONS).
     tui_keys     the TUI actions bound to keys that belong to it, hidden
                  while it is off.
+    shared       code other features are built on, with nothing of its
+                 own to turn off: `kiln features` leaves it out while it
+                 is on.
+    off          function(): what `kiln disable` undoes as it turns the
+                 feature off, since its verbs cannot be run afterwards.
     """
 
     def __init__(self, name, summary, verbs=(), requires=(), default_on=True,
                  hooks=(), board_rows=None, slow_facts=None, client=False,
-                 next_hint=None, tui_actions=None, tui_keys=()):
+                 next_hint=None, tui_actions=None, tui_keys=(), shared=False,
+                 off=None):
         if name not in MODULES:
             raise ValueError("%s is not in features.TABLE" % name)
         for event, order, fn in hooks:
@@ -128,6 +136,8 @@ class Feature:
         self.next_hint = next_hint
         self.tui_actions = dict(tui_actions or {})
         self.tui_keys = tuple(tui_keys)
+        self.shared = shared
+        self.off = off
 
     def __repr__(self):
         return "Feature(%r)" % self.name
@@ -331,6 +341,38 @@ def set_on(name, on, settings=None):
     return 0, ["%s is off. kiln enable %s turns it back on." % (name, name)]
 
 
+def turn_off(name):
+    """`kiln disable NAME`: set_on, and then what the feature undoes as it
+    goes (Feature.off), when this is what turned it off."""
+    was_on = get(name) is not None and configured(name)
+    code, lines = set_on(name, False)
+    print("\n".join(lines), file=sys.stderr if code else sys.stdout)
+    if code == 0 and was_on and get(name).off:
+        try:
+            get(name).off()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 -- it is off
+            sys.stdout.flush()
+            sys.stderr.write("kiln: %s is off, but did not finish undoing "
+                             "what it had set up: %s\n" % (name, e))
+    return code
+
+
+def why_off(name, settings=None):
+    """(what is off, the command that turns it on) for a verb of feature
+    name, which is not running: its own switch, or that of a feature it
+    needs."""
+    feat = get(name)
+    if feat is None:
+        return "%s cannot be loaded here." % name, "kiln features says why."
+    settings = settings if settings is not None else config.load()
+    off = name
+    if configured(name, settings):
+        off = next((r for r in feat.requires if not is_on(r, settings)), name)
+    what = ("%s is turned off here." % name if off == name else
+            "%s needs %s, which is turned off here." % (name, off))
+    return what, "Turn it on with: kiln enable %s" % off
+
+
 # ---- what the shell scripts read ------------------------------
 
 def kv_name(name):
@@ -372,18 +414,22 @@ def listing(settings=None):
     """`kiln features`: every feature, on or off, and what it does."""
     settings = settings if settings is not None else config.load()
     on = state(settings)
-    width = max([len(f.name) for f in known()] + [8])
+    # Shared code is listed only when it is what is off.
+    shown = [f for f in known() if not (f.shared and on[f.name])]
+    names = [f.name for f in shown]
+    width = max([len(n) for n in names] + [8])
     lines = ["", " Features   kiln enable NAME turns one on, kiln disable "
              "NAME turns it off", ""]
-    for f in known():
+    for f in shown:
         mark = "on " if on[f.name] else "off"
         note = ""
+        needs = [r for r in f.requires if r in names]
         if not on[f.name] and configured(f.name, settings):
             off = [r for r in f.requires if not on.get(r)]
             note = "  (off until %s %s on)" % (
                 _and(off), "is" if len(off) == 1 else "are")
-        elif f.requires:
-            note = "  (needs %s)" % _and(f.requires)
+        elif needs:
+            note = "  (needs %s)" % _and(needs)
         lines.append("   %s  %-*s  %s%s" % (mark, width, f.name, f.summary,
                                             note))
     for name, why in sorted(_broken.items()):
@@ -399,7 +445,12 @@ def main(argv=None):
         ap = argparse.ArgumentParser(prog="kiln features")
         ap.add_argument("--kv", action="store_true",
                         help="FEATURE_<NAME>=1|0 lines, for the shell")
+        ap.add_argument("--why", metavar="NAME", choices=sorted(MODULES),
+                        help=argparse.SUPPRESS)
         args = ap.parse_args(argv)
+        if args.why:
+            print("|".join(bat_safe(part) for part in why_off(args.why)))
+            return 0
         lines = kv_lines() if args.kv else listing()
         print("\n".join(lines))
         return 0
@@ -407,7 +458,9 @@ def main(argv=None):
         ap = argparse.ArgumentParser(prog="kiln " + verb)
         ap.add_argument("name", help="the feature, as kiln features lists it")
         args = ap.parse_args(argv)
-        code, lines = set_on(args.name, verb == "enable")
+        if verb == "disable":
+            return turn_off(args.name)
+        code, lines = set_on(args.name, True)
         print("\n".join(lines), file=sys.stderr if code else sys.stdout)
         return code
     if verb == "hooks":

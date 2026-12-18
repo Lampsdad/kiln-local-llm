@@ -2368,10 +2368,12 @@ class KilnApp(App):
             return
         # The clients that reach the model only through a public URL:
         # Cursor's needs_tunnel.
-        remote = [c for c in (s.get("clients") or {}).values()
-                  if c.get("needs_tunnel")]
-        if remote:
-            self.local = not any(c["here"] or c["wired"] for c in remote)
+        if s.get("clients") is None:
+            return
+        remote = [c for c in s["clients"].values() if c.get("needs_tunnel")]
+        # None of them, with Cursor turned off: nothing here needs a
+        # public URL.
+        self.local = not any(c["here"] or c["wired"] for c in remote)
 
     def action_toggle_local(self):
         if self.no_tunnel_env:

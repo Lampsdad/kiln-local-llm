@@ -49,7 +49,8 @@ def read(path=None):
     """The whole file as a dict: {} when it is missing, empty or unreadable."""
     path = path or PATH
     try:
-        with open(path, encoding="utf-8") as fh:
+        # -sig: an editor on Windows may save it with a byte order mark.
+        with open(path, encoding="utf-8-sig") as fh:
             text = fh.read()
     except FileNotFoundError:
         return {}

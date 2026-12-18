@@ -873,6 +873,17 @@ def on_stop(ctx):
     main(["--unfollow"])
 
 
+def on_disable():
+    """kiln disable cursor: Cursor gets its own settings back as the
+    feature goes, since kiln cursor --off cannot be run once it is off.
+    With Cursor open, they go back the moment it closes."""
+    rec = load_record()
+    if rec and main(["--off", "--no-wait"]
+                    + (["--db", rec["db"]] if rec.get("db") else [])):
+        print("kiln: to try again, turn it back on (kiln enable cursor) "
+              "and run kiln cursor --off.", file=sys.stderr)
+
+
 def waiting():
     """True while a connect is queued for Cursor to close: kiln cursor or
     kiln start found it open, and Cursor writes its settings back when it
@@ -905,6 +916,10 @@ def board_row(ctx):
 def next_hint(ctx):
     """The status board's last hint, once OpenCode and pi have had theirs.
     kiln.sh also says when Cursor is set up, and when it has no tunnel."""
+    if not features.is_on("tunnel"):
+        # No tunnel of kiln's for Cursor to be on, or to follow: it is on
+        # an address of your own (kiln cursor --url), or not in use.
+        return None
     if not os.path.isfile(RECORD):
         return {"verb": "cursor", "text": "connect Cursor to the server"}
     if ctx["front"] != "sh":
@@ -934,7 +949,7 @@ FEATURE = features.Feature(
     tui_actions={
         # Never waits: with Cursor open, the change is made once it closes.
         "cursor": (["cursor", "--no-wait"], "Set up Cursor")},
-    tui_keys=("simple:cursor",))
+    tui_keys=("simple:cursor",), off=on_disable)
 
 
 if __name__ == "__main__":

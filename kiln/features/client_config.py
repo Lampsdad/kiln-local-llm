@@ -401,4 +401,5 @@ def board_unwired(command, cfg, front):
 
 FEATURE = features.Feature(
     "client_config",
-    "the config reading and writing kiln opencode and kiln pi share")
+    "the config reading and writing kiln opencode and kiln pi share",
+    shared=True)

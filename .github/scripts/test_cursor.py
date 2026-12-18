@@ -26,7 +26,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from kiln.core import platform, server  # noqa: E402
+from kiln.core import features, platform, server  # noqa: E402
 from kiln.features import cursor  # noqa: E402
 
 TUNNEL = "https://first-quick-tunnel.trycloudflare.com/v1"
@@ -128,6 +128,25 @@ class Connecting(Sandbox):
         self.assertEqual(data["aiSettings"]["modelOverrideEnabled"],
                          ["my-own-model"])
         self.assertFalse(os.path.exists(cursor.RECORD))
+
+    def test_turning_the_feature_off_gives_them_back_too(self):
+        # kiln disable cursor: kiln cursor --off is refused afterwards,
+        # so this is the last chance to put Cursor's settings back.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cursor.on_disable()
+            # Never set up here: nothing to undo, and nothing to say.
+            self.assertEqual(out.getvalue(), "")
+            self.kiln_cursor()
+            self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+            # Its own record says which Cursor: no search for one.
+            with mock.patch.object(cursor, "find_db",
+                                   side_effect=AssertionError("searched")):
+                cursor.on_disable()
+        self.assertIn("Cursor has its own settings back", out.getvalue())
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+        self.assertFalse(os.path.exists(cursor.RECORD))
+        self.assertIs(features.get("cursor").off, cursor.on_disable)
 
     def test_a_fresh_profile_goes_back_to_off(self):
         self.write({})
@@ -390,6 +409,20 @@ class WhileCursorIsOpen(Sandbox):
         cursor.apply_pending()
         self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
 
+    def test_turning_the_feature_off_waits_too(self):
+        self.kiln_cursor()
+        self.open = True
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cursor.on_disable()
+        self.assertIn("the moment it closes", out.getvalue())
+        self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+        self.open = False
+        # What the waiter runs, which is no feature verb: it still works.
+        cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+        self.assertFalse(os.path.exists(cursor.RECORD))
+
     def test_off_while_open_waits_too(self):
         self.kiln_cursor()
         self.open = True
@@ -579,7 +612,6 @@ class Wiring(unittest.TestCase):
         self.assertIn('kiln\\__main__.py" hooks stop', kiln)
 
     def test_the_hooks_are_follow_and_unfollow(self):
-        from kiln.core import features
         calls = []
         with mock.patch.object(cursor, "main", calls.append):
             features.run_hook("ready", "https://x/v1",
@@ -589,10 +621,13 @@ class Wiring(unittest.TestCase):
             features.run_hook("stop", settings={"features": {"cursor": False}})
         self.assertEqual(calls, [["--follow", "https://x/v1"], ["--unfollow"]])
 
-    def test_the_tunnel_service_goes_through_cursor_py(self):
+    def test_the_tunnel_service_goes_through_the_hooks(self):
+        # The hooks are where a switch is honoured: with Cursor turned
+        # off they leave it alone, as they do for kiln start.
         text = self.read("scripts", "unix", "cursor_tunnel.sh")
-        self.assertIn('kiln/__main__.py" cursor)', text)
-        self.assertNotIn("cursor_sync", text)
+        self.assertIn('kiln_hooks ready "${url}/v1"', text)
+        self.assertIn("kiln_hooks stop", text)
+        self.assertNotIn("--follow", text)
 
     def test_follow_does_nothing_without_kiln_cursor(self):
         # The hooks run on every start and stop; until kiln cursor has

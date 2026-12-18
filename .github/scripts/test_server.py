@@ -10,9 +10,11 @@ project's and another checkout's on another port included. kiln's is the
 one serving kiln's port, as the start scripts launch it. Stopping it has
 to wait for the memory to be freed, or the next launch fails to load.
 
-The start scripts cannot be run here: they stop whatever serves port
-8080. So their order (the Ctrl+C trap before the health poll, the tunnel
-URL polled rather than slept for) is checked as text.
+The start scripts cannot be run whole here: they stop whatever serves
+port 8080. So their order (the Ctrl+C trap before the health poll, the
+tunnel URL polled rather than slept for) is checked as text. What a start
+stops, and when, is run for real, with every lib_*.sh it sources replaced
+by one that only writes down what it was asked.
 
 Hermetic: the "llama-server" processes are shell scripts by that name,
 on a random high port, so a real server on this machine is never
@@ -71,12 +73,28 @@ Server(("127.0.0.1", port), Health).serve_forever()
 '''
 
 
+def free_port():
+    """A port nothing listens on, with the one after it free too: the
+    tests start a stub on each. A number picked blind was now and then
+    one another test's listener had been given."""
+    for _ in range(100):
+        port = random.randint(20000, 30000)     # below the ephemeral range
+        try:
+            for p in (port, port + 1):
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", p))
+        except OSError:
+            continue
+        return port
+    raise RuntimeError("no free port found")
+
+
 class Sandbox(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
-        self.port = random.randint(50000, 59000)
+        self.port = free_port()
         self.procs = {}
         self.addCleanup(self.kill_all)
 
@@ -398,7 +416,7 @@ class StartScripts(unittest.TestCase):
                 self.assertIn('kiln_tunnel_failed "$CF_LOG" "$PORT"', text)
                 self.assertIn('rm -f "$KILN_TUNNEL_ERROR"', text)
                 self.assertLess(text.index('rm -f "$KILN_TUNNEL_ERROR"'),
-                                text.index("KILN_NO_TUNNEL"))
+                                text.index("Starting Cloudflare tunnel"))
 
     def test_stops_its_own_server_by_port(self):
         for f in self.SCRIPTS:
@@ -449,6 +467,127 @@ class StartScripts(unittest.TestCase):
             with self.subTest(f):
                 self.assertIn("kiln_stop_server 8080", text)
                 self.assertNotIn("pkill", text)
+
+
+@unittest.skipIf(sys.platform == "win32", "start.sh runs under bash")
+class StartOrder(unittest.TestCase):
+    """A start that is to have no tunnel leaves none forwarding to the new
+    server. Linux keeps the tunnel across restarts for a stable address,
+    and start.sh used to stop it only once the new server had loaded: for
+    the minutes a load takes the old public address reached the new
+    server, and it kept doing so when the load failed.
+
+    start.sh runs here in a copy of the checkout whose lib_*.sh only
+    write down what they are asked, so nothing real is stopped or
+    started. The feature switch is the real one: lib_features.sh, and
+    kiln/core/features.py reading .kiln/config.json."""
+
+    STUBS = {
+        "lib_variants.sh": 'V_LABEL=fake; V_ID=fake\n'
+                           '. "$SCRIPT_DIR/lib_python.sh"\n',
+        "lib_select.sh": 'MODEL=models/fake.gguf; V_ALIAS=fake\n'
+                         'kiln_model_args() { :; }\n',
+        "lib_api_key.sh": 'API_KEY_FILE=/dev/null; API_KEY=fake\n',
+        "lib_tunnel.sh": 'kiln_stop_tunnel() { echo "stop tunnel" >> events; }\n'
+                         'kiln_tunnel_pids() { :; }\n',
+        "lib_server.sh": 'KILN_TUNNEL_ERROR=.kiln/tunnel-error\n'
+                         'kiln_stop_server() { echo "stop server" >> events; }\n'
+                         # The server is a background job: its line first.
+                         'kiln_wait_healthy() {\n'
+                         '    local n=0\n'
+                         '    until grep -q launch events || [ $n -ge 100 ]; do\n'
+                         '        sleep 0.1; n=$((n + 1))\n'
+                         '    done\n'
+                         '    echo "wait" >> events; return "$FAKE_HEALTH"\n'
+                         '}\n'
+                         'kiln_wait_tunnel_url() { echo "https://fake.trycloudflare.com"; }\n'
+                         'kiln_tunnel_failed() { :; }\n'
+                         'kiln_shutdown() { :; }\n',
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        unix = os.path.join(self.root, "scripts", "unix")
+        os.makedirs(unix)
+        for name in ("start.sh", "lib_features.sh", "lib_python.sh"):
+            shutil.copy(os.path.join(UNIX_DIR, name), unix)
+        for name, body in self.STUBS.items():
+            with open(os.path.join(unix, name), "w") as fh:
+                fh.write(body)
+        shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(self.root, "kiln"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        for d in ("llama-bin", "models", ".kiln", "bin", "home"):
+            os.mkdir(os.path.join(self.root, d))
+        open(os.path.join(self.root, "models", "fake.gguf"), "w").close()
+        # They exit at once: the fake server so start.sh's last `wait`
+        # returns, the fake cloudflared because nothing reads from it.
+        self.exe(os.path.join("llama-bin", "llama-server"), 'echo "launch" >> events')
+        self.exe(os.path.join("bin", "cloudflared"), 'echo "tunnel" >> events')
+
+    def exe(self, path, body):
+        path = os.path.join(self.root, path)
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def start(self, plat, healthy=True, no_tunnel=False, off=False):
+        """(exit code, what was asked, in order) for one start."""
+        if off:
+            with open(os.path.join(self.root, ".kiln", "config.json"), "w") as fh:
+                fh.write('{"features": {"tunnel": false}}')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KILN_")}
+        # The fake cloudflared, ahead of a real one; HOME because start.sh
+        # looks in ~/.local/bin for it on Linux.
+        env.update(PATH=os.path.join(self.root, "bin") + os.pathsep + env["PATH"],
+                   HOME=os.path.join(self.root, "home"),
+                   FAKE_HEALTH="0" if healthy else "1",
+                   KILN_NO_CLIENTS="1", PYTHONDONTWRITEBYTECODE="1")
+        if no_tunnel:
+            env["KILN_NO_TUNNEL"] = "1"
+        events = os.path.join(self.root, "events")
+        open(events, "w").close()
+        r = subprocess.run(["bash", os.path.join(self.root, "scripts", "unix", "start.sh"), plat],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=120)
+        with open(events) as fh:
+            return r.returncode, fh.read().split("\n")[:-1], r.stdout + r.stderr
+
+    def test_no_tunnel_means_none_while_the_new_server_loads(self):
+        for how in ({"no_tunnel": True}, {"off": True}):
+            with self.subTest(how):
+                code, events, out = self.start("linux", **how)
+                self.assertEqual(code, 0, out)
+                self.assertIn("stop tunnel", events, out)
+                self.assertLess(events.index("stop tunnel"), events.index("launch"))
+                self.assertNotIn("tunnel", events)
+                self.assertNotIn("cloudflared left running", out)
+
+    def test_no_tunnel_means_none_after_a_load_that_failed(self):
+        for how in ({"no_tunnel": True}, {"off": True}):
+            with self.subTest(how):
+                code, events, out = self.start("linux", healthy=False, **how)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(events, ["stop server", "stop tunnel", "launch", "wait"])
+
+    def test_linux_keeps_its_tunnel_when_the_start_is_to_have_one(self):
+        code, events, out = self.start("linux")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("stop tunnel", events)
+        self.assertEqual(events[:3], ["stop server", "launch", "wait"])
+        self.assertIn("tunnel", events)
+        self.assertIn("cloudflared left running", out)
+
+    def test_the_others_stop_the_tunnel_before_every_start(self):
+        for plat in ("mac", "fedora"):
+            for how in ({}, {"no_tunnel": True}):
+                with self.subTest(plat=plat, how=how):
+                    code, events, out = self.start(plat, **how)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(events[:4],
+                                     ["stop server", "stop tunnel", "launch", "wait"])
+                    self.assertEqual("tunnel" in events, not how)
 
 
 @unittest.skipIf(sys.platform == "win32", "the probe runs under bash")

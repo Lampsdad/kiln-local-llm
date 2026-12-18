@@ -463,11 +463,19 @@ for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main_
 exit /b 0
 
 :: :need_feature <NAME> <name>  errorlevel 1, after saying how to turn
-:: it back on, when feature <name> is off.
+:: it back on, when feature <name> is off. features.py knows which
+:: switch that is: its own, or the one of a feature it needs (kiln tui
+:: needs bench). It strips anything cmd would parse.
 :need_feature
 call :features
 if not "!FEATURE_%~1!"=="0" exit /b 0
-echo  %C_ERR%%~2 is turned off here.%C_0% Turn it on with: kiln enable %~2
+set "OFF_WHAT=%~2 is turned off here."
+set "OFF_FIX=Turn it on with: kiln enable %~2"
+for /f "usebackq tokens=1,* delims=|" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" features --why %~2 2^>nul`) do (
+    set "OFF_WHAT=%%A"
+    set "OFF_FIX=%%B"
+)
+echo  %C_ERR%!OFF_WHAT!%C_0% !OFF_FIX!
 exit /b 1
 
 :: :unwired <opencode|pi>  errorlevel 0 when the tool is on PATH and
@@ -743,7 +751,15 @@ exit /b %errorlevel%
 call :need_python "to switch features."
 if errorlevel 1 exit /b 1
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" %1 %2 %3
-exit /b %errorlevel%
+if errorlevel 1 exit /b %errorlevel%
+if /I not "%~1 %~2"=="disable tunnel" exit /b 0
+:: Off means no public URL from here on, so a tunnel that is up goes
+:: now, and Cursor with it (the stop hooks), as on kiln stop.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port 8080 -Stop
+if errorlevel 1 exit /b 0
+echo  stopped cloudflared: the tunnel that was up is closed
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" hooks stop
+exit /b 0
 
 :cmd_clean
 call "%~dp0cleanup.bat"
@@ -813,6 +829,10 @@ echo   %C_AC%quality%C_0%                 KL-divergence of each quant vs Q8_0
 echo   %C_AC%clean%C_0%                   reclaim disk from superseded GGUFs
 echo   %C_AC%path%C_0%  [--remove]        put kiln on PATH, so it runs from any folder
 echo                           ^(setup does this; %C_AC%--remove%C_0% undoes it^)
+echo   %C_AC%features%C_0%                which features are on, and what each one is
+echo   %C_AC%enable%C_0%  NAME            turn a feature on
+echo   %C_AC%disable%C_0% NAME            turn one off: its commands, its rows on the
+echo                           status board and its keys in kiln tui go with it
 echo.
 echo  %C_HL%Variants:%C_0%
 echo   %C_AC%qwen4-35b%C_0%               Qwen4-35B-A3B: MoE, 3B active, MTP, vision,

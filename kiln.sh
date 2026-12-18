@@ -108,10 +108,13 @@ need_py() {
 }
 
 # need_feature NAME: a verb of a feature that is off stops here, and
-# says how to turn it back on.
+# says how to turn it back on. features.py knows which switch that is:
+# its own, or the one of a feature it needs (kiln tui needs bench).
 need_feature() {
+    local what="" fix=""
     kiln_feature_on "$1" && return 0
-    echo "kiln: $1 is turned off here. Turn it on with: kiln enable $1" >&2
+    IFS='|' read -r what fix < <("$PY" "$ROOT/kiln/__main__.py" features --why "$1" | tr -d '\r')
+    echo "kiln: ${what:-$1 is turned off here.} ${fix:-Turn it on with: kiln enable $1}" >&2
     exit 1
 }
 
@@ -453,6 +456,10 @@ usage() {
    clean             reclaim space from superseded GGUFs
    path [--remove]   put kiln on PATH, so it runs from any directory
                      (setup does this; --remove undoes it)
+   features          which features are on, and what each one is
+   enable NAME       turn a feature on
+   disable NAME      turn one off: its commands, its rows on the status
+                     board and its keys in kiln tui go with it
    help              this text
 
  With no command, kiln opens the TUI.
@@ -645,7 +652,16 @@ case "$CMD" in
         # kiln features lists them; kiln enable NAME / kiln disable NAME
         # switch one, in .kiln/config.json (kiln/core/features.py).
         need_py "to switch features."
-        exec "$PY" "$ROOT/kiln/__main__.py" "$@"
+        [ "$CMD ${2:-}" = "disable tunnel" ] || exec "$PY" "$ROOT/kiln/__main__.py" "$@"
+        "$PY" "$ROOT/kiln/__main__.py" "$@" || exit
+        # Off means no public URL from here on, so a tunnel that is up
+        # goes now, and Cursor with it (the stop hooks), as on kiln stop.
+        # shellcheck source=scripts/unix/lib_tunnel.sh
+        . "$UNIX/lib_tunnel.sh"
+        if kiln_stop_tunnel "$(server_port)"; then
+            echo " stopped cloudflared: the tunnel that was up is closed"
+            kiln_hooks stop
+        fi
         ;;
     clean)    exec "$UNIX/cleanup.sh" ;;
     path)     shift; exec "$UNIX/kiln_path.sh" "$@" ;;

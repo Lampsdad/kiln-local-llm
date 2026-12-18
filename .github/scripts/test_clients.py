@@ -298,7 +298,7 @@ class Wiring(unittest.TestCase):
         ready = text.index('echo "Server is ready."')
         follow = text.index("kiln_hooks ready\n")
         self.assertLess(ready, follow)
-        self.assertLess(follow, text.index("KILN_NO_TUNNEL:-"))
+        self.assertLess(follow, text.index("Starting Cloudflare tunnel"))
 
     def test_windows_start(self):
         text = self.read("scripts", "windows", "start.bat")

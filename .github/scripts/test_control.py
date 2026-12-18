@@ -554,6 +554,10 @@ class NextStep(unittest.TestCase):
         only_cursor = self.clients()
         only_cursor["opencode"]["here"] = only_cursor["pi"]["here"] = False
         self.assertEqual(step(only_cursor), "cursor")
+        # With the tunnel turned off there is nothing to connect it to.
+        self.assertIsNone(control.next_step(
+            "linux", self.LLAMA, self.HAVE, "ready", None, only_cursor,
+            tunnel=False))
         nothing = {cid: dict(c, here=False)
                    for cid, c in self.clients().items()}
         self.assertIsNone(step(nothing))
