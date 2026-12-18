@@ -5,8 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing: run `kiln status` (Windows) and paste the board
-        below. It answers most of the questions here on its own.
+        Before filing: run `kiln status` (`./kiln.sh status` on
+        macOS/Linux) and paste the board below. It answers most of the
+        questions here on its own.
 
   - type: textarea
     id: what-happened
@@ -43,7 +44,7 @@ body:
     id: kiln-version
     attributes:
       label: kiln version
-      description: The first row of the status board (`kiln status`, or `./kiln.sh` on macOS/Linux).
+      description: The first row of the status board (`kiln status`, or `./kiln.sh status` on macOS/Linux).
       placeholder: v1.1.0
 
   - type: input
@@ -84,7 +85,7 @@ body:
     id: status
     attributes:
       label: Output of `kiln status`
-      description: Windows only. Skip on macOS/Linux.
+      description: '`./kiln.sh status` on macOS/Linux.'
       render: text
 
   - type: textarea

@@ -24,7 +24,7 @@ Several constants here are load-bearing and were derived from the
 architecture rather than guessed:
 
 - the `0.85` allocation-slack factor and `34,816` bytes/token in
-  `scripts/hardware.py`
+  `kiln/core/hardware.py`
 - `q8_0` KV cache precision (**not** `q4_0` — see the recurrent-layer note
   in [models.md](models.md#what-makes-qwen38-27b-different))
 - `--parallel 1`, and the 4096/1024 batch sizes
@@ -40,7 +40,7 @@ changes it with a preference.
 kiln.bat / kiln.sh     the front door
 scripts/windows/       everything cmd.exe runs
 scripts/unix/          everything macOS and Linux run
-scripts/*.py           shared Python: hardware.py, opencode.py, pi_agent.py, ...
+kiln/                  the Python, one package: core/, backends/, features/
 scripts/banner.txt     the wordmark
 docs/                  this guide, the changelog, the security policy, NOTES.md
 ```
@@ -49,7 +49,8 @@ docs/                  this guide, the changelog, the security policy, NOTES.md
 own directory.** `models/`, `llama-bin/`, `api_key.txt` and `server.log`
 all live at the root and are referenced relatively, so a script that
 skips this resolves them into `scripts/windows/` and silently does the
-wrong thing.
+wrong thing. The Python finds the root through `kiln/core/paths.py`
+instead.
 
 ```bat
 cd /d "%~dp0..\.."
@@ -69,6 +70,84 @@ source its libraries through `$SCRIPT_DIR`, not `./`:
 
 Batch files call siblings with `%~dp0`, which is already relative to the
 calling script, so those need no adjustment.
+
+## The Python package
+
+All of kiln's Python is in `kiln/`, in three layers:
+
+```
+kiln/core/       what serving a model needs: hardware (the registry and
+                 sizing), download, server, control, plan, platform,
+                 paths, config, usage, tools, util, and features (the
+                 registry)
+kiln/backends/   what one engine's files and output mean: gguf.py, and
+                 llamacpp/serverlog.py for llama-server's log
+kiln/features/   everything that can be turned off: the clients, the
+                 tunnel, Cursor, self-update, the benchmark, the TUI
+```
+
+What serving a model needs, and what several features share, goes in
+core. Code that reads one engine's formats goes in backends. Anything a
+user could do without goes in features, so that it can be turned off.
+
+**One entry point.** Every script, and every child process kiln starts,
+runs `python kiln/__main__.py NAME [ARGS]`. `MODULES` in that file maps
+each NAME to its module, which then runs as `__main__` with ARGS.
+`features`, `enable`, `disable`, `hooks` and `next` all go to
+`kiln/core/features.py`. Run the file, never the folder:
+`python kiln` would write `kiln/__pycache__` into the checkout.
+
+**How a feature declares itself.** A feature's module ends with
+`FEATURE = Feature(...)` (`kiln/core/features.py`), which says what it
+adds:
+
+- `verbs`: its kiln verbs. While it is off, `kiln.sh` and `kiln.bat`
+  answer them with the command that turns it on.
+- `hooks`: `(event, order, function)` for each step it takes when the
+  server becomes ready or stops. A ready hook ordered before the tunnel
+  runs once the server answers; one ordered after it gets the public
+  URL. No hook may take the tunnel's own order, `TUNNEL_ORDER`.
+- `board_rows` and `slow_facts`: its facts on the TUI board.
+- `next_hint`: its line in the status board's `Next:` hint.
+- `tui_actions` and `tui_keys`: what the TUI may run for it, and the
+  keys hidden while it is off.
+- `requires`: the features it imports or cannot work without. It is
+  off while any of them is off.
+- `off`: what `kiln disable` undoes as it turns the feature off, since
+  its verbs cannot be run afterwards. Cursor gives Cursor's own
+  settings back there.
+- `shared`: set for code other features are built on, with nothing of
+  its own to turn off (`client_config`). `kiln features` lists it only
+  when it is off.
+
+A feature can span several modules. `sweep.py` and `fidelity.py`
+belong to `bench`, and `tui_app.py` to `tui`. Only the module named in
+the registry declares `FEATURE`; every other module in `kiln/features/`
+is listed with its feature in `OWNED_BY` in
+`.github/scripts/test_layers.py`.
+
+**Adding a feature:**
+
+1. Write `kiln/features/NAME.py`, ending with its `FEATURE`.
+2. Add it to `TABLE` in `kiln/core/features.py`, under the name its
+   `FEATURE` gives. That order is the order of the `Next:` hints and
+   the TUI rows.
+3. If it has a command line, add it to `MODULES` in `kiln/__main__.py`.
+4. For each verb, add a branch to `kiln.sh` and to
+   `scripts/windows/kiln.bat` that checks the feature is on
+   (`need_feature`) before it runs, and add the verb to both help
+   texts.
+5. Say what turning it off changes, in the table under
+   [Turning features off](reference.md#turning-features-off).
+
+**The layer rule.** Core never imports `kiln.features`; the one
+exception is the registry's loader in `kiln/core/features.py`.
+Backends import core only. A feature imports core, backends, its own
+modules and the features it names in `requires=`. The shell scripts
+reach a feature only through `kiln/__main__.py`, never by its module's
+path. `.github/scripts/test_layers.py` enforces this. A feature that
+turns out to need another one declares it in `requires=`, so that
+turning the other off turns it off too.
 
 ## Shell and batch conventions
 
@@ -90,7 +169,7 @@ Both script families are maintained in parallel — a change to
 
 ## Adding a model variant
 
-`MODELS` in `scripts/hardware.py` is the only place that knows what a
+`MODELS` in `kiln/core/hardware.py` is the only place that knows what a
 build *is*: repo, filename prefix, Cursor alias, quant ladder with byte
 sizes, MTP head, vision projector, sampling, draft length, minimum
 llama.cpp build and, where it matters, ubatch, a default reasoning
@@ -167,9 +246,10 @@ directory. Keep test fixtures independent of execution order and avoid
 fixed ports or writes to the shared checkout.
 
 `kiln tui` runs kiln commands rather than reimplementing them. A new
-verb reaches it through `build_args` in `scripts/control.py`, the one
-place a request becomes a command line. Keep everything in it a literal
-or a registry key.
+verb reaches it through `build_args` in `kiln/core/control.py`, the one
+place a request becomes a command line: a core verb is in `ACTIONS`
+there, a feature's in its `tui_actions`. Keep everything in it a
+literal or a registry key.
 
 Open an issue before a large change so you do not build something that
 does not fit the scope above.

@@ -73,7 +73,7 @@ still loading one. `kiln get` brings it back.
 
 Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
-`scripts/hardware.py` sizes the context window on all of them.
+`kiln/core/hardware.py` sizes the context window on all of them.
 
 ### Turning features off
 
@@ -86,9 +86,8 @@ off. `kiln features` lists them, `kiln disable NAME` turns one off and
 |---|---|
 | `opencode`, `pi` | No `kiln opencode` / `kiln pi`, no board hint or TUI key for it, and `kiln start` no longer moves it onto the model served. |
 | `clients` | `kiln start` leaves OpenCode and pi on the model they were on, as `KILN_NO_CLIENTS=1` does. |
-| `client_config` | What `opencode`, `pi` and `clients` share; turn those off first. |
-| `tunnel` | `kiln start` opens no tunnel, as `KILN_NO_TUNNEL=1` does, and the board and TUI drop the tunnel's rows and the `l` and `t` keys. `kiln stop` still stops a tunnel left from before. |
-| `cursor` | No `kiln cursor`, no hint or `C` key, and starts and stops leave Cursor's settings as they are. Run `kiln cursor --off` first to give Cursor its own settings back. |
+| `tunnel` | `kiln start` opens no tunnel, as `KILN_NO_TUNNEL=1` does, and the board and TUI drop the tunnel's rows and the `l` and `t` keys. A tunnel that is up is closed as you turn it off, and Cursor's override goes off with it, as on `kiln stop`. `cursor_tunnel.sh` opens none either. |
+| `cursor` | No `kiln cursor`, no hint or `C` key, and starts and stops leave Cursor alone. Turning it off first gives Cursor its own settings back, as `kiln cursor --off` does (with Cursor open, the moment it closes). With nothing left that needs a public URL, a start from the TUI opens no tunnel unless you press `l`. |
 | `selfupdate` | No daily check for a newer kiln, so no notice on the board and no `U` key. `kiln self-update` still runs when you type it. |
 | `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its fidelity check (`v`) or bandwidth estimate either. `tui` needs it. |
 | `tui` | No `kiln tui`; `kiln` with no command prints the status board. |
@@ -98,9 +97,12 @@ Serving a model is never a feature: `kiln setup`, `kiln update`,
 
 A feature that another one needs stays on: `kiln disable bench` names
 `tui` and the command that turns it off first. Turning on a feature
-whose requirement is off names the command that turns that on. A
-`.kiln/config.json` kiln cannot read is named once, and kiln runs on
-its defaults. Without Python every feature counts as on.
+whose requirement is off names the command that turns that on, and so
+does a command of a feature that is off. `client_config`, the code
+`opencode`, `pi` and `clients` share, is a switch too, but `kiln
+features` lists it only when it is off. A `.kiln/config.json` kiln
+cannot read is named once, and kiln runs on its defaults. Without
+Python every feature counts as on.
 
 ---
 
@@ -165,7 +167,9 @@ all time requests 1.2k · in 48M · out 3.1M
 All time is kept in `.kiln/usage.json`. It counts each request once,
 from the log. Requests served while kiln tui was closed are added the
 next time it opens, unless the server restarted in between, which
-starts a new log. "In" counts the prompt tokens the server worked
+starts a new log. A request the client gave up on part way (Stop in
+the client, say) counts with the tokens it had got to, and is left out
+of the speeds. "In" counts the prompt tokens the server worked
 through; tokens it reused from its prompt cache are not counted.
 Delete the file to start again from zero.
 
@@ -239,11 +243,11 @@ benchmark runs without the app:
 
 | Command | What it does |
 |---|---|
-| `python scripts/bench.py --list` | the setups on this machine |
-| `python scripts/bench.py` | measure the ones `--list` marks |
-| `python scripts/bench.py base-nomtp` | or name them |
-| `python scripts/bench.py --fidelity` | include the on-device fidelity check |
-| `python scripts/bench.py --report` | the last results, as markdown |
+| `python kiln/__main__.py bench --list` | the setups on this machine |
+| `python kiln/__main__.py bench` | measure the ones `--list` marks |
+| `python kiln/__main__.py bench base-nomtp` | or name them |
+| `python kiln/__main__.py bench --fidelity` | include the on-device fidelity check |
+| `python kiln/__main__.py bench --report` | the last results, as markdown |
 
 `kiln bench` is a different tool. It sweeps quants, batch sizes and KV
 precision with llama-bench, which cannot run speculative decoding, so it
@@ -351,7 +355,7 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | Flag | Value | Why |
 |---|---|---|
 | `--n-gpu-layers` | 99 | every layer on the GPU |
-| `--ctx-size` | detected | computed from your VRAM by `scripts/hardware.py` on every platform. Without Python, or if `hardware.py` fails, kiln passes `--fit on` and llama.cpp sizes it. If no GPU can be read, Windows assumes a 32 GB card (114,688 tokens) and macOS/Linux pass `--fit on` |
+| `--ctx-size` | detected | computed from your VRAM by `kiln/core/hardware.py` on every platform. Without Python, or if `hardware.py` fails, kiln passes `--fit on` and llama.cpp sizes it. If no GPU can be read, Windows assumes a 32 GB card (114,688 tokens) and macOS/Linux pass `--fit on` |
 | `--flash-attn` | `auto` | not `on` — gated attention at 256 head-dim falls back cleanly instead of erroring |
 | `--cache-type-k/v` | `q8_0` | halves KV vs f16; **not** `q4_0`, see the [recurrent-layer note](models.md#what-makes-qwen38-27b-different) |
 | `--parallel` | `1` | **the easy win.** The default (`-1` = auto) splits the KV cache across slots, so each request gets `ctx/N`. Single-user Cursor wants the whole window in one slot. |
@@ -371,13 +375,14 @@ you can confirm or override.
 ## Scripts
 
 You only ever type `kiln` (or `./kiln.sh`). Everything below sits in
-`scripts/` and is dispatched for you — this table is a map for people
-who want to read or change it.
+`scripts/` or `kiln/` and is dispatched for you — this table is a map
+for people who want to read or change it.
 
 ```text
 kiln.bat / kiln.sh     the front door you type
 scripts/windows/       everything cmd.exe runs
 scripts/unix/          everything macOS and Linux run
+kiln/                  the Python: core/, backends/ and features/
 docs/                  models, clients and reference pages, the changelog,
                        contributing guide, security policy, the logo, and
                        NOTES.md: why the tuned constants are what they are
@@ -411,28 +416,42 @@ docs/                  models, clients and reference pages, the changelog,
 | `kiln_tunnel.ps1` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared.exe`. Behind `kiln stop` and `start.bat`. |
 | `kiln_path.ps1` | Puts `kiln` on PATH: a `kiln.cmd` shim in `%USERPROFILE%\.local\bin`, and that folder on the user PATH. Behind `kiln path` and `kiln setup`. |
 
-**Shared** (`scripts/`)
+**Python** (`kiln/`)
+
+Everything runs through one entry point,
+`kiln/__main__.py NAME [ARGS]`. The code sits in three layers: `core/`
+for what serving a model needs, `backends/` for what one engine's files
+and log mean, and `features/` for everything that can be turned off.
+[CONTRIBUTING.md](CONTRIBUTING.md#the-python-package) has the rules.
+The `.py` files left in `scripts/` forward to their new places for one
+release, so old paths keep working.
 
 | Script | Purpose |
 |---|---|
-| `hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
-| `cursor.py` | Points Cursor at kiln's tunnel, lists the models and starts the chat on the one served, keeps it on each new tunnel, and gives Cursor's own settings back. Behind `kiln cursor`, and run by `kiln start` and `kiln stop`. |
-| `opencode.py` | Writes the `kiln` provider into OpenCode's config, on both sides of WSL. Detects Windows, WSL or Linux and works out the server URL. Behind `kiln opencode`. |
-| `pi_agent.py` | Writes the `kiln` provider into pi's `models.json`, with the same server probe and context sizing as `opencode.py`. Behind `kiln pi`. |
-| `clients.py` | A ready hook (see `features.py`): once the server answers, moves every OpenCode and pi config kiln set up onto the model served. |
-| `selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
-| `control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
-| `download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
-| `tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
-| `sweep.py` | The steps of `kiln bench` and `kiln quality`, behind `benchmark` / `quality` `.sh` and `.bat`, which keep each platform's wording. |
-| `features.py` / `config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, and its TUI keys. |
-| `tunnel.py` | The tunnel's facts for the TUI: whether `cloudflared` is installed, the tunnel's URL, why the last start had none. |
-| `bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
-| `fidelity.py` | The benchmark's fidelity check (`bench --fidelity`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
-| `gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads (the benchmark's bandwidth estimate). In `kiln/backends/`. |
-| `tui.py` / `tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app, its Activity dashboard included. |
-| `usage.py` | The dashboard's numbers, in a shape any engine can produce: requests, tokens, speeds, MTP and context, for the session and for all time (`.kiln/usage.json`). In `kiln/core/`. |
-| `serverlog.py` | Reads llama-server's `server.log` as it is written, for the dashboard: each request's timings as usage events, and the readable log. In `kiln/backends/llamacpp/`. |
+| `__main__.py` | The one entry point: runs the module that NAME stands for. `kiln.sh`, `kiln.bat`, the start scripts and kiln's own child processes all come in here. |
+| `core/hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
+| `core/download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
+| `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
+| `core/control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
+| `core/server.py` | The API key, what answers on kiln's port, and the URL a client on this machine should use. |
+| `core/plan.py` | What kiln would serve from this checkout: the files on disk for each model, the window `kiln start` would open, and the models a client config lists. |
+| `core/platform.py` | Windows, WSL, Linux or macOS, and from WSL the Windows side: each side's home folder, environment and paths. |
+| `core/paths.py` / `core/util.py` | Where the checkout and its files are; small helpers the features share. |
+| `core/features.py` / `core/config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, its TUI keys and the features it needs. |
+| `core/usage.py` | The dashboard's numbers, in a shape any engine can produce: requests, tokens, speeds, MTP and context, for the session and for all time (`.kiln/usage.json`). |
+| `backends/gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads (the benchmark's bandwidth estimate). |
+| `backends/llamacpp/serverlog.py` | Reads llama-server's `server.log` as it is written, for the dashboard: each request's timings as usage events, and the readable log. |
+| `features/cursor.py` | Points Cursor at kiln's tunnel, lists the models and starts the chat on the one served, keeps it on each new tunnel, and gives Cursor's own settings back. Behind `kiln cursor`, and run by `kiln start` and `kiln stop`. |
+| `features/opencode.py` | Writes the `kiln` provider into OpenCode's config, on both sides of WSL. Detects Windows, WSL or Linux and works out the server URL. Behind `kiln opencode`. |
+| `features/pi_agent.py` | Writes the `kiln` provider into pi's `models.json`, with the same server probe and context sizing as `opencode.py`. Behind `kiln pi`. |
+| `features/client_config.py` | What `opencode.py` and `pi_agent.py` share: reading and writing a client's JSON config safely, on each side of WSL. |
+| `features/clients.py` | A ready hook (see `core/features.py`): once the server answers, moves every OpenCode and pi config kiln set up onto the model served. |
+| `features/tunnel.py` | The tunnel as a feature, and its facts for the TUI: whether `cloudflared` is installed, the tunnel's URL, why the last start had none. |
+| `features/selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
+| `features/bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
+| `features/fidelity.py` | The benchmark's fidelity check (`bench --fidelity`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
+| `features/sweep.py` | The steps of `kiln bench` and `kiln quality`, behind `benchmark` / `quality` `.sh` and `.bat`, which keep each platform's wording. |
+| `features/tui.py` / `features/tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app, its Activity dashboard included. |
 
 **macOS and Linux** (`scripts/unix/`)
 
@@ -447,7 +466,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and `install.sh`. |
 | `download.sh` | Picks the model this GPU is sized for, then runs `download.py`. `QUANT=` and `VARIANT=` override. |
 | `start.sh` | Tuned launcher. Context comes from `hardware.py`, falling back to `--fit on`. `start_mac.sh` / `start_linux.sh` / `start_fedora.sh` run it for their platform. |
-| `cursor_tunnel.sh` | Runs a quick tunnel to port 8080 on its own, for a systemd service, and points Cursor at each new URL once `kiln cursor` has been run. Turns Cursor's override off when it stops. |
+| `cursor_tunnel.sh` | Runs a quick tunnel to port 8080 on its own, for a systemd service, and points Cursor at each new URL once `kiln cursor` has been run. Turns Cursor's override off when it stops. Opens no tunnel while the tunnel is turned off, and leaves Cursor alone while Cursor is. |
 | `benchmark.sh` / `quality.sh` / `cleanup.sh` | Shell twins of the Windows tools. |
 | `lib_variants.sh` / `lib_api_key.sh` | Shell twins of the Windows libraries. |
 | `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Used by `start.sh`. |

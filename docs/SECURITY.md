@@ -46,6 +46,15 @@ thing standing between an anonymous request and your GPU.
 - To start without the tunnel yourself, press `l` in `kiln tui`, or set
   `KILN_NO_TUNNEL=1` before `kiln start`. That removes the public URL.
   llama-server still listens on your LAN, behind the key.
+  `kiln disable tunnel` turns the tunnel off for every start, and
+  closes one that is up.
+- The numbers on `kiln tui`'s Activity dashboard never include what a
+  prompt or a reply said. The all-time totals it keeps in
+  `.kiln/usage.json` are counts (requests, errors, prompt and generated
+  tokens), the date counting began, and how far into each of the last
+  few logs they were counted: the log's inode with a hash of its first
+  bytes, and an offset. No prompt or reply text is written there.
+  `.kiln/config.json` holds only the feature switches.
 - On Windows, a WSL or Docker container that publishes the same port
   takes `127.0.0.1:8080` ahead of llama-server. The tunnel forwards to
   `localhost`, so it would publish that program instead of the model.

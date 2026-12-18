@@ -202,6 +202,8 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Update kiln itself | `kiln self-update` | `./kiln.sh self-update` |
 | Upgrade llama.cpp | `kiln update` | `./kiln.sh update` |
 | Put kiln on PATH, or take it off | `kiln path`, `kiln path --remove` | `./kiln.sh path`, `./kiln.sh path --remove` |
+| List the features, and which are on | `kiln features` | `./kiln.sh features` |
+| Turn a feature off, or back on | `kiln disable tunnel`, `kiln enable tunnel` | `./kiln.sh disable tunnel`, `./kiln.sh enable tunnel` |
 | Every command and model | `kiln help` | `./kiln.sh help` |
 
 With no model named, `kiln start` on Windows opens a picker that
@@ -210,7 +212,9 @@ the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4 and
 Inkling 2 Mini.
 
 The rest, from the app's keys to every script:
-[docs/reference.md](docs/reference.md).
+[docs/reference.md](docs/reference.md). Which features can be turned
+off, and what that changes:
+[Turning features off](docs/reference.md#turning-features-off).
 
 ## Connect a client
 
@@ -264,8 +268,9 @@ server start, and you paste it into Cursor again.
 
 To stay off the internet, set `KILN_NO_TUNNEL=1` before `kiln start`
 ([how](docs/reference.md#environment-variables)), or press `l` in the
-app. OpenCode and pi still work then; Cursor does not. The threat model
-is in [docs/SECURITY.md](docs/SECURITY.md).
+app; `kiln disable tunnel` keeps it off for good. OpenCode and pi still
+work then; Cursor does not. The threat model is in
+[docs/SECURITY.md](docs/SECURITY.md).
 
 ## Updating and uninstalling
 
@@ -289,7 +294,8 @@ build than the one you have, and asks first at a terminal.
    and `kiln pi --remove`.
 3. Take kiln off PATH: `kiln path --remove`.
 4. Delete the checkout. That removes `models/`, `llama-bin/`, `.kiln/`
-   (the app's Textual install) and `api_key.txt`.
+   (the app's Textual install, the feature switches and the usage
+   totals) and `api_key.txt`.
 5. If setup installed cloudflared, remove it too: on Windows,
    `C:\Program Files (x86)\cloudflared`; on Linux,
    `~/.local/bin/cloudflared`, or `/usr/local/bin/cloudflared` on
@@ -326,9 +332,10 @@ More, and the FAQ: [docs/reference.md](docs/reference.md#troubleshooting).
   measurements, choosing a quant.
 - [docs/clients.md](docs/clients.md): Cursor, OpenCode and pi in full,
   WSL, named tunnels.
-- [docs/reference.md](docs/reference.md): the app, the benchmark,
-  self-update, environment variables, tuned settings, scripts,
-  requirements, troubleshooting and FAQ.
+- [docs/reference.md](docs/reference.md): the app and its dashboard,
+  the benchmark, turning features off, self-update, environment
+  variables, tuned settings, scripts, requirements, troubleshooting and
+  FAQ.
 - [docs/NOTES.md](docs/NOTES.md): why the tuned constants are what they
   are, and the measurements behind them.
 - [docs/SECURITY.md](docs/SECURITY.md) and

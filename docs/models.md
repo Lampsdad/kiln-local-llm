@@ -70,7 +70,7 @@ with `v`, then run the selected setups with `r`. The benchmark measures
 next-token agreement with stock BF16 and shows your context window and
 generation speed alongside it. [Benchmark reference](reference.md#on-device-fidelity-check)
 
-Per quant, and per card (`python scripts/hardware.py --table qwen4`):
+Per quant, and per card (`python kiln/__main__.py hardware --table qwen4`):
 
 **Qwen4-35B-A3B** (with MTP q8_0 + vision q8_0)
 
@@ -200,7 +200,7 @@ measured on CUDA, so it is not picked off it.
 ### Qwen3.8 on every card
 
 `kiln hardware` runs this calculation for your own card. Here it is run
-ahead of time for common ones (`python scripts/hardware.py --table`).
+ahead of time for common ones (`python kiln/__main__.py hardware --table`).
 The last table is what kiln recommends for each card across both Qwen
 lines, the same one the README shows.
 
@@ -381,7 +381,7 @@ They are still the better answer than a 27B at 2 bits.
 | `UD-IQ3_XXS` | 10.9 GB | ~3% | below the floor `kiln` will pick on its own |
 
 Eleven quants are available for both 27B builds; the full ladder is in
-`scripts/hardware.py`, and `kiln get base` (or `ablit`) lists every one
+`kiln/core/hardware.py`, and `kiln get base` (or `ablit`) lists every one
 with the context it would leave on your card. `kiln` will not choose
 below `UD-IQ4_XS` by itself — see the 16 GB note in the
 [README](../README.md#which-model-your-card-gets).
@@ -451,7 +451,7 @@ older build, and does so before it stops the server you are running.
 Gemma's MTP support is older than that, but the fixes for its draft head (b10742), its vision tower (b10798) and
 required tool calls (b11059) came later.
 
-Per quant, and per card (`python scripts/hardware.py --table gemma`):
+Per quant, and per card (`python kiln/__main__.py hardware --table gemma`):
 
 **Gemma 4 31B** (with MTP q8_0 + vision f16)
 
@@ -549,7 +549,7 @@ back as proper tool calls.
   and V. kiln counts that, and the MTP head pays it again. Without it,
   the 31B `UD-Q5_K_XL` with MTP and vision would have been sized to
   108K on a 32 GB card and run out of memory. The numbers are in
-  `scripts/hardware.py`, above the Gemma entries.
+  `kiln/core/hardware.py`, above the Gemma entries.
 - **It thinks only when asked**, so `kiln start` passes
   `--reasoning on`. Qwen's template thinks by default. Either way the
   thinking lands in `reasoning_content`, not in your code.
@@ -601,7 +601,7 @@ slower decode in b12816–b12941 (#33424). `kiln get` upgrades an older
 build before it downloads, and `kiln update` does it on its own.
 `kiln start` refuses an older build before it stops the running server.
 
-Per quant, and per card (`python scripts/hardware.py --table inkling`):
+Per quant, and per card (`python kiln/__main__.py hardware --table inkling`):
 
 **Inkling 2 Mini** (with vision bf16)
 
@@ -694,7 +694,7 @@ short explanation. Why it is not faster than 3.4B active suggests is in
   about 10 bytes per row at ubatch 1024. So on NVIDIA **Inkling runs at
   `--ubatch-size 1024`**, like everything else, and gets the full 256K
   on 32 GB. Metal, Vulkan and the CPU still build the bias in full, so
-  there kiln keeps 256. The measurements are in `scripts/hardware.py`,
+  there kiln keeps 256. The measurements are in `kiln/core/hardware.py`,
   above the Inkling entry.
 - **It always thinks.** The template's default reasoning effort is
   `high`, and the thinking lands in `reasoning_content`. A client can

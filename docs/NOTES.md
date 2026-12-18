@@ -17,13 +17,13 @@ The defaults in this repo were developed and validated on:
 | OS | Windows 11 Home |
 
 `scripts/windows/start.bat` no longer hardcodes any of this — it reads
-VRAM and physical core count via `scripts/hardware.py` at launch. The numbers
-above are what the hand-loaded 131K context figure was measured against
-(see the formula note below — the probe computes 112K / 114688).
+VRAM and physical core count via `kiln/core/hardware.py` at launch. The
+numbers above are what the hand-loaded 131K context figure was measured
+against (see the formula note below — the probe computes 112K / 114688).
 
 ## Context-sizing formula
 
-`scripts/hardware.py` computes, for the 27B:
+`kiln/core/hardware.py` computes, for the 27B:
 
 ```
 free = VRAM - 1536 (driver) - weights - MTP - mmproj
@@ -48,7 +48,7 @@ probe still lands on 114688 for this card.
 
 ## Model variants
 
-`MODELS` in `scripts/hardware.py` is the only place that knows what a
+`MODELS` in `kiln/core/hardware.py` is the only place that knows what a
 build *is*: repo, filename prefix, Cursor alias, quant ladder, MTP head,
 vision projector, sampling, draft length and minimum llama.cpp build.
 `lib_variants.bat` / `lib_variants.sh` read it and hand the fields to the
@@ -106,7 +106,7 @@ calls, vision, a 106K-token needle and a concurrency soak passed. The
 abliterated build was not measured with it and keeps the defaults; so
 do other backends.
 
-**The byte sizes** in `scripts/hardware.py` are the actual sizes from
+**The byte sizes** in `kiln/core/hardware.py` are the actual sizes from
 the Hugging Face file listings, read 2026-09-04 for Qwen, 2026-10-14
 for Gemma 4, 2026-11-20 for Inkling 2 Mini and 2026-11-23 for its
 abliterated build. They feed the download menu, the free-space check and every

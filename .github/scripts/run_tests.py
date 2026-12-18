@@ -29,7 +29,7 @@ if sys.platform == "win32":
 else:
     GROUPS = {
         "git": {"test_selfupdate", "test_control", "test_bench", "test_opencode",
-                "test_pi", "test_llama_bin", "test_cloudflared_once"},
+                "test_pi", "test_llama_bin"},
     }
 
 
@@ -86,7 +86,7 @@ def batches(modules, jobs):
     if sys.platform == "win32":
         parts.update(test_selfupdate=3, test_windows_cli=5)
     else:
-        parts.update(test_server=2, test_cloudflared_once=1, test_selfupdate=2)
+        parts.update(test_server=2, test_selfupdate=2)
     if jobs > 1:
         priority = {name: i for i, name in enumerate(parts)}
         modules.sort(key=lambda m: priority.get(m, len(parts)))

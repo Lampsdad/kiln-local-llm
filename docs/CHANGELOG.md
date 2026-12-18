@@ -16,7 +16,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kiln start` skips its step. The switches are kept in
   `.kiln/config.json`; with no file, kiln behaves exactly as before.
   `kiln disable` refuses while another feature needs the one named,
-  and says which. See [reference.md](reference.md#turning-features-off).
+  and says which. Turning a feature off undoes what it had set up:
+  `kiln disable cursor` gives Cursor its own settings back, and
+  `kiln disable tunnel` closes a tunnel that is up. See
+  [reference.md](reference.md#turning-features-off).
 - **A dashboard in `kiln tui` while a model serves.** Activity splits in
   two. On the left is a readable tail of the server's log, and `v` shows
   it as written. On the right are numbers only: generation speed now and
@@ -27,6 +30,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the log and the numbers. Downloads and other jobs still show their
   own output while they run. See
   [reference.md](reference.md#the-full-screen-app).
+
+### Changed
+
+- **The Python moved into a package, `kiln/`.** It has three layers:
+  `kiln/core/` for what serving a model needs, `kiln/backends/` for
+  what one engine's files and log mean, and `kiln/features/` for
+  everything that can be turned off. There is one entry point,
+  `python kiln/__main__.py NAME`, which `kiln.sh`, `kiln.bat` and the
+  start scripts use. Nothing changes for `kiln` commands. If you ran a
+  script by its path, `scripts/hardware.py --table` say, it still works
+  for this release and then goes: use
+  `python kiln/__main__.py hardware --table`. The layers and how to add
+  a feature are in [CONTRIBUTING.md](CONTRIBUTING.md#the-python-package).
+
+### Fixed
+
+- **Linux: a start without a tunnel left the last start's tunnel up.**
+  With `KILN_NO_TUNNEL=1`, `kiln start` stopped the old tunnel only
+  after the new model had loaded, so the old public URL stayed open
+  while it loaded, and for good if the load failed. The tunnel now
+  stops before the model starts. macOS, Fedora and Windows already did.
 
 ### Removed
 
