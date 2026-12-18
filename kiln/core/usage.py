@@ -19,7 +19,8 @@ past its line), so a reader can tell what it has already counted.
               prompt_tps and gen_tps (the engine's own figures, or
               None: rate() works them out), draft_accepted,
               draft_generated, draft_len (all three None without a
-              draft model), ctx_used (None if unknown)
+              draft model), ctx_used (None if unknown), cut_short (the
+              client gave up on it: the figures are as far as it got)
     error     task, too_long (the prompt's tokens when it did not fit
               the window, else None)
     done      task, ctx_used: the request let go of the server
@@ -35,6 +36,8 @@ were counted to:
     {"totals": {"requests": 1204, "errors": 2, "prompt_tokens": ...,
                 "gen_tokens": ...},
      "log": {"source": "<the log's identity>", "at": 8123456},
+     "logs": [{"source": "<the log before it>", "at": 5120033},
+              {"source": "<the log's identity>", "at": 8123456}],
      "since": "2026-12-11"}
 
 The dashboard reads the current log from its start, which gives the
@@ -44,6 +47,11 @@ one opens, and a second kiln tui, or the same one reading the log
 again, counts nothing twice: each save reads the file again and merges
 into it. What is lost is a log replaced before any kiln tui read it to
 the end (a restart truncates server.log).
+
+"logs" is the last LOGS logs counted from, oldest first, and "log" the
+newest of them. More than one is kept for two kiln tuis open across a
+server restart: the one still to save what it read in the old log has
+to be able to tell that the other counted it already.
 
 The file is read with the rules of .kiln/config.json (config.py): no
 file or an empty one is a fresh start, one that cannot be read is named
@@ -71,6 +79,9 @@ RECENT = 20
 
 # Seconds between saves of the all-time totals while replies come in.
 SAVE_EVERY = 10.0
+
+# How many logs all time remembers its place in (see ALL TIME above).
+LOGS = 8
 
 
 def event(kind, at, **fields):
@@ -130,6 +141,10 @@ class Session:
             self.requests += 1
             self.prompt_tokens += e["prompt_tokens"]
             self.gen_tokens += e["gen_tokens"]
+            # Counted, but not the last reply: one cut short has no
+            # first-token time, and its speeds are its last live line's.
+            if e.get("cut_short"):
+                return
             self.last = e
             # A reply that wrote nothing has no speed to plot.
             if e["gen_tokens"]:
@@ -176,15 +191,21 @@ class Session:
 def read(path=None):
     """(doc, why): the file as a dict, and "" or why it cannot be used.
     config.read's rules, but the reason is handed back instead of
-    printed: inside kiln tui nobody would see stderr."""
+    printed: inside kiln tui nobody would see stderr.
+
+    doc is None, not {}, for a file that is there and could not be read
+    just now (held by another program, no permission). That is not a
+    file to start again from: what it holds is still in it."""
     path = path or PATH
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             text = fh.read()
     except FileNotFoundError:
         return {}, ""
-    except (OSError, ValueError) as e:  # ValueError: not UTF-8
-        return {}, getattr(e, "strerror", None) or str(e)
+    except OSError as e:
+        return None, e.strerror or str(e)
+    except ValueError as e:  # not UTF-8
+        return {}, str(e)
     if not text.strip():
         return {}, ""
     try:
@@ -209,18 +230,31 @@ def totals_of(doc):
     return out
 
 
-def log_of(doc):
-    """Where in which log the totals were counted to, or None."""
-    log = doc.get("log")
-    if (isinstance(log, dict) and isinstance(log.get("source"), str)
-            and isinstance(log.get("at"), int)
-            and not isinstance(log.get("at"), bool) and log["at"] >= 0):
-        return {"source": log["source"], "at": log["at"]}
-    return None
+def logs_of(doc):
+    """Where the totals were counted to in each log remembered, as
+    {source: at}, oldest first. "log" is read as well as "logs": a file
+    from before "logs" has only that."""
+    listed = doc.get("logs")
+    out = {}
+    for log in (listed if isinstance(listed, list) else []) + [doc.get("log")]:
+        if (isinstance(log, dict) and isinstance(log.get("source"), str)
+                and isinstance(log.get("at"), int)
+                and not isinstance(log.get("at"), bool) and log["at"] >= 0):
+            note(out, log["source"], log["at"])
+    return out
 
 
-def counted(log, source, at):
-    return bool(log) and log["source"] == source and at <= log["at"]
+def counted(logs, source, at):
+    return at <= logs.get(source, -1)
+
+
+def note(logs, source, at):
+    """The totals now include source up to at. A log not seen before
+    is the newest. One seen before keeps its place: a kiln tui saving
+    what it read in an older log does not make that the newest again."""
+    logs[source] = max(at, logs.get(source, 0))
+    while len(logs) > LOGS:
+        del logs[next(iter(logs))]
 
 
 def fold(totals, e):
@@ -242,16 +276,32 @@ class AllTime:
         self.path = path or PATH
         self.clock = clock
         doc, why = read(self.path)
-        # Said once by the front end; the file is replaced on the next
-        # save, as config.set_enabled replaces an unreadable config.
-        self.warning = ("%s cannot be used (%s), so the all-time totals "
-                        "start again from zero." % (config.shown(self.path),
-                                                    why)) if why else ""
+        # Said once by the front end. A file that makes no sense is
+        # replaced on the next save, as config.set_enabled replaces an
+        # unreadable config; one that could not be opened is left alone,
+        # and what is counted meanwhile is merged in once it can be.
+        self.warning = ""
+        if doc is None:
+            doc = {}
+            self.warning = ("%s cannot be read (%s). The all-time totals "
+                            "show only what is counted from now until it "
+                            "can be." % (config.shown(self.path), why))
+        elif why:
+            self.warning = ("%s cannot be used (%s), so the all-time totals "
+                            "start again from zero." % (config.shown(self.path),
+                                                        why))
         self.write_error = ""
         self.totals = totals_of(doc)
-        self.log = log_of(doc)
+        self.logs = logs_of(doc)
         self.pending = []
         self.saved_at = clock()
+
+    @property
+    def log(self):
+        """The newest log counted from and where to, or None."""
+        for source in reversed(list(self.logs)):
+            return {"source": source, "at": self.logs[source]}
+        return None
 
     def add(self, source, e):
         """Count e, which ends at e["at"] in the log named source,
@@ -259,10 +309,10 @@ class AllTime:
         yet (shorter than serverlog.HEAD) has no requests in it."""
         if source is None or e["kind"] not in ("reply", "error"):
             return False
-        if counted(self.log, source, e["at"]):
+        if counted(self.logs, source, e["at"]):
             return False
         fold(self.totals, e)
-        self.log = {"source": source, "at": e["at"]}
+        note(self.logs, source, e["at"])
         self.pending.append((source, e))
         return True
 
@@ -277,16 +327,25 @@ class AllTime:
         if not self.pending:
             return True
         doc, why = read(self.path)
-        totals, log = totals_of(doc), log_of(doc)
+        if doc is None:
+            # Written now, this would put what was just counted in place
+            # of every total the file holds.
+            self.saved_at = self.clock()
+            self.write_error = "could not save %s: it cannot be read (%s)" % (
+                config.shown(self.path), why)
+            return False
+        totals, logs = totals_of(doc), logs_of(doc)
         for source, e in self.pending:
-            if not counted(log, source, e["at"]):
+            if not counted(logs, source, e["at"]):
                 fold(totals, e)
-                log = {"source": source, "at": e["at"]}
+                note(logs, source, e["at"])
         kept = doc.get("totals")
         kept = dict(kept) if isinstance(kept, dict) else {}
         kept.update(totals)
         doc["totals"] = kept
-        doc["log"] = log
+        # Never empty: each pending event's log is in it by now.
+        doc["logs"] = [{"source": s, "at": at} for s, at in logs.items()]
+        doc["log"] = dict(doc["logs"][-1])
         if not isinstance(doc.get("since"), str):
             doc["since"] = datetime.date.today().isoformat()
         self.saved_at = self.clock()
@@ -297,5 +356,5 @@ class AllTime:
                 config.shown(self.path), e)
             return False
         self.write_error = ""
-        self.totals, self.log, self.pending = totals, log, []
+        self.totals, self.logs, self.pending = totals, logs, []
         return True

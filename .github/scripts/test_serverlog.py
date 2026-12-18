@@ -18,6 +18,7 @@ truncated is read again from its start, and only a new server run
 starts a new session; the readable lines echo nothing but numbers.
 """
 import os
+import re
 import sys
 import tempfile
 import time
@@ -36,6 +37,16 @@ STARTUP = """\
 0.06.494.253 W srv          init: chat template supports preserving reasoning, it is enabled by default (may use more tokens, disable via --no-reasoning-preserve)
 0.06.494.300 I srv  server_run_i: model loaded
 0.06.494.611 I srv  server_on_li: listening on http://127.0.0.1:18090
+"""
+
+# How b11669 starts: no "llama_server: initializing" first line, and
+# "model loaded" logged from another function.
+OLD_STARTUP = """\
+0.00.081.751 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.00.104.313 I srv    load_model: loading model 'models\\Qwen3.8-27B-UD-Q5_K_XL.gguf'
+0.15.375.163 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 114688, kv_unified = 'false'
+0.15.492.980 I srv  llama_server: model loaded
+0.15.493.136 I srv  llama_server: listening on http://127.0.0.1:8080
 """
 
 # Task 460045, with the MTP head: two live lines, then its timings.
@@ -71,6 +82,17 @@ TOO_LONG = """\
 78.28.775.426 E srv    send_error: task id = 125043, error: request (457963 tokens) exceeds the available context size (233472 tokens), try increasing it
 78.28.775.472 I slot      release: id  0 | task 125043 | stop processing: n_tokens = 3395, truncated = 0
 78.28.775.580 W srv          stop: cancel task, id_task = 125043
+"""
+
+# Given up on by the client while it wrote: live lines, a cancel, and
+# the slot released with no timings (llama.cpp's cancel only releases).
+CANCELLED = """\
+4.10.100.000 I slot launch_slot_: id  0 | task 300 | processing task, is_child = 0
+4.14.200.000 I slot print_timing: id  0 | task 300 | prompt processing, n_tokens =   8192, progress = 0.50, t =   4.10 s / 1998.05 tokens per second
+4.21.300.000 I slot print_timing: id  0 | task 300 | n_gen =    450, tg = 150.00 t/s, tg_3s = 149.00 t/s
+4.24.300.000 I slot print_timing: id  0 | task 300 | n_gen =    900, tg = 150.00 t/s, tg_3s = 151.00 t/s
+4.25.000.000 W srv          stop: cancel task, id_task = 300
+4.25.000.100 I slot      release: id  0 | task 300 | stop processing: n_tokens = 17300, truncated = 0
 """
 
 NOISE = """\
@@ -110,6 +132,13 @@ def feed(text):
 
 def kinds(events):
     return [e["kind"] for e in events]
+
+
+def later(text, minutes=400):
+    """text with every line's clock moved on, as a server that went on
+    running would have written it."""
+    return re.sub(r"^(\d+)\.", lambda m: "%d." % (int(m.group(1)) + minutes),
+                  text, flags=re.M)
 
 
 def drain(reader):
@@ -175,6 +204,63 @@ class Lines(unittest.TestCase):
         self.assertEqual((v["requests"], v["errors"], v["recent"], v["last"]),
                          (1, 1, [], None))
         self.assertEqual(v["ctx_used"], 3395)
+
+    def test_a_request_the_client_gave_up_on_is_counted_as_far_as_it_got(self):
+        # It has no timings. It used to be counted nowhere: not as a
+        # request, and not the 900 tokens it had written.
+        events, clean = feed(CANCELLED)
+        self.assertEqual(kinds(events), ["start", "progress", "progress",
+                                         "progress", "reply", "done"])
+        r = events[4]
+        self.assertEqual((r["prompt_tokens"], r["gen_tokens"], r["gen_tps"],
+                          r["ctx_used"], r["cut_short"]),
+                         (8192, 900, 150.0, 17300, True))
+        self.assertAlmostEqual(r["prompt_ms"], 4100.0)
+        self.assertAlmostEqual(r["gen_ms"], 6000.0)
+        self.assertEqual(clean, ["request  task 300", "    cancelled",
+                                 "    done     context 17,300 tok"])
+        s = usage.Session()
+        for e in feed(MTP_ON)[0] + events:
+            s.add(e)
+        view = s.view()
+        self.assertEqual((view["requests"], view["gen_tokens"]), (2, 2156))
+        # Not the last reply: it has no first-token time of its own.
+        self.assertAlmostEqual(view["last"]["gen_tps"], 152.39, places=1)
+        self.assertEqual(len(view["recent"]), 1)
+        # One that had not got as far as a live line stays uncounted, and
+        # a finished one is not cut short.
+        quick = "".join(l + "\n" for l in CANCELLED.splitlines()
+                        if "print_timing" not in l)
+        self.assertEqual(kinds(feed(quick)[0]), ["start", "done"])
+        self.assertFalse(feed(MTP_ON)[0][-2]["cut_short"])
+
+    def test_a_line_is_read_only_for_what_its_level_can_say(self):
+        # An error or a warning can quote what the client sent, and a line
+        # with no clock is the rest of another. Text in one that looks like
+        # the server's own lines is not shown as one.
+        for line in ("9.10.000.001 E srv  operator(): parse error near "
+                     "'listening on http://what-the-prompt-said'",
+                     "9.10.000.002 W srv  operator(): n_ctx_slot = 4096 "
+                     "launch_slot_: id  0 | task 7 | processing task",
+                     "listening on http://what-the-prompt-said",
+                     "load_model: loading model 'x'  n_ctx_slot = 99"):
+            with self.subTest(line):
+                events, clean = feed(line)
+                self.assertEqual(events, [])
+                self.assertNotIn("what-the-prompt-said", " ".join(clean))
+                self.assertNotIn("context window", " ".join(clean))
+
+    def test_a_rate_llama_cpp_could_not_work_out(self):
+        # No time or no token to divide by: it prints inf, or nan. The
+        # line used not to match at all, and its tokens were lost.
+        text = MTP_OFF.replace("249.29 tokens per second", "inf tokens per second")
+        text = text.replace("2825.46 tokens per second", "-nan tokens per second")
+        events, clean = feed(text)
+        r = [e for e in events if e["kind"] == "reply"][0]
+        self.assertEqual((r["prompt_tokens"], r["gen_tokens"]), (3233, 1042))
+        self.assertEqual((r["prompt_tps"], r["gen_tps"]), (None, None))
+        self.assertAlmostEqual(usage.gen_tps(r), 1042 / 4.17592, places=1)
+        self.assertIn("    output   1,042 tok  249.5 t/s  4.18 s", clean)
 
     def test_the_verbose_lines_are_skipped(self):
         events, clean = feed(NOISE)
@@ -281,9 +367,40 @@ class Files(unittest.TestCase):
         for e in b.events:
             s.add(e)
         self.assertEqual(kinds(b.events)[0], "run")
+        self.assertEqual(kinds(b.events).count("run"), 1)
         self.assertEqual(s.view()["requests"], 1)
         self.assertEqual(s.view()["gen_tokens"], 1042)
         self.assertNotEqual(r.tail.source(), first)
+
+    def test_a_build_that_does_not_say_it_is_starting_starts_a_new_session(self):
+        # kiln update changes the build, and b11669's log has no
+        # "initializing" first line. The session used to carry the last
+        # run's requests into this one.
+        self.write(STARTUP + MTP_ON)
+        r = serverlog.Reader(self.path)
+        s = usage.Session()
+        for e in drain(r)[0]:
+            s.add(e)
+        self.write(OLD_STARTUP + MTP_OFF)
+        events, clean, _ = drain(r)
+        for e in events:
+            s.add(e)
+        self.assertEqual(kinds(events)[0], "run")
+        self.assertEqual(kinds(events).count("run"), 1)
+        self.assertEqual(s.view()["requests"], 1)
+        self.assertEqual(s.view()["ctx_max"], 114688)
+        self.assertEqual(clean[:5], ["server starting", "loading the model",
+                                     "context window 114,688 tokens",
+                                     "model loaded",
+                                     "listening on http://127.0.0.1:8080"])
+
+    def test_the_first_log_read_starts_no_run_of_its_own(self):
+        # Nothing was read before it, so there is no session to end; and a
+        # log opened midway (kiln clean, then kiln tui) is not a start.
+        self.write(later(MTP_OFF))
+        events, clean, _ = drain(serverlog.Reader(self.path))
+        self.assertNotIn("run", kinds(events))
+        self.assertNotIn("server starting", clean)
 
     def test_a_log_deleted_and_made_again_is_read_from_its_start(self):
         # start.bat deletes server.log before llama-server makes a new one.
@@ -308,10 +425,7 @@ class Files(unittest.TestCase):
         for e in drain(r)[0]:
             s.add(e)
         size = os.path.getsize(self.path)
-        with open(self.path, "r+b") as fh:
-            fh.truncate(0)
-            fh.seek(size)
-            fh.write(MTP_OFF.encode())
+        self.empty_and_write(size, later(MTP_OFF))
         events, clean, _ = drain(r)
         for e in events:
             s.add(e)
@@ -319,6 +433,61 @@ class Files(unittest.TestCase):
         self.assertEqual(clean[0], "request  task 110")
         self.assertFalse([c for c in clean if "\0" in c])
         self.assertEqual(s.view()["requests"], 2)
+
+    def empty_and_write(self, at, text):
+        with open(self.path, "r+b") as fh:
+            fh.truncate(0)
+            fh.seek(at)
+            fh.write(text.encode())
+
+    def test_lines_a_little_out_of_order_are_not_another_run(self):
+        # The timing lines of one moment can be written out of order, so
+        # a log emptied between two of them starts a hair behind.
+        self.write(STARTUP + MTP_ON)
+        r = serverlog.Reader(self.path)
+        drain(r)
+        self.empty_and_write(os.path.getsize(self.path),
+                             later(MTP_OFF, 311).replace("311.25.713.925",
+                                                         "311.52.400.000"))
+        self.assertNotIn("run", kinds(drain(r)[0]))
+
+    def test_a_log_emptied_twice_is_two_logs(self):
+        # Both start with the same NULs. Told apart by where their text
+        # starts, or all time would take the second one's requests for
+        # the first one's, counted already.
+        self.write(STARTUP + MTP_ON)
+        r = serverlog.Reader(self.path)
+        drain(r)
+        whole = r.tail.source()
+        size = os.path.getsize(self.path)
+        self.empty_and_write(size, later(MTP_OFF))
+        events, _, _ = drain(r)
+        once = r.tail.source()
+        self.assertEqual(kinds(events).count("reply"), 1)
+        self.assertNotIn(once, (None, whole))
+        # Read by another kiln tui, a little at a time: the same log.
+        other = serverlog.Reader(self.path, chunk=400)
+        self.assertEqual(kinds(drain(other)[0]).count("reply"), 1)
+        self.assertEqual(other.tail.source(), once)
+        # Emptied again before the first reader looks: its size is not
+        # below where that reader had got to, and it is still a new log.
+        size = os.path.getsize(self.path)
+        self.empty_and_write(size, later(MTP_ON, 800))
+        events, _, _ = drain(r)
+        self.assertEqual(kinds(events).count("reply"), 1)
+        self.assertNotIn("run", kinds(events))
+        self.assertNotIn(r.tail.source(), (None, whole, once))
+        again = serverlog.Reader(self.path, chunk=400)
+        drain(again)
+        self.assertEqual(again.tail.source(), r.tail.source())
+
+    def test_an_emptied_log_has_no_identity_until_its_text_is_there(self):
+        self.write(STARTUP + MTP_ON)
+        r = serverlog.Reader(self.path)
+        drain(r)
+        self.empty_and_write(os.path.getsize(self.path), "x" * 40)
+        r.read()
+        self.assertIsNone(r.tail.source())
 
     def test_a_log_that_is_not_there_yet(self):
         r = serverlog.Reader(self.path)

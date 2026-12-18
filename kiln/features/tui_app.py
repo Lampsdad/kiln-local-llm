@@ -102,6 +102,12 @@ CHUNKS_PER_UPDATE = 8
 # A request whose log has been quiet this long is no longer running:
 # the server was stopped between its lines, say.
 LIVE_STALE = 15.0
+# While it reads a prompt the server says how far it has got once a
+# batch, 4,096 tokens as kiln starts it, so a slow reader's log is quiet
+# for longer than that and it is still at work. It gets three batches
+# at its last speed, or PROMPT_QUIET before it has said one.
+PROMPT_STEP = 4096
+PROMPT_QUIET = 120.0
 # The views of Activity while a model serves, and what a hint calls them.
 DASH_VIEWS = ("dash", "stats", "srvlog")
 VIEW_NAMES = {"dash": "dashboard", "stats": "stats", "srvlog": "server log",
@@ -297,8 +303,13 @@ def redact(text, key):
     start's output prints the whole key for pasting into Cursor, and the
     Activity pane is on screen for anyone looking or sharing it; k still
     copies the key."""
-    if key and len(key) >= 12 and key in text:
-        return text.replace(key, key[:6] + "\u2026" + key[-4:])
+    # Each line: llama-server takes one key a line from the file. A key
+    # of your own (kiln key set) can be short, and shows less of itself.
+    for one in (key or "").split():
+        if len(one) >= 12:
+            text = text.replace(one, one[:6] + "\u2026" + one[-4:])
+        elif len(one) >= 4:
+            text = text.replace(one, one[:2] + "\u2026")
     return text
 
 
@@ -416,9 +427,13 @@ def live_now(snap, now):
     """The request running now, or None: one whose log went quiet for
     LIVE_STALE has stopped, whatever its last line said."""
     live = snap["session"]["live"]
-    if live and now - snap["mtime"] > LIVE_STALE:
+    if not live:
         return None
-    return live
+    quiet = LIVE_STALE
+    if live["phase"] == "prompt":
+        tps = live.get("tps") or 0
+        quiet = max(quiet, 3 * PROMPT_STEP / tps) if tps > 0 else PROMPT_QUIET
+    return None if now - snap["mtime"] > quiet else live
 
 
 def live_text(snap, now=None):

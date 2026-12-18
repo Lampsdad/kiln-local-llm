@@ -127,6 +127,7 @@ class AllTime(unittest.TestCase):
                                          "prompt_tokens": 100,
                                          "gen_tokens": 50})
         self.assertEqual(doc["log"], {"source": "log-1", "at": 1200})
+        self.assertEqual(doc["logs"], [doc["log"]])
         self.assertRegex(doc["since"], r"^\d{4}-\d\d-\d\d$")
         # Written whole and renamed: no temporary file is left beside it.
         self.assertEqual(os.listdir(os.path.dirname(self.path)), ["usage.json"])
@@ -186,6 +187,78 @@ class AllTime(unittest.TestCase):
         self.assertEqual(self.on_disk()["totals"]["requests"], 2)
         self.assertEqual(self.on_disk()["log"]["source"], "log-2")
 
+    def test_a_kiln_tui_behind_a_restart_counts_nothing_twice(self):
+        # Two kiln tuis open across a server restart. One has read the new
+        # log and saved; the other then saves what it read in the old one.
+        # The file used to remember one log only, so the second save could
+        # not tell those requests were counted, added them again, and put
+        # the place back in the old log: the new log's were added again by
+        # the next kiln tui to open.
+        a, b = self.store(), self.store()
+        for tui in (a, b):
+            tui.add("log-1", reply(100))
+        a.add("log-2", reply(200))
+        a.save()
+        b.save()
+        doc = self.on_disk()
+        self.assertEqual(doc["totals"]["requests"], 2)
+        self.assertEqual(doc["log"], {"source": "log-2", "at": 200})
+        self.assertEqual(doc["logs"], [{"source": "log-1", "at": 100},
+                                       {"source": "log-2", "at": 200}])
+        c = self.store()
+        self.assertFalse(c.add("log-2", reply(200)))
+        self.assertFalse(c.add("log-1", reply(100)))
+        c.save()
+        self.assertEqual(self.on_disk()["totals"]["requests"], 2)
+
+    def test_what_only_the_one_behind_read_is_still_counted(self):
+        a, b = self.store(), self.store()
+        a.add("log-1", reply(100))
+        a.add("log-2", reply(200))
+        a.save()
+        for at in (100, 150):
+            b.add("log-1", reply(at))
+        b.save()
+        doc = self.on_disk()
+        self.assertEqual(doc["totals"]["requests"], 3)
+        # The newest log stays the newest.
+        self.assertEqual(doc["log"], {"source": "log-2", "at": 200})
+        self.assertEqual(doc["logs"][0], {"source": "log-1", "at": 150})
+
+    def test_a_file_from_before_it_kept_more_than_one_log(self):
+        self.put(json.dumps({"totals": {"requests": 3, "errors": 0,
+                                        "prompt_tokens": 30, "gen_tokens": 3},
+                             "log": {"source": "log-1", "at": 300}}))
+        a = self.store()
+        self.assertFalse(a.add("log-1", reply(300)))
+        self.assertTrue(a.add("log-1", reply(400)))
+        a.save()
+        self.assertEqual(self.on_disk()["logs"], [{"source": "log-1", "at": 400}])
+
+    def test_only_the_last_few_logs_are_remembered(self):
+        a = self.store()
+        for n in range(usage.LOGS + 3):
+            a.add("log-%d" % n, reply(100))
+        a.save()
+        doc = self.on_disk()
+        self.assertEqual([log["source"] for log in doc["logs"]],
+                         ["log-%d" % n for n in range(3, usage.LOGS + 3)])
+        self.assertEqual(doc["log"], doc["logs"][-1])
+        self.assertEqual(doc["totals"]["requests"], usage.LOGS + 3)
+
+    def test_logs_that_are_not_logs_are_left_out(self):
+        self.put(json.dumps({"logs": [{"source": "log-1", "at": 100}, "x", 7,
+                                      {"source": 3, "at": 1},
+                                      {"source": "log-0", "at": -1},
+                                      {"source": "log-9", "at": True}],
+                             "log": "nor this"}))
+        a = self.store()
+        self.assertEqual(a.warning, "")
+        self.assertEqual(a.log, {"source": "log-1", "at": 100})
+        self.assertFalse(a.add("log-1", reply(100)))
+        self.put(json.dumps({"logs": {"source": "log-1", "at": 100}}))
+        self.assertIsNone(self.store().log)
+
     def test_a_log_with_no_identity_yet_is_not_counted(self):
         a = self.store()
         self.assertFalse(a.add(None, reply(100)))
@@ -202,6 +275,52 @@ class AllTime(unittest.TestCase):
         a.save()
         self.assertEqual(self.on_disk()["totals"]["requests"], 1)
         self.assertEqual(self.store().warning, "")
+
+    def test_a_file_that_cannot_be_opened_is_not_started_again(self):
+        # Another program holding it, say, as a save comes round. Read as
+        # an empty file, it used to be written back with only what was
+        # just counted: every total it held was gone.
+        whole = {"totals": {"requests": 1000, "errors": 2,
+                            "prompt_tokens": 9000000, "gen_tokens": 400000,
+                            "cached_tokens": 5},
+                 "log": {"source": "log-1", "at": 500},
+                 "since": "2026-01-02", "mine": [1]}
+        self.put(json.dumps(whole))
+        a = self.store()
+        a.add("log-1", reply(600))
+        real_open = open
+
+        def held(path, *args, **kw):
+            if os.path.abspath(path) == os.path.abspath(self.path):
+                raise PermissionError(13, "Permission denied")
+            return real_open(path, *args, **kw)
+
+        with mock.patch("builtins.open", held):
+            self.assertFalse(a.save())
+            self.assertIn("cannot be read", a.write_error)
+            # Opened while it is held: named, and still not replaced.
+            b = self.store()
+            self.assertIn("cannot be read", b.warning)
+            b.add("log-1", reply(600))
+            self.assertFalse(b.save())
+        self.assertEqual(self.on_disk(), whole)
+        # Kept, and merged in by the next save that can read it.
+        for tui in (a, b):
+            self.assertTrue(tui.save())
+            self.assertEqual(tui.write_error, "")
+        doc = self.on_disk()
+        self.assertEqual(doc["totals"]["requests"], 1001)
+        self.assertEqual(doc["totals"]["cached_tokens"], 5)
+        self.assertEqual((doc["since"], doc["mine"]), ("2026-01-02", [1]))
+        self.assertEqual(b.totals["requests"], 1001)
+
+    def test_a_file_saved_with_a_byte_order_mark_is_read(self):
+        # What Windows PowerShell's Set-Content -Encoding UTF8 writes.
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8-sig") as fh:
+            json.dump({"totals": {"requests": 7}}, fh)
+        a = self.store()
+        self.assertEqual((a.warning, a.totals["requests"]), ("", 7))
 
     def test_a_file_that_is_not_an_object_is_named(self):
         self.put("[1, 2]")

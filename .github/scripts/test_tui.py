@@ -498,6 +498,14 @@ class App(unittest.TestCase):
         self.assertEqual(self.tui_app.redact("no key here", key),
                          "no key here")
         self.assertEqual(self.tui_app.redact("x", ""), "x")
+        # A short key of your own, and a key file with a key a line.
+        self.assertEqual(self.tui_app.redact("key: mysecret", "mysecret"),
+                         "key: my\u2026")
+        both = self.tui_app.redact("%s or hunter22" % key, key + "\nhunter22\n")
+        self.assertNotIn(key, both)
+        self.assertTrue(both.endswith("WXYZ or hu\u2026"))
+        # Too short to tell from ordinary text.
+        self.assertEqual(self.tui_app.redact("a1b a1b", "a1b"), "a1b a1b")
 
     def test_a_build_too_old_is_said_before_any_dialog(self):
         st = canned_status()
@@ -1888,6 +1896,20 @@ class App(unittest.TestCase):
         self.assertEqual(self.tui_app.stats_view(snap, now=stale)[0].plain,
                          "IDLE   last reply 152 t/s")
         self.assertEqual(self.tui_app.live_text(snap, now=stale), "")
+        # A prompt read slowly says how far it has got only once a batch:
+        # at 100 t/s that is every 41 s, and it is still being read.
+        s.add(usage.event("start", 0, task="10"))
+        snap["session"] = s.view()
+        self.assertIsNotNone(self.tui_app.live_now(snap, stale))
+        self.assertIsNone(self.tui_app.live_now(
+            snap, now + self.tui_app.PROMPT_QUIET + 1))
+        s.add(usage.event("progress", 0, task="10", phase="prompt",
+                          tokens=4096, done=0.1, tps=100.0))
+        snap["session"] = s.view()
+        self.assertIsNotNone(self.tui_app.live_now(snap, now + 100))
+        self.assertIsNone(self.tui_app.live_now(snap, now + 130))
+        s.add(usage.event("done", 0, task="10", ctx_used=None))
+        snap["session"] = s.view()
         # Catching up on a long log says how far it has got.
         snap.update(caught_up=False, read=0.4)
         self.assertEqual(self.tui_app.stats_view(snap, now=now)[0].plain,
