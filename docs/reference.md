@@ -21,8 +21,8 @@ page, [models.md](models.md), and so do clients,
 
 A bare `kiln start` on Windows opens a picker that defaults to what
 `kiln hardware` recommends. On macOS and Linux it runs
-the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4
-and Inkling 2 Mini.
+the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4,
+Inkling 2 Mini and Muse Glimmer.
 
 On Windows, `kiln setup` puts `kiln` on your PATH. It writes a small `kiln.cmd`
 into `%USERPROFILE%\.local\bin` and adds that folder to your user PATH,
@@ -360,10 +360,11 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | `--cache-type-k/v` | `q8_0` | halves KV vs f16; **not** `q4_0`, see the [recurrent-layer note](models.md#what-makes-qwen38-27b-different) |
 | `--parallel` | `1` | **the easy win.** The default (`-1` = auto) splits the KV cache across slots, so each request gets `ctx/N`. Single-user Cursor wants the whole window in one slot. |
 | `--batch-size` / `--ubatch-size` | 4096 / 1024 | larger prefill batches; a 32 GB card has the bandwidth and headroom. Windows and Linux; macOS keeps llama.cpp's 2048 / 512. Qwen4 pins 512, and Inkling 256 off NVIDIA |
+| `--spec-type` | `draft-mtp` | the model's MTP head, where it has one and the build knows the flag (b9180). Muse Glimmer's draft model is a DFlash drafter instead: `draft-dflash2`, at `--spec-draft-n-max 15`. `--no-mtp` leaves either out |
 | `--threads` | detected on Windows | Windows with Python: physical cores only — with everything on GPU, counting SMT siblings just adds contention. Windows without Python, and macOS/Linux: llama.cpp's default |
 | `--jinja` | on | correct tool-call parsing for agentic use |
 | `--reasoning-format` | `deepseek` | puts chain-of-thought in `message.reasoning_content` so thinking tokens stay out of code output |
-| sampling | per model | each model's published values. Qwen3.8 and Qwen4: temp 1.0, top-p 0.95, top-k 20, min-p 0.0. Gemma 4: the same with top-k 64. Inkling: temp 1.0 with top-p and top-k off |
+| sampling | per model | each model's published values. Qwen3.8 and Qwen4: temp 1.0, top-p 0.95, top-k 20, min-p 0.0. Gemma 4 and Muse Glimmer: the same with top-k 64. Inkling: temp 1.0 with top-p and top-k off |
 | `--api-key-file` | `api_key.txt` | see [Security](../README.md#security-in-brief) |
 
 The batch sizes and KV precision are reasoned from the architecture,
@@ -403,7 +404,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `install.bat` | One-time setup: llama.cpp binaries, cloudflared, `models/`. Takes the newest CUDA build of the newest bNNNN release, with its matching cudart. |
 | `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. Behind `kiln update`, and `kiln get` for a model that needs a newer build. |
 | `download.bat` | Finds Python and runs `download.py`, which asks for the model (argument 1 skips that) and the quant, and checks free space. Resumable. |
-| `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma and Inkling, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
+| `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma, Inkling and Muse Glimmer, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. Context comes from `hardware.py`; without Python it passes `--fit on`, and with no GPU readable it assumes a 32 GB card (114,688). |
 | `benchmark.bat` | Quant speed, ubatch sweep, KV precision, throughput vs depth. |
 | `quality.bat` | KL-divergence of each Qwen3.8-27B quant against Q8_0. |
@@ -493,8 +494,8 @@ Disk: Qwen4-35B-A3B's weights take 33–59 GB; `Q4_K`, kiln's pick on a
 32 GB card, is a 33 GB download. Qwen3.8-27B takes about 25 GB (21 GB of
 weights plus 4 GB for the MTP head and vision projector). Other models'
 weights take 3–10 GB (the distills), 4–35 GB (Gemma 4) and 18–28 GB
-(Inkling 2 Mini). On Windows, `kiln get` checks free space before it
-starts.
+(Inkling 2 Mini). Muse Glimmer 1.5 is 19 GB with its drafter and
+projector. On Windows, `kiln get` checks free space before it starts.
 
 ---
 
@@ -534,7 +535,9 @@ yourself. Then check that Cursor's key matches `kiln key show`.
 `reasoning_effort` as `medium`, `minimal` or `max`, which Qwen4's chat
 template does not have. Send `low`, `high`, `xhigh` or `none` instead.
 Whether Cursor sends one of those is unknown; see
-[clients.md](clients.md#qwen4-35b-a3b-in-cursor).
+[clients.md](clients.md#qwen4-35b-a3b-in-cursor). Muse Glimmer 1.5
+answers 400 to `minimal` and `max`: its template takes `low`, `medium`,
+`high` and `xhigh`.
 
 ---
 
@@ -593,8 +596,8 @@ lever — confirm it engaged before comparing anything.
 On a 24 GB card it leaves 24K of context, too little for agentic
 coding, and off NVIDIA it has not been tuned or measured, so kiln picks
 Qwen3.8 there. Nobody has yet measured its coding against the 27B's,
-and `kiln start base` still runs the 27B. Gemma 4 and Inkling 2 Mini
-also fit, and stay opt-in.
+and `kiln start base` still runs the 27B. Gemma 4, Inkling 2 Mini and
+Muse Glimmer 1.5 also fit, and stay opt-in.
 
 **Are the abliterated builds safe to expose?** See [what abliteration
 costs](models.md#what-abliteration-costs) and [SECURITY.md](SECURITY.md).

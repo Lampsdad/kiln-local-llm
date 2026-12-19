@@ -8,8 +8,8 @@
 # Sets: V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
 #       V_THIRD_PARTY V_QUANTS V_SPLIT
 #       V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
-#       V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
-#       V_UBATCH V_EFFORT
+#       V_SPEC_SAMPLING_N V_SPEC_TYPE V_DRAFT_NAME V_SAMPLING
+#       V_REASONING V_MIN_BUILD V_UBATCH V_EFFORT
 #
 # The registry itself lives in kiln/core/hardware.py, which is also
 # what sizes the launch -- one file knows what a variant IS, so
@@ -19,8 +19,9 @@
 # The base/ablit fallback below exists for one case: Python missing
 # on a machine that already has the weights (someone copied the GGUFs
 # in by hand). It covers the two original 27B variants only -- every
-# other family (9b, 4b, Gemma 4, Inkling, Qwen4) is Python-path only, because you
-# cannot have downloaded it without Python in the first place.
+# other family (9b, 4b, Gemma 4, Inkling, Qwen4, Muse Glimmer) is
+# Python-path only, because you cannot have downloaded it without
+# Python in the first place.
 
 _kiln_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # KILN_PY, not `command -v python3`: on Windows that resolves to
@@ -80,13 +81,16 @@ V_UNCENSORED=0; V_THIRD_PARTY=0; V_QUANTS=""; V_SPLIT=""
 V_MTP_FILES=""; V_MMPROJ_FILES=""; V_SPEC_N=3; V_SPEC_SAMPLING=""
 V_SPEC_SAMPLING_N=""; V_SAMPLING=""; V_REASONING=""; V_MIN_BUILD=0
 V_UBATCH=""; V_EFFORT=""
+# The draft model's --spec-type and what to call it. Muse Glimmer's
+# is a DFlash drafter; every other family's is an MTP head.
+V_SPEC_TYPE="draft-mtp"; V_DRAFT_NAME="MTP"
 
 if [ -n "$_kiln_py" ] && [ -f "$_kiln_root/kiln/__main__.py" ]; then
     # Only the keys named here are read (kiln_read_kv, lib_python.sh).
     kiln_read_kv V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED \
         V_THIRD_PARTY V_QUANTS V_SPLIT V_MTP_FILES V_MMPROJ_FILES V_SPEC_N \
-        V_SPEC_SAMPLING V_SPEC_SAMPLING_N V_SAMPLING V_REASONING \
-        V_MIN_BUILD V_UBATCH V_EFFORT \
+        V_SPEC_SAMPLING V_SPEC_SAMPLING_N V_SPEC_TYPE V_DRAFT_NAME \
+        V_SAMPLING V_REASONING V_MIN_BUILD V_UBATCH V_EFFORT \
         < <("$_kiln_py" "$_kiln_root/kiln/__main__.py" hardware \
                 --variant "${VARIANT:-base}" 2>/dev/null)
 fi
@@ -117,8 +121,8 @@ if [ -z "$V_ID" ]; then
         *)
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
             echo "       Use qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b," >&2
-            echo "       gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini" >&2
-            echo "       or inkling-mini-ablit." >&2
+            echo "       gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini," >&2
+            echo "       inkling-mini-ablit or glimmer-30b." >&2
             echo "       (All but base and ablit need python3 on PATH.)" >&2
             exit 1
             ;;

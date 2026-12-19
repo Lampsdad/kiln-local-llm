@@ -467,11 +467,12 @@ KEEP = {"reading": 12, "now": 11, "requests": 10, "context": 9,
         "alltime": 3, "rule": 1}
 
 
-def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None):
+def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP"):
     """The dashboard's numbers, as lines of text, at most rows of them
     (see KEEP). Numbers only: nothing from a prompt or a reply, so the
     screen can be shared. ctx_max is the window the Server panel shows;
-    the log's own figure stands in when the server has not said."""
+    the log's own figure stands in when the server has not said. draft
+    is what the served model's draft model is called."""
     now = time.time() if now is None else now
     s = snap["session"]
     lines = []
@@ -506,8 +507,8 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None):
                         % (compact(last["prompt_tps"]),
                            last["first_token_s"]), ""))
     if s["draft"]:
-        line("mtp", ("MTP accepted %.0f%%  (avg len %.1f)"
-                     % (100 * s["draft"]["accepted"],
+        line("mtp", ("%s accepted %.0f%%  (avg len %.1f)"
+                     % (draft, 100 * s["draft"]["accepted"],
                         s["draft"]["mean_len"]), ""))
     line("rule", ("─" * 30, "dim"))
     head = [("SESSION", "bold")]
@@ -1596,7 +1597,8 @@ class KilnApp(App):
                 disk = m["quant"]
                 ctx = kctx(m["ctx"])
                 if m["has_mtp_head"] and m["ctx_no_mtp"]:
-                    ctx += " / %s without MTP" % kctx(m["ctx_no_mtp"])
+                    ctx += " / %s without %s" % (kctx(m["ctx_no_mtp"]),
+                                                 m.get("draft", "MTP"))
             else:
                 # Files but no quant to start: a split quant that
                 # stopped between parts, or a head or projector left
@@ -1700,8 +1702,10 @@ class KilnApp(App):
         m = self.selected()
         start = "-"
         if m and m["quant"]:
-            mtp = ("no MTP head" if not m["has_mtp_head"] else
-                   "MTP off" if self.no_mtp else "MTP on")
+            draft = m.get("draft", "MTP")
+            mtp = ("no %s" % m.get("draft_noun", "MTP head")
+                   if not m["has_mtp_head"] else
+                   "%s off" % draft if self.no_mtp else "%s on" % draft)
             start = "%s %s  ·  %s" % (m["label"], m["quant"], mtp)
             if has_tunnel:
                 start += "  ·  tunnel %s" % ("off" if self.local else "on")
@@ -2044,8 +2048,13 @@ class KilnApp(App):
         srv = (self.status or {}).get("server") or {}
         # Before its first layout it has no height: show every line.
         rows = stats.content_size.height or None
+        # The served model's name for its draft model, by its alias.
+        draft = next((m.get("draft", "MTP")
+                      for m in (self.status or {}).get("models") or []
+                      if m["alias"] == srv.get("alias")), "MTP")
         stats.update(Group(*stats_view(self.usage, self.gpu,
-                                       srv.get("ctx") or 0, rows=rows)))
+                                       srv.get("ctx") or 0, rows=rows,
+                                       draft=draft)))
         text = live_text(self.usage)
         live.update(plain(text))
         # Idle, the log gets the row back.
@@ -2214,7 +2223,8 @@ class KilnApp(App):
             "measures it%s with real requests, about %d min, then starts "
             "it. The numbers show in Estimated speed, under Models.\n\n"
             "Asked once per model. b benchmarks any time."
-            % (" with and without its MTP head" if n > 1 else "",
+            % (" with and without its %s" % m.get("draft_noun", "MTP head")
+               if n > 1 else "",
                bench.estimate_minutes(n, "quick")),
             yes="Benchmark first", no="Just start"),
             lambda ok: self.offer_answered(m["id"], req, ok))
@@ -2249,9 +2259,10 @@ class KilnApp(App):
             parts.append("This build has had its refusal behaviour removed "
                          "and has had no safety evaluation.")
         if no_mtp:
-            parts.append("Without the MTP head, generation is roughly half "
+            parts.append("Without the %s, generation is roughly half "
                          "as fast; the window grows to %s."
-                         % kctx(m["ctx_no_mtp"]))
+                         % (m.get("draft_noun", "MTP head"),
+                            kctx(m["ctx_no_mtp"])))
         return parts
 
     def action_download(self):
@@ -2360,11 +2371,13 @@ class KilnApp(App):
     def action_toggle_mtp(self):
         m = self.selected()
         if m and not m["has_mtp_head"]:
-            self.notify("%s has no MTP head to drop." % m["label"])
+            self.notify("%s has no %s to drop."
+                        % (m["label"], m.get("draft_noun", "MTP head")))
             return
         self.no_mtp = not self.no_mtp
-        self.notify("Next start: MTP %s" % ("off, larger window"
-                                            if self.no_mtp else "on, faster"))
+        self.notify("Next start: %s %s" % (
+            m.get("draft", "MTP") if m else "MTP",
+            "off, larger window" if self.no_mtp else "on, faster"))
         self.show_server(self.status)
 
     def follow_cursor(self, s):

@@ -109,10 +109,15 @@ def local_models(live, notes, exact=False):
         name = fam["label"] + " (local)"
         if fam.get("third_party"):
             name = fam["label"] + " (local, third-party)"
-        # effort: the build takes reasoning_effort (Inkling), not Qwen's
-        # enable_thinking switch, so a client's levels must be sent as that.
+        # effort: the build takes reasoning_effort (Inkling, Muse
+        # Glimmer), not Qwen's enable_thinking switch, so a client's
+        # levels must be sent as that. effort_levels: the only values its
+        # template takes, where the registry lists them.
         models.append({"alias": fam["alias"], "name": name, "ctx": ctx,
-                       "vision": vision, "effort": bool(fam.get("effort"))})
+                       "vision": vision,
+                       "effort": bool(fam.get("effort")
+                                      or fam.get("effort_levels")),
+                       "effort_levels": list(fam.get("effort_levels") or ())})
 
     # Someone serving an alias the registry does not know.
     if (live_alias and live.get("ctx")

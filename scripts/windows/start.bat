@@ -134,14 +134,20 @@ if not "%V_MIN_BUILD%"=="0" (
 )
 
 :: ---- MTP requires a build with draft-mtp support (b9180+) ----
+:: MTP is the family's draft model whatever its kind: V_SPEC_TYPE is
+:: how llama.cpp runs it (draft-dflash2 for Muse Glimmer's drafter)
+:: and V_DRAFT_NAME what to call it.
 set USE_MTP=0
 if defined MTP (
-    "%BINARY%" --help 2>&1 | findstr /C:"draft-mtp" >nul
+    "%BINARY%" --help 2>&1 | findstr /C:"%V_SPEC_TYPE%" >nul
     if not errorlevel 1 (
         set USE_MTP=1
-    ) else (
+    ) else if "%V_SPEC_TYPE%"=="draft-mtp" (
         echo  [WARN] this llama.cpp build predates MTP support ^(merged b9180^).
         echo         Run: kiln update  for the ~1.5-2x speedup.
+    ) else (
+        echo  [WARN] this llama.cpp build has no %V_SPEC_TYPE%, so the
+        echo         %V_DRAFT_NAME% drafter stays off. Run: kiln update
     )
 )
 
@@ -220,7 +226,8 @@ if "%CTX%"=="0" (
         echo.
         echo    and take the default quant it offers.
     ) else (
-        if "%USE_MTP%"=="1" echo    - the MTP head costs ~3 GB; delete %MTP% to trade
+        if "%USE_MTP%"=="1" if "%V_SPEC_TYPE%"=="draft-mtp" echo    - the MTP head costs ~3 GB; delete %MTP% to trade
+        if "%USE_MTP%"=="1" if not "%V_SPEC_TYPE%"=="draft-mtp" echo    - the %V_DRAFT_NAME% drafter takes VRAM too; delete %MTP% to trade
         if "%USE_MTP%"=="1" echo      speed for context, or
         echo    - use a smaller quant. See the quant tables in docs\models.md.
     )
@@ -255,7 +262,10 @@ echo   weights : %MODEL%
 if "%CTX%"=="0" (echo   context : sized by llama.cpp ^(--fit on^)) else (echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^))
 if defined TIER_LABEL echo   hardware: %TIER_LABEL%
 if not "%CORES%"=="0" echo   threads : %CORES%  ^(physical cores^)
-if "%USE_MTP%"=="1"    (echo   MTP     : enabled  ^(%MTP%^)) else (echo   MTP     : disabled)
+:: The draft model's own name, padded to the column: MTP, or DFlash.
+set "DRAFT_COL=%V_DRAFT_NAME%        "
+set "DRAFT_COL=%DRAFT_COL:~0,8%"
+if "%USE_MTP%"=="1"    (echo   %DRAFT_COL%: enabled  ^(%MTP%^)) else (echo   %DRAFT_COL%: disabled)
 if defined SPEC_MODE   echo   drafts  : %SPEC_MODE%, n-max %SPEC_N%
 if defined V_EFFORT    echo   effort  : %V_EFFORT%  ^(a request can ask for another^)
 if "%USE_VISION%"=="1" (echo   vision  : enabled) else (echo   vision  : disabled)
@@ -364,7 +374,7 @@ set ARGS=%ARGS% --alias "%ALIAS%"
 set ARGS=%ARGS% --api-key-file "api_key.txt"
 
 if "%USE_MTP%"=="1" (
-    set ARGS=!ARGS! --spec-type draft-mtp
+    set ARGS=!ARGS! --spec-type %V_SPEC_TYPE%
     set ARGS=!ARGS! --spec-draft-model "%MTP%"
     set ARGS=!ARGS! --spec-draft-ngl 99
     set ARGS=!ARGS! --spec-draft-n-max %SPEC_N%
@@ -679,6 +689,8 @@ findstr /C:"llama_model_loader:" "%LOG%" >nul 2>&1 && set "STAGE=reading model m
 findstr /C:"load_tensors:"       "%LOG%" >nul 2>&1 && set "STAGE=loading tensors onto the GPU"
 findstr /C:"llama_context:"      "%LOG%" >nul 2>&1 && set "STAGE=allocating the KV cache"
 findstr /C:"loading draft model" "%LOG%" >nul 2>&1 && set "STAGE=loading the MTP draft head"
+:: A draft model that is no MTP head (Muse Glimmer's DFlash drafter).
+if defined V_DRAFT_NAME if not "%V_DRAFT_NAME%"=="MTP" findstr /C:"loading draft model" "%LOG%" >nul 2>&1 && set "STAGE=loading the %V_DRAFT_NAME% drafter"
 findstr /C:"load_hparams:"       "%LOG%" >nul 2>&1 && set "STAGE=loading the vision projector"
 findstr /C:"n_slots"             "%LOG%" >nul 2>&1 && set "STAGE=starting the server"
 

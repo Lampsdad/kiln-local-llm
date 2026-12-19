@@ -49,8 +49,9 @@ probe still lands on 114688 for this card.
 ## Model variants
 
 `MODELS` in `kiln/core/hardware.py` is the only place that knows what a
-build *is*: repo, filename prefix, Cursor alias, quant ladder, MTP head,
-vision projector, sampling, draft length and minimum llama.cpp build.
+build *is*: repo, filename prefix, Cursor alias, quant ladder, MTP head
+(or another kind of draft model), vision projector, sampling, draft
+length and minimum llama.cpp build.
 `lib_variants.bat` / `lib_variants.sh` read it and hand the fields to the
 download, start and launch scripts, which are otherwise variant-blind.
 Their hardcoded base/ablit copy is only the no-Python fallback.
@@ -467,6 +468,58 @@ Lookups by `prefix-quant.gguf` are exact, and `family_of` tries the
 longest prefix first. A wildcard does not: `kiln.sh`'s status board
 skips the abliterated files in the stock row, and `kiln.bat` probes both
 builds. `test_server.py` and `test_windows_cli.py` check each board.
+
+## Muse Glimmer 1.5
+
+**Why opt-in.** As for Gemma and Inkling: nothing here has measured its
+coding against Qwen4 or Qwen3.8-27B, and it was added the day it came
+out (2026-12-18), on the llama.cpp build cut that day.
+
+**Why Meta's own repo.** The model was trained for 4 bits, and
+`meta-models/Muse-Glimmer-1.5-30B-GGUF` stores those trained weights as
+`Q4_K` without requantizing them, with the projector and the drafter
+trained beside them. ggml-org has BF16, `Q8_0` and a `Q4_K_M` made from
+BF16 (19.2 GB), unsloth's `UD-Q4_K_XL` is Meta's file under another
+name, and bartowski has an imatrix ladder without the trained 4-bit
+weights. A family in `MODELS` is one repo, so `Q8_0` for 48 GB cards
+would need a second family, or a registry that takes a repo per quant.
+
+**The drafter sits in the MTP slot.** `mtp_heads` is the registry's one
+slot for a draft model, so the DFlash drafter is listed there:
+`kiln get` fetches it, `--no-mtp` turns it off and the sizing counts it,
+with no second code path. Two fields say what differs: `spec_type`
+(`draft-dflash2`, which the start scripts probe `--help` for and pass as
+`--spec-type`) and `draft_name` (`DFlash`, used where the scripts and
+the app would say MTP). The variables and flags keep their MTP names.
+`draft-dflash` loads the same file and ran the same within noise; the
+file calls itself a DFlash2 drafter, so kiln asks for that.
+
+**Sizing.** 13 of the 52 layers are global, 2 KV heads of 128, so the
+cache is 7,072 B a token at q8_0, and measured exactly that. The
+compute buffer grows by 3,072 B a token at ubatch 1024, which the
+family pins. The drafter keeps no cache that grows. The token embedding
+(721 MiB) stays in system RAM. The measurements are in
+`kiln/core/hardware.py`, above the entry. On the 5090 the 960K plan
+loaded at a 28,706 MiB delta, and the card read 30,738 MiB after a
+921K-token prompt, with the desktop's 1.6 to 1.9 GB in that.
+
+**A projector of any precision outranks none.** The planner scored a
+projector by its precision's name and knew only `f16`, `bf16` and
+`q8_0`. Glimmer's is `q4_1`, so it scored as no projector, and a 32 GB
+card dropped vision for 40K more context. Any projector now scores
+above none.
+
+**Thinking levels.** The template takes `reasoning_effort` as `low`,
+`medium`, `high` or `xhigh` and raises on anything else, so llama-server
+answers 400 to `minimal` and `max`. It accepts `none`, and the model
+still thinks; `enable_thinking` is not read at all. `effort_levels` in
+the registry lists the four, and `kiln pi` offers exactly those. What
+Cursor sends is unknown, as for Qwen4.
+
+**Not done.** Sampled drafts (`--spec-draft-sampling`) were not tried.
+Nothing was measured off CUDA. #35154 (`--cache-type-k-swa`, a separate
+cache type for the sliding-window layers) was still open and is not
+passed.
 
 ## Qwen4-35B-A3B
 

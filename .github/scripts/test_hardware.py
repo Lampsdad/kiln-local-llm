@@ -39,6 +39,7 @@ CARD_12 = 12288
 GEMMA = [f for f in M if M[f]["group"] == "gemma"]
 INKLING = ["inkling-mini", "inkling-mini-ablit"]
 QWEN4 = ["qwen4-35b", "qwen4-35b-ablit"]
+GLIMMER = ["glimmer-30b"]
 OPT_IN = [f for f in M if M[f]["group"] not in ("qwen", "qwen4")]
 
 
@@ -266,13 +267,27 @@ class Registry(unittest.TestCase):
         self.assertEqual(keys(["--variant", "qwen4-35b"])["V_SPEC_N"], "2")
         self.assertEqual(keys(["--variant", "qwen4-35b-ablit"])["V_SPEC_N"], "3")
 
+    def test_only_muse_glimmer_drafts_with_something_other_than_mtp(self):
+        # Its draft model is a DFlash-2 drafter: its own --spec-type, in
+        # blocks of 16, and its own name in what the start scripts print.
+        v = keys(["--variant", "glimmer-30b"])
+        self.assertEqual((v["V_SPEC_TYPE"], v["V_DRAFT_NAME"], v["V_SPEC_N"]),
+                         ("draft-dflash2", "DFlash", "15"))
+        self.assertEqual(hardware.draft_noun(M["glimmer-30b"]), "DFlash drafter")
+        for fid in M:
+            if fid not in GLIMMER:
+                v = keys(["--variant", fid])
+                self.assertEqual((v["V_SPEC_TYPE"], v["V_DRAFT_NAME"]),
+                                 ("draft-mtp", "MTP"), fid)
+                self.assertEqual(hardware.draft_noun(M[fid]), "MTP head")
+
     def test_only_a_growing_compute_buffer_pins_a_ubatch(self):
         # Everything else launches at the start script's own ubatch, which
-        # its sizing (COMPUTE_BUF_MIB) already assumes. Inkling and Qwen4
-        # have a compute buffer that grows with context, sized for one
-        # ubatch, so they launch at that one.
+        # its sizing (COMPUTE_BUF_MIB) already assumes. Inkling, Qwen4 and
+        # Muse Glimmer have a compute buffer that grows with context,
+        # sized for one ubatch, so they launch at that one.
         pinned = [f for f in M if keys(["--variant", f])["V_UBATCH"]]
-        self.assertEqual(sorted(pinned), sorted(INKLING + QWEN4))
+        self.assertEqual(sorted(pinned), sorted(INKLING + QWEN4 + GLIMMER))
         for fid in M:
             if fid not in pinned:
                 self.assertEqual(hardware.ctx_bytes(M[fid]), M[fid]["kv_bytes"])
@@ -282,7 +297,8 @@ class Registry(unittest.TestCase):
 
 class OptIn(unittest.TestCase):
     def test_opt_in_lines_are_never_picked_for_you(self):
-        self.assertTrue(set(GEMMA) | set(INKLING) <= set(OPT_IN))
+        self.assertTrue(set(GEMMA) | set(INKLING) | set(GLIMMER)
+                        <= set(OPT_IN))
         self.assertFalse(set(QWEN4) & set(OPT_IN))
         for vram in range(6000, 98000, 1024):
             plan = hardware.recommend(vram)
@@ -348,6 +364,23 @@ class OptIn(unittest.TestCase):
             self.assertEqual(pick(), "")
             open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
             self.assertEqual(pick(), "inkling-mini")
+            open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
+            self.assertEqual(pick(), "4b")
+
+    def test_disk_pick_runs_muse_glimmer_only_when_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            # Its drafter and its projector are not weights.
+            for extra in ("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+                          "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"):
+                open(os.path.join(tmp, extra), "w").close()
+            self.assertEqual(pick(), "")
+            open(os.path.join(tmp, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
+                 "w").close()
+            self.assertEqual(pick(), "glimmer-30b")
+            self.assertEqual(hardware.family_of(
+                "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"), "glimmer-30b")
             open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
             self.assertEqual(pick(), "4b")
 
@@ -590,6 +623,66 @@ class Sizing(unittest.TestCase):
         self.assertEqual(v["V_MMPROJ_FILES"],
                          "mmproj-Inkling-2-Mini-BF16.gguf "
                          "mmproj-Inkling-2-Mini-Q8_0.gguf")
+
+    def test_glimmer_per_card(self):
+        # docs/models.md's "if you ask for Muse Glimmer 1.5" table. 32 GB:
+        # the 960K docs/NOTES.md says loaded on the 5090 at 28,706 MiB.
+        # Every card that runs it keeps the drafter and the projector.
+        fam = M["glimmer-30b"]
+        self.assertEqual(hardware.ctx_bytes(fam), 7072 + 1024 * 3)
+        want = {CARD_24: 274432, CARD_32: 983040, 49140: 1048576}
+        for vram, ctx in want.items():
+            plan = hardware.plan_for(vram, "glimmer-30b")
+            self.assertEqual((plan["quant"], plan["mtp"], plan["mmproj"],
+                              plan["ctx"]), ("Q4_K", "q4_k", "q4_1", ctx), vram)
+            self.assertFalse(plan.get("below_min"), vram)
+        self.assertIsNone(hardware.recommend(CARD_16, family="glimmer-30b"))
+
+    def test_a_projector_of_any_precision_outranks_none(self):
+        # Muse Glimmer's one projector is q4_1. Scored as no projector,
+        # it was dropped on a 32 GB card for 40K more context.
+        with_it = hardware.plan_for(CARD_32, "glimmer-30b")
+        self.assertEqual(with_it["mmproj"], "q4_1")
+        # The Qwen ones keep their order: f16 over q8_0 over none.
+        self.assertEqual(hardware.plan_for(CARD_32, "base")["mmproj"], "f16")
+
+    def test_glimmer_weights_leave_the_embeddings_in_ram(self):
+        # token_embd: 202,048 x 6,656 at Q4_K, 4.5 bits a weight.
+        fam = M["glimmer-30b"]
+        table = 202048 * 6656 * 9 // 16
+        (quant, nbytes), = fam["quants"]
+        self.assertEqual(fam["host_bytes"][quant], table)
+        self.assertEqual(hardware.gpu_mib(fam, quant, nbytes),
+                         hardware.mib(nbytes - table))
+
+    def test_glimmer_launches_with_its_own_flags(self):
+        v = keys(["--variant", "glimmer-30b"])
+        self.assertEqual(v["V_SAMPLING"],
+                         "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0")
+        self.assertEqual(v["V_REASONING"], "")
+        self.assertEqual(v["V_EFFORT"], "")     # the template's own, xhigh
+        self.assertEqual(v["V_MIN_BUILD"], "13489")
+        self.assertEqual(v["V_UBATCH"], "1024")
+        self.assertEqual(v["V_MTP"], "1")
+        self.assertEqual(v["V_MTP_FILES"],
+                         "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+        self.assertEqual(v["V_MMPROJ_FILES"],
+                         "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf")
+        self.assertEqual(v["V_QUANTS"], "Q4_K")
+        self.assertEqual(v["V_ALIAS"], "muse-glimmer-1.5-30b")
+        self.assertEqual(hardware.weights_file(M["glimmer-30b"], "Q4_K"),
+                         "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+
+    def test_glimmer_table_names_its_drafter(self):
+        out = output(["--table", "glimmer"])
+        self.assertIn("**Muse Glimmer 1.5 30B** (with DFlash q4_k + vision "
+                      "q4_1)", out)
+        self.assertIn("| Card | Model | Quant | DFlash | Vision | Context |", out)
+        self.assertIn("| 32 GB | Muse Glimmer 1.5 30B | `Q4_K` | q4_k | q4_1 "
+                      "| 960K |", out)
+        # The others keep their column.
+        self.assertIn("| Card | Model | Quant | MTP | Vision | Context |",
+                      output(["--table", "qwen4"]))
 
     def test_qwen4_per_card(self):
         # docs/models.md's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
@@ -1004,8 +1097,8 @@ class Report(unittest.TestCase):
     own wording: kiln.sh skips an empty GPU name and says "off" where
     kiln.bat leaves the value empty."""
 
-    def report(self, style, vram, color=False):
-        args = mock.Mock(report=style, color=color, vram=0, family=None,
+    def report(self, style, vram, color=False, family=None):
+        args = mock.Mock(report=style, color=color, vram=0, family=family,
                          quant=None)
         out = io.StringIO()
         with mock.patch.object(hardware, "detect_gpu", return_value=(vram, "", "")), \
@@ -1031,6 +1124,13 @@ class Report(unittest.TestCase):
         self.assertIn("  GPU         \n", out)
         self.assertIn("  MTP head    \n", out)
         self.assertIn(" kiln get   downloads exactly this\n", out)
+
+    def test_a_drafter_that_is_no_mtp_head_has_its_own_row(self):
+        out = self.report("unix", CARD_32, family="glimmer-30b")
+        self.assertIn("  model       Muse Glimmer 1.5 30B\n", out)
+        self.assertIn("  drafter     q4_k\n", out)
+        self.assertNotIn("MTP head", out)
+        self.assertIn("  MTP head    q8_0\n", self.report("unix", CARD_32))
 
     def test_no_gpu_and_colour(self):
         self.assertIn("  no fit      no-gpu\n", self.report("unix", 0))

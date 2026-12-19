@@ -8,8 +8,8 @@
 ::  Sets:    V_ID V_LABEL V_REPO V_PREFIX V_ALIAS V_UNCENSORED
 ::           V_THIRD_PARTY V_QUANTS V_SPLIT
 ::           V_MTP_FILES V_MMPROJ_FILES V_SPEC_N V_SPEC_SAMPLING
-::           V_SPEC_SAMPLING_N V_SAMPLING V_REASONING V_MIN_BUILD
-::           V_UBATCH V_EFFORT
+::           V_SPEC_SAMPLING_N V_SPEC_TYPE V_DRAFT_NAME V_SAMPLING
+::           V_REASONING V_MIN_BUILD V_UBATCH V_EFFORT
 ::  Returns: errorlevel 1 on an unknown id
 ::
 ::  Deliberately has NO setlocal -- the caller wants these
@@ -23,8 +23,9 @@
 ::
 ::  The hardcoded base/ablit block below is the fallback for one
 ::  case: Python missing on a machine that already has weights on
-::  disk. Every other family (9b, 4b, Gemma 4, Inkling) is Python-path only
-::  -- you could not have downloaded it without Python anyway.
+::  disk. Every other family (9b, 4b, Gemma 4, Inkling, Qwen4, Muse
+::  Glimmer) is Python-path only -- you could not have downloaded it
+::  without Python anyway.
 ::
 ::  Why base and ablit share their MTP head and vision projector:
 ::  huihui-ai's UD-* quants are re-ablations of the same
@@ -54,6 +55,10 @@ set "V_REASONING="
 set "V_MIN_BUILD=0"
 set "V_UBATCH="
 set "V_EFFORT="
+:: The draft model's --spec-type and what to call it. Muse Glimmer's
+:: is a DFlash drafter; every other family's is an MTP head.
+set "V_SPEC_TYPE=draft-mtp"
+set "V_DRAFT_NAME=MTP"
 
 :: ---- registry lookup ---------------------------------------
 :: %~dp0..\..\kiln\__main__.py -- scripts\windows\ -> the root

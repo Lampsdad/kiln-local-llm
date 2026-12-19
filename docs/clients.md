@@ -47,7 +47,7 @@ the served model's name as a model (`qwen3.8-27b` for the 27B; the
 the URL after each restart.
 
 These are Cursor's features with a model kiln serves. Qwen4-35B-A3B
-has not been tried in Cursor yet: see
+and Muse Glimmer 1.5 have not been tried in Cursor yet: see
 [below](#qwen4-35b-a3b-in-cursor).
 
 | Cursor feature | Works? |
@@ -71,6 +71,11 @@ If that happens, serve the 27B to Cursor instead: `kiln get base`, then
 `kiln start base`. `kiln start` moves Cursor's chat onto whichever model
 it serves. Qwen4's thinking levels are in
 [models.md](models.md#qwen4-35b-a3b).
+
+**Muse Glimmer 1.5 is in the same position.** Its template takes
+`reasoning_effort` as `low`, `medium`, `high` or `xhigh`, and
+llama-server answers 400 to `minimal` and `max`. Tool calls, vision and
+those four levels were checked through the API; Cursor was not tried.
 
 ### Getting a URL that does not change
 
@@ -219,7 +224,9 @@ restart. Pick a model there, or run `pi --model kiln/qwen3.8-27b`.
 - **Thinking levels.** For Qwen3.8, Qwen4 and Gemma, `/thinking`
   offers `off` and `medium`, which turn thinking off and on through
   the chat template. For Inkling it offers `off`, `low`, `medium`,
-  `high` and `max`, sent as `reasoning_effort` (`off` is `none`).
+  `high` and `max`, sent as `reasoning_effort` (`off` is `none`). For
+  Muse Glimmer it offers `low`, `medium`, `high` and `xhigh`, sent the
+  same way; that model has no `off`.
 - **The API key is referenced, not copied.** pi runs `cat` on
   `api_key.txt` for every request it sends to a kiln model, so `kiln key
   rotate` takes effect at once, with no re-run. On Windows pi runs that

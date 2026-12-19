@@ -249,6 +249,33 @@ class Progress(unittest.TestCase):
                                  {"input": download.FETCH, "universal_newlines": True})])
 
 
+class Menu(unittest.TestCase):
+    def test_the_build_menu_follows_launch_bat_and_the_registry(self):
+        # Choice N is BUILDS[N-1] here and the Nth name in launch.bat.
+        with open(os.path.join(ROOT, "scripts", "windows", "launch.bat"),
+                  encoding="ascii", newline="") as fh:
+            menu = fh.read()
+        names = menu.split("for %%P in (", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(list(download.BUILDS), names)
+        from kiln.core import hardware
+        self.assertEqual(sorted(download.BUILDS), sorted(hardware.MODELS))
+        # The first six are printed with the recommendation's mark, the
+        # rest from BUILD_MENU.
+        for n in range(7, len(names) + 1):
+            self.assertIn("[%d] " % n, download.BUILD_MENU)
+        self.assertNotIn("[%d] " % (len(names) + 1), download.BUILD_MENU)
+
+    def test_a_quant_row_names_a_drafter_that_is_no_mtp_head(self):
+        row = "Q4_K|15.7|983040|q4_k|q4_1|1|1"
+        for draft, want in (("DFlash", "960K ctx, DFlash q4_k, vision q4_1"),
+                            ("MTP", "960K ctx, MTP q4_k, vision q4_1")):
+            with mock.patch.object(download, "lines", lambda *a: [row]), \
+                    mock.patch.object(download, "ask", lambda prompt: ""), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                download.quant_menu("glimmer-30b", draft)
+            self.assertIn(want, out.getvalue())
+
+
 class Finish(unittest.TestCase):
     def test_windows_names_kiln_start_not_launch_bat(self):
         # launch.bat is in scripts\windows, not in the folder the user is
@@ -270,7 +297,7 @@ class Finish(unittest.TestCase):
                 mock.patch.object(download, "ask", lambda prompt: ""), \
                 mock.patch.object(download, "build_too_old", lambda vid: False), \
                 mock.patch.object(download, "quant_menu",
-                                  lambda vid: ([["Q4_K", "20"]], "1", "1")), \
+                                  lambda vid, draft: ([["Q4_K", "20"]], "1", "1")), \
                 mock.patch.object(download, "space_ok", lambda gb: True), \
                 mock.patch.object(download, "fetch_windows", lambda *a: True), \
                 mock.patch.object(download.subprocess, "call", lambda *a, **k: 0), \

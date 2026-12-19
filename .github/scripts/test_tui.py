@@ -384,6 +384,42 @@ class App(unittest.TestCase):
             app.show_status(s)
         self.drive(go)
 
+    def test_a_dflash_drafter_is_called_that(self):
+        # Muse Glimmer's draft model is no MTP head. Its row and the
+        # Server panel say what it is, where the 27B's say MTP; m still
+        # turns it off, as --no-mtp does.
+        import re
+        st = canned_status()
+        st["models"][0].update(
+            id="glimmer-30b", label="Muse Glimmer 1.5 30B", group="glimmer",
+            quant="Q4_K", ctx=983040, ctx_no_mtp=1048576,
+            draft="DFlash", draft_noun="DFlash drafter")
+        st["start_default"] = "glimmer-30b"
+
+        def screen(app):
+            return re.sub(r"<[^>]+>", "\n", app.export_screenshot()).replace(
+                "&#160;", " ")
+
+        async def go(app, pilot):
+            await pilot.pause(0.1)
+            text = screen(app)
+            self.assertIn("Muse Glimmer 1.5 30B Q4_K  ·  DFlash on", text)
+            self.assertIn("960K / 1024K without DFlash", text)
+            await pilot.press("m")
+            await pilot.pause(0.1)
+            text = screen(app)
+            self.assertIn("Muse Glimmer 1.5 30B Q4_K  ·  DFlash off", text)
+            self.assertNotIn("MTP off", text)
+            self.assertEqual(
+                app.start_notes(app.selected(), True)[-1],
+                "Without the DFlash drafter, generation is roughly half as "
+                "fast; the window grows to 1024K.")
+            # The 27B under it keeps its wording.
+            await pilot.press("m", "down")
+            await pilot.pause(0.1)
+            self.assertIn("abliterated UD-Q5_K_XL  ·  MTP on", screen(app))
+        self.drive(go, FakeControl(st))
+
     def test_start_carries_the_chosen_options(self):
         async def go(app, pilot):
             await pilot.press("down")          # the abliterated build
@@ -1850,6 +1886,11 @@ class App(unittest.TestCase):
                             "gen_tokens": 3120000}}
         lines = [t.plain for t in self.tui_app.stats_view(
             snap, self.GPU, 233472, now=now)]
+        # A served model whose draft model is no MTP head: its name.
+        self.assertEqual(
+            [t.plain for t in self.tui_app.stats_view(
+                snap, self.GPU, 233472, now=now, draft="DFlash")][3],
+            "DFlash accepted 41%  (avg len 2.2)")
         self.assertEqual(lines, [
             "IDLE   last reply 152 t/s",
             "█▅  last 2 replies",

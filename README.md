@@ -161,8 +161,9 @@ Name any model by its variant id: `kiln get gemma-26b`, then
 | `gemma-e4b` | Gemma 4 E4B | — | yes | yes | 12 GB+ | b11059 | opt-in | `gemma-4-e4b` |
 | `inkling-mini` | Inkling 2 Mini | 3.4B | no | yes | 24 GB+ on NVIDIA, 32 GB elsewhere | b12942 | opt-in | `inkling-2-mini` |
 | `inkling-mini-ablit` | Inkling 2 Mini abliterated | 3.4B | no | yes | 24 GB+ on NVIDIA, 32 GB elsewhere | b12942 | opt-in | `inkling-2-mini-abliterated` |
+| `glimmer-30b` | Muse Glimmer 1.5 30B | 30B | a DFlash drafter | yes | 24 GB+ | b13489 | opt-in | `muse-glimmer-1.5-30b` * |
 
-\* Qwen4 has not been tried in Cursor; see [Connect a client](#connect-a-client).
+\* Qwen4 and Muse Glimmer have not been tried in Cursor; see [Connect a client](#connect-a-client).
 
 - **Opt-in:** kiln never picks it for you, though on macOS and Linux a
   bare `kiln start` runs it when it is the best model on disk.
@@ -171,9 +172,9 @@ Name any model by its variant id: `kiln get gemma-26b`, then
   with no published safety evaluation. Read
   [what abliteration costs](docs/models.md#what-abliteration-costs)
   before you tunnel one.
-- **Needs llama.cpp:** for Qwen4, Gemma 4 and Inkling 2 Mini, `kiln get`
-  stops before downloading onto an older build, and `kiln start` refuses
-  one. The 27B's MTP head needs b9180.
+- **Needs llama.cpp:** for Qwen4, Gemma 4, Inkling 2 Mini and Muse
+  Glimmer, `kiln get` stops before downloading onto an older build, and
+  `kiln start` refuses one. The 27B's MTP head needs b9180.
   [Updating](#updating-and-uninstalling) says how to upgrade.
 
 Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
@@ -208,8 +209,8 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 
 With no model named, `kiln start` on Windows opens a picker that
 defaults to what `kiln hardware` recommends. On macOS and Linux it runs
-the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4 and
-Inkling 2 Mini.
+the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4,
+Inkling 2 Mini and Muse Glimmer.
 
 The rest, from the app's keys to every script:
 [docs/reference.md](docs/reference.md). Which features can be turned
@@ -235,7 +236,8 @@ no `medium`, `minimal` or `max` thinking level, so a request that sends
 one of those as `reasoning_effort` gets a 400 error from llama-server.
 Nobody has checked what Cursor sends. If it is one of those, every
 request fails; serve the 27B instead (`kiln get base`, then
-`kiln start base`).
+`kiln start base`). Muse Glimmer 1.5 has not been tried either, and its
+template takes only `low`, `medium`, `high` and `xhigh`.
 
 **OpenCode.** `kiln opencode` adds a `kiln` provider to OpenCode's
 global config, lists every model you have downloaded at the context
@@ -279,8 +281,8 @@ git fast-forward, so `models/`, `llama-bin/` and `api_key.txt` are never
 touched. `--check` only says whether there is one
 ([more](docs/reference.md#keeping-kiln-up-to-date)).
 
-**llama.cpp.** Qwen4 needs b13005 or newer, Inkling 2 Mini b12942,
-Gemma 4 b11059 and the 27B's MTP head b9180. `kiln update` fetches the
+**llama.cpp.** Muse Glimmer 1.5 needs b13489 or newer, Qwen4 b13005,
+Inkling 2 Mini b12942, Gemma 4 b11059 and the 27B's MTP head b9180. `kiln update` fetches the
 newest build, on every platform and from any folder, and keeps the old
 one by its number, in `llama-bin-b13019/` for b13019. A model can run
 faster on one build than another, so the old one is there to go back to.
@@ -312,7 +314,8 @@ model with `kiln get`.
 
 **Requests to Qwen4 fail with a 400 error.** The client sent
 `reasoning_effort` as `medium`, `minimal` or `max`. Send `low`, `high`,
-`xhigh` or `none` instead, or serve the 27B.
+`xhigh` or `none` instead, or serve the 27B. Muse Glimmer 1.5 refuses
+`minimal` and `max` the same way.
 
 **Cursor says the model is unreachable.** Run `kiln status`. If the
 server is up but there is no tunnel, the tunnel did not come up
@@ -376,6 +379,10 @@ gives the terms:
 - Inkling 2 Mini:
   [Thinking Machines](https://huggingface.co/thinkingmachines/Inkling-2-Mini),
   from [ggml-org](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF),
+  Apache-2.0.
+- Muse Glimmer 1.5:
+  [Meta](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), from
+  its own [GGUF repo](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF),
   Apache-2.0.
 - The abliterated builds:
   [OpenUncensored](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF)

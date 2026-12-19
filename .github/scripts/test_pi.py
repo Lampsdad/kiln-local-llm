@@ -270,6 +270,24 @@ class SchemaTest(Base):
         self.assertNotIn("compat", qwen)
         self.assertEqual(qwen["thinkingLevelMap"], pi_agent.THINKING_LEVELS)
 
+    def test_muse_glimmer_gets_only_the_levels_its_template_takes(self):
+        # Its template reads reasoning_effort as low, medium, high or
+        # xhigh and nothing else: llama-server answers 400 to minimal and
+        # max, and no level turns thinking off (it ignores enable_thinking,
+        # and "none" still thinks).
+        open(os.path.join(self.models, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
+             "w").close()
+        self.assertEqual(self.run_cli()[0], 0)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(violations(SCHEMA, doc), [])
+        models = {m["id"]: m for m in doc["providers"]["kiln"]["models"]}
+        glim = models["muse-glimmer-1.5-30b"]
+        self.assertEqual(glim["compat"], pi_agent.EFFORT_COMPAT)
+        self.assertEqual(glim["thinkingLevelMap"],
+                         {"off": None, "minimal": None, "low": "low",
+                          "medium": "medium", "high": "high",
+                          "xhigh": "xhigh", "max": None})
+
 
 class WriteTest(Base):
     def test_creates_a_fresh_config(self):

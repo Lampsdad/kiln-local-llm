@@ -192,6 +192,18 @@ QUANTS_DISTILL = [
 #   spec_sampling_n_max  the n-max that goes with it. The start scripts
 #                 pass both only when the build's --help lists the flag
 #                 (b11368+), and spec_n_max without it
+#   spec_type     the --spec-type its draft model is run as. Left out
+#                 for draft-mtp, which every family but Muse Glimmer
+#                 uses; the start scripts probe --help for it
+#   effort_levels the reasoning_effort values its template takes, where
+#                 a client must send those and no others (pi's levels
+#                 are mapped onto them). Left out for a template that
+#                 reads enable_thinking, and for Inkling, whose levels
+#                 pi_agent.py holds
+#   draft_name    what the start scripts call that draft model: left
+#                 out for "MTP". A drafter of another kind still sits
+#                 in mtp_heads, the one slot for a draft model, so
+#                 kiln get fetches it and --no-mtp turns it off
 _QWEN = {
     "group": "qwen",
     "uncensored": False,
@@ -848,6 +860,154 @@ MODELS.update({
     }),
 })
 
+# --- Muse Glimmer 1.5: opt-in --------------------------------------
+#
+# Meta Superintelligence Labs' open model (Apache-2.0, released
+# 2026-12-18): a dense 30B with a 1.8B perception encoder for images
+# and video, a 1M native window, and a 2.8B DFlash-2 drafter. Opt-in
+# like Gemma and Inkling: in no FAMILY_ORDER, so it runs when named:
+# kiln start glimmer-30b.
+#
+# From Meta's own GGUF repo, which holds one quant and what goes with
+# it. Meta trained the model for 4 bits (quantization-aware
+# distillation) and stores those INT4 weights as Q4_K, losslessly by
+# the file's own description: each trained scale covers 256 weights and
+# is repeated across Q4_K's 32-weight blocks. Meta reports 2.0% average
+# accuracy lost against BF16 for it, and about 3% more for a 4-bit file
+# requantized from the dequantized weights. The projector (Q4_1 and
+# Q8_0 mixed) and the drafter (Q4_K) are the ones trained and
+# quantized beside it. Read 2026-12-18. Elsewhere: ggml-org has BF16,
+# Q8_0 and a Q4_K_M quantized from BF16 (19.2 GB, with the embeddings
+# and attention at Q8_0); unsloth's UD-Q4_K_XL is this same INT4 file
+# under another name, in a repo still uploading that day; bartowski
+# has an imatrix ladder down to IQ2_XXS without the trained 4-bit
+# weights. A family is one repo, so Q8_0 for 48 GB cards is not offered
+# yet.
+#
+# Of its 52 layers every fourth is global and the other 39 are
+# sliding-window (2,048 tokens), 2 KV heads x 128 each. As with Gemma
+# only the global ones grow with context:
+#
+#   kv_bytes = 13 global x 2 KV heads x 128 x 2 (K+V) x 34/32 = 7,072
+#
+#   state_mib = 39 sliding x 2 x 128 x 2 x (2048 + 1024 ubatch) x 34/32
+#             = 62 MiB, plus 4 MiB of rotation buffers, rounded up to 72
+#
+# The compute buffer grows with context as well, 3,072 B a token at
+# ubatch 1024, so the family pins that ubatch (the start scripts' own)
+# and counts the slope per row, as Inkling and Qwen4 do:
+#
+#   ubatch_ctx_bytes = 3   (at ubatch 1024; not measured at another)
+#
+# The token embedding (202,048 x 6,656 at Q4_K, 721 MiB) stays in
+# system RAM: host_bytes.
+#
+# Measured on the 5090 at b13489 (CUDA 13.5, WSL), ubatch 1024, q8_0
+# cache, MiB, llama.cpp's own buffers and the nvidia-smi load delta:
+#
+#   context    extras      weights  global KV  window KV  compute  smi delta
+#   65,536     -            14,226        442         62      446     15,747
+#   262,144    -            14,226      1,768         62      884     17,511
+#   1,048,576  -            14,226      7,072         62    3,188     25,119
+#   65,536     drafter+mm   +1,784        442     62 + 60     932     20,449
+#   262,144    drafter+mm   +1,784      1,768     62 + 60     932     21,767
+#   1,048,576  drafter+mm   +1,784      7,072     62 + 60   3,188     29,337
+#
+# The cache took exactly 7,072 B a token. The compute buffer is
+# 116 MiB + 3,072 B a token from 262K up, and 446 MiB at 65K, where
+# something else sets its floor; COMPUTE_BUF_MIB covers both.
+#
+# The drafter reads the target's hidden states and keeps no cache that
+# grows: only its own 5 layers' window, 60 MiB in f16 (kiln passes no
+# draft cache type). It shares the target's compute buffer (#34202) and
+# raises its floor to 932 MiB, under what the target takes from about
+# 280K on. So draft_ctx_bytes is 0, and draft_mib 128 covers the
+# window. With the projector too (its 1,587 MiB file and a 262 MiB
+# compute buffer of its own), the load came to about 520 MiB more than
+# those parts sum to, at every context, which the slack in
+# COMPUTE_BUF_MIB covers.
+#
+# Cross-check: kiln's own 32 GB plan, Q4_K with the drafter and the
+# projector at 960K (983,040), loaded at a 28,706 MiB delta, 29,980 in
+# nvidia-smi on the 32,607 MiB card, and sat at 30,444 after a
+# 239K-token prompt with a password hidden in it, which it found.
+# Tool calls (one, two in a turn, and with tool_choice required) and
+# vision passed on that load. Through kiln start itself the card read
+# 30,523 to 30,661 MiB after loading, and 30,738 after a 921K-token
+# prompt (read at 1,514 t/s, ten minutes), whose password it found too.
+# 24 GB gets 268K by the same arithmetic, which was not loaded.
+#
+# The drafter: llama.cpp runs it as --spec-type draft-dflash2 (the
+# file names itself a DFlash2 drafter; draft-dflash loads it too, and
+# ran the same within noise). It writes blocks of 16, so n-max is 15,
+# Meta's setting. On a write-this-function prompt, 1,500 tokens out,
+# three runs each: 85.6 to 85.8 t/s without it, 170 to 186 with it,
+# and 165 to 186 at the 960K plan. A tool-call turn ran 213 to 448
+# t/s. About 3.3 of each block's 15 tokens are kept on code, which the
+# log's draft acceptance reports as 15%: for this drafter that figure
+# is low when it is working. Prefill ran 4,213 t/s on a 48K prompt and
+# 2,690 t/s over the 239K one. Greedy drafts, llama.cpp's default: the
+# sampled kind was not tried. Measured on CUDA only.
+#
+# Sampling: the model card's and generation_config.json's values. The
+# template thinks by default at its highest level (reasoning_effort
+# "xhigh"), which Meta recommends for coding and agents, so --reasoning
+# and the effort are left alone. A request may send low, medium, high
+# or xhigh; llama-server answers 400 to "minimal" or "max".
+#
+# min_build: b13489, the release cut at the merge of #35153, which
+# added this model's projector ("muse-glimmer-1.5"). The language
+# model alone loads on older builds, as Muse Glimmer 1.0 does, but
+# nothing here was run on one.
+GLIMMER_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0"
+GLIMMER_REPO = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
+
+MODELS.update({
+    "glimmer-30b": {
+        "group": "glimmer",
+        "label": "Muse Glimmer 1.5 30B",
+        "repo": GLIMMER_REPO,
+        # Meta's names carry the scheme: ...-30B-INT4-Q4_K.gguf.
+        "prefix": "Muse-Glimmer-1.5-30B-INT4",
+        "alias": "muse-glimmer-1.5-30b",
+        "params": "30B",
+        "uncensored": False,
+        "kv_bytes": 7072,
+        "ubatch": 1024,
+        "ubatch_ctx_bytes": 3,
+        "state_mib": 72,
+        "max_ctx": 1048576,
+        "draft_mib": 128,
+        "draft_ctx_bytes": 0,
+        "spec_type": "draft-dflash2",
+        "draft_name": "DFlash",
+        "spec_n_max": 15,
+        "sampling": GLIMMER_SAMPLING,
+        "reasoning": "",
+        # No "off": the template thinks at every level, and ignores
+        # enable_thinking.
+        "effort_levels": ("low", "medium", "high", "xhigh"),
+        "min_build": 13489,
+        # token_embd, which llama.cpp keeps in system RAM.
+        "host_bytes": {"Q4_K": 756467712},
+        # The DFlash-2 drafter, in the slot for a draft model.
+        "mtp_heads": {
+            "q4_k": _extra(GLIMMER_REPO,
+                           "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+                           1883980192),
+        },
+        "mmproj": {
+            "q4_1": _extra(GLIMMER_REPO,
+                           "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+                           1664293760),
+        },
+        "quants": [
+            ("Q4_K", 15686273440),
+        ],
+        "min_quality": 0,       # the one quant
+    },
+})
+
 # Derived rather than written down twice: a family has MTP or vision
 # exactly when it lists a head or a projector to load.
 for _fam in MODELS.values():
@@ -945,17 +1105,20 @@ FAMILY_ORDER = ["base", "9b", "4b"]
 GEMMA_ORDER = ["gemma-31b", "gemma-26b", "gemma-12b"]
 INKLING_ORDER = ["inkling-mini"]
 QWEN4_ORDER = ["qwen4-35b"]
+GLIMMER_ORDER = ["glimmer-30b"]
 SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
-            "inkling": INKLING_ORDER, "qwen4": QWEN4_ORDER}
+            "inkling": INKLING_ORDER, "qwen4": QWEN4_ORDER,
+            "glimmer": GLIMMER_ORDER}
 
 # The family `kiln start` runs when none is named and several are on
 # disk: best first, so it is the one you would have picked by hand.
-# Qwen4 first, then Qwen3.8. Gemma and Inkling are opt-in, so each
-# runs on its own only when it is all there is.
+# Qwen4 first, then Qwen3.8. Gemma, Inkling and Muse Glimmer are
+# opt-in, so each runs on its own only when it is all there is.
 DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
               "base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-              "inkling-mini", "inkling-mini-ablit"]
+              "inkling-mini", "inkling-mini-ablit",
+              "glimmer-30b"]
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README
@@ -1411,7 +1574,9 @@ def _score(fam, quant_idx, mtp_id, mmproj_id, ctx):
         1 if mtp_id else 0,
         n - quant_idx,
         {"q8_0": 2, "q4_0": 1}.get(mtp_id, 0),
-        {"f16": 2, "bf16": 2, "q8_0": 1}.get(mmproj_id, 0),
+        # Any projector outranks none, whatever its precision is called
+        # (Muse Glimmer's one is q4_1).
+        {"f16": 2, "bf16": 2}.get(mmproj_id, 1 if mmproj_id else 0),
         ctx,
     )
 
@@ -1645,11 +1810,24 @@ REPORT_ROWS = {
 }
 
 
+def draft_name(fam):
+    """What a family's draft model is called for short: "MTP", or
+    "DFlash" for Muse Glimmer's drafter."""
+    return fam.get("draft_name", "MTP")
+
+
+def draft_noun(fam):
+    """The same in full: "MTP head", or "DFlash drafter"."""
+    name = fam.get("draft_name")
+    return "%s drafter" % name if name else "MTP head"
+
+
 def cmd_report(args):
     """What `kiln hardware` prints: this machine, then what it should
     run, worded as kiln.sh (unix) or kiln.bat (windows) always has.
     kiln.sh skips an empty GPU name and says "off" for no MTP head or
-    projector; kiln.bat prints them empty."""
+    projector; kiln.bat prints them empty. A draft model that is no MTP
+    head has the row "drafter"."""
     win = args.report == "windows"
 
     def c(code):
@@ -1667,6 +1845,9 @@ def cmd_report(args):
             if k not in REPORT_ROWS or k.startswith("REC_") != rec:
                 continue
             label, lc, vc, fmt = REPORT_ROWS[k]
+            if k == "REC_MTP" and MODELS.get(
+                    dict(rows).get("REC_FAMILY"), {}).get("draft_name"):
+                label = "drafter"
             v = str(v)
             if label == "note":
                 if v != "1":
@@ -1806,6 +1987,10 @@ def cmd_variant(args):
         ("V_SPEC_SAMPLING", fam.get("spec_sampling", "")),
         ("V_SPEC_SAMPLING_N", fam.get("spec_sampling_n_max", "")
          if fam.get("spec_sampling") else ""),
+        # The --spec-type the draft model runs as, and what the start
+        # scripts call it: draft-mtp and MTP, or Muse Glimmer's DFlash.
+        ("V_SPEC_TYPE", fam.get("spec_type", "draft-mtp")),
+        ("V_DRAFT_NAME", draft_name(fam)),
         ("V_SAMPLING", fam["sampling"]),
         ("V_REASONING", fam["reasoning"]),
         ("V_MIN_BUILD", fam["min_build"]),
@@ -1961,6 +2146,7 @@ LINE_TABLES = {
     "gemma": ("Gemma 4", GEMMA_ORDER + ["gemma-e4b"], GEMMA_ORDER),
     "inkling": ("Inkling 2 Mini", INKLING_ORDER, INKLING_ORDER),
     "qwen4": ("Qwen4-35B-A3B", QWEN4_ORDER, QWEN4_ORDER),
+    "glimmer": ("Muse Glimmer 1.5", GLIMMER_ORDER, GLIMMER_ORDER),
 }
 
 
@@ -1971,7 +2157,8 @@ def _fmt_ctx(ctx):
 def cmd_table(args):
     """The docs/models.md matrix, generated from the same arithmetic the
     launcher uses -- so the docs cannot drift from the code.
-    --table gemma, inkling and qwen4 print those sections instead."""
+    --table gemma, inkling, qwen4 and glimmer print those sections
+    instead."""
     if args.table in LINE_TABLES:
         return _line_table(*LINE_TABLES[args.table])
     _matrices(FAMILY_ORDER)
@@ -2009,7 +2196,8 @@ def _line_table(name, matrix_ids, order):
     if you ask for that line."""
     _matrices(matrix_ids)
     print("\n**What each card runs, if you ask for %s**\n" % name)
-    print("| Card | Model | Quant | MTP | Vision | Context |")
+    print("| Card | Model | Quant | %s | Vision | Context |"
+          % draft_name(MODELS[order[0]]))
     print("|---|---|---|---|---|---|")
     for vram, label in TABLE_CARDS:
         plan = next((p for p in (plan_for(vram, f) for f in order)
@@ -2038,7 +2226,7 @@ def _matrices(fam_ids):
         mm = next(iter(fam["mmproj"].items()), None)
         extra = []
         if mtp:
-            extra.append("MTP %s" % mtp[0])
+            extra.append("%s %s" % (draft_name(fam), mtp[0]))
         if mm:
             extra.append("vision %s" % mm[0])
         note = (" (with %s)" % " + ".join(extra)) if extra else " (text-only)"
@@ -2073,9 +2261,10 @@ def main():
                         "or kiln.bat")
     g.add_argument("--size-model", metavar="PATH")
     g.add_argument("--table", nargs="?", const="qwen",
-                   choices=["qwen", "gemma", "inkling", "qwen4"],
+                   choices=["qwen", "gemma", "inkling", "qwen4",
+                            "glimmer"],
                    help="the docs/models.md matrix for Qwen3.8; gemma, "
-                        "inkling or qwen4 for those lines")
+                        "inkling, qwen4 or glimmer for those lines")
     g.add_argument("--variant", metavar="ID",
                    help="emit V_* registry fields for one family")
     g.add_argument("--quants", metavar="ID",

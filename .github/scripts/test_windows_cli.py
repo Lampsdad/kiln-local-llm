@@ -87,6 +87,16 @@ class StaticChecks(unittest.TestCase):
                     bad.append("%s:%d" % ("/".join(parts), n))
         self.assertEqual(bad, [])
 
+    def test_the_launch_menu_offers_as_many_builds_as_it_can_pick(self):
+        # Choice N is the Nth name of the loop that reads the answer.
+        menu = read("scripts", "windows", "launch.bat")
+        names = menu.split("for %%P in (", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(names[-1], "glimmer-30b")
+        for n in range(1, len(names) + 1):
+            self.assertIn("[%d] " % n, menu)
+        self.assertNotIn("[%d] " % (len(names) + 1), menu)
+        self.assertIn("Enter choice [1-%d, Q]" % len(names), menu)
+
     def test_quality_is_dispatched_to_quality_bat(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'if /I "%CMD%"=="quality"\s+goto :cmd_quality')
@@ -466,6 +476,27 @@ class FrontDoor(unittest.TestCase):
         out = self._board(*parts + extras + ["Qwen3.8-27B-UD-Q5_K_XL.gguf"])
         self.assertIn("Qwen4-35B-A3B Q4_K MTP head vision", out)
         self.assertIn("shared files no MTP head no vision", out)
+
+    def test_status_board_gives_muse_glimmer_its_drafter_and_projector(self):
+        # Its drafter is dflash-Muse-Glimmer-* and its projector
+        # mmproj-Muse-Glimmer-*: on its row, and neither is weights.
+        weights = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+        extras = ["dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+                  "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"]
+        out = self._board(*extras)
+        self.assertFalse([l for l in out if l.startswith("Muse Glimmer")])
+        out = self._board(weights)
+        self.assertIn("Muse Glimmer Q4_K no DFlash drafter no vision", out)
+        out = self._board(weights, *extras)
+        self.assertIn("Muse Glimmer Q4_K DFlash drafter vision", out)
+        # It is on disk, so the next step is not to download something.
+        self.assertFalse([l for l in out if "download the weights" in l])
+
+    def test_help_lists_muse_glimmer(self):
+        p = self.run_kiln(os.path.join(self.checkout(), "kiln.bat"), "help")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("glimmer-30b", p.out)
+        self.assertIn("b13489+", p.out)
 
     def test_status_board_tells_the_two_inkling_builds_apart(self):
         # models\Inkling-2-Mini-*.gguf also matches the abliterated files,

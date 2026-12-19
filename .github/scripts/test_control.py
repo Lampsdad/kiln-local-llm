@@ -828,6 +828,21 @@ class ModelRows(unittest.TestCase):
         self.assertLess(get["ctx"], 98304)
         self.assertTrue(get["below_min"])
 
+    def test_a_row_names_its_draft_model(self):
+        # Muse Glimmer's is a DFlash drafter, in the slot for an MTP head.
+        rows = self.rows(32607)
+        self.assertEqual((rows["glimmer-30b"]["draft"],
+                          rows["glimmer-30b"]["draft_noun"]),
+                         ("DFlash", "DFlash drafter"))
+        self.assertTrue(rows["glimmer-30b"]["mtp"])
+        get = rows["glimmer-30b"]["get"]
+        self.assertEqual((get["quant"], get["ctx"], get["gb"]),
+                         ("Q4_K", 983040, 19.2))
+        for fid, row in rows.items():
+            if fid != "glimmer-30b":
+                self.assertEqual((row["draft"], row["draft_noun"]),
+                                 ("MTP", "MTP head"), fid)
+
     def test_a_comfortable_fit_is_not_flagged(self):
         for vram, ctx in ((24564, 106496), (32607, 262144)):
             get = self.rows(vram)["inkling-mini"]["get"]

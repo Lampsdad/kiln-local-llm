@@ -203,6 +203,12 @@ def model_entry(m):
     if m.get("effort"):
         entry["thinkingLevelMap"] = dict(EFFORT_LEVELS)
         entry["compat"] = dict(EFFORT_COMPAT)
+    if m.get("effort_levels"):
+        # The template's own levels and no others (Muse Glimmer: low to
+        # xhigh; llama-server answers 400 to the rest, and it has no off).
+        entry["thinkingLevelMap"] = {
+            level: level if level in m["effort_levels"] else None
+            for level in THINKING_LEVELS}
     return entry
 
 

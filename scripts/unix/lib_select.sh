@@ -8,7 +8,8 @@
 #
 #  Sets:
 #    MODEL      path to the weights that will be loaded
-#    MTP        path to the MTP head, or empty
+#    MTP        path to the draft model (an MTP head; Muse
+#               Glimmer's DFlash drafter), or empty
 #    MMPROJ     path to the vision projector, or empty
 #    FIT_ARGS   array: either (--ctx-size N) or (--fit on)
 #    CTX        the context that was computed, or 0
@@ -81,7 +82,9 @@ fi
 # ── MTP head and vision projector ───────────────────────────
 # The family lists its own, best precision first; kiln get
 # downloads whichever the card had room for. Families without
-# them list nothing.
+# them list nothing. V_MTP_FILES holds the family's draft model
+# whatever its kind: V_SPEC_TYPE says how llama.cpp runs it and
+# V_DRAFT_NAME what to call it (MTP, or DFlash for Muse Glimmer).
 #
 # These are plain ifs rather than `[ -f x ] && VAR=y`: under
 # set -e a failing test makes the list non-zero and aborts the
@@ -136,9 +139,9 @@ else
     echo "  context : sized by llama.cpp (--fit on)"
 fi
 if [ -n "$MTP" ]; then
-    echo "  MTP     : $(basename "$MTP")"
+    printf '  %-8s: %s\n' "${V_DRAFT_NAME:-MTP}" "$(basename "$MTP")"
 else
-    echo "  MTP     : none"
+    printf '  %-8s: none\n' "${V_DRAFT_NAME:-MTP}"
 fi
 if [ -n "$MMPROJ" ]; then
     echo "  vision  : $(basename "$MMPROJ")"
@@ -167,7 +170,8 @@ echo
 #
 # MTP speculative decoding merged into llama.cpp in b9180
 # (2026-05-16). Older builds reject --spec-type draft-mtp, so
-# probe for it rather than assuming.
+# probe for it rather than assuming. The same probe covers a
+# family whose draft model is another kind (V_SPEC_TYPE).
 kiln_model_args() {
     local bin="$1" build=0
     EXTRA=()
@@ -212,9 +216,10 @@ kiln_model_args() {
     # then fails the pipeline under pipefail, which turns MTP off with
     # no word about why. A smaller pipe buffer makes that likely.
     local bin_help="" mtp_ok=0
+    local spec_type="${V_SPEC_TYPE:-draft-mtp}" draft="${V_DRAFT_NAME:-MTP}"
     if [ -n "$MTP" ]; then
         bin_help="$("$bin" --help 2>&1 || true)"
-        case "$bin_help" in *draft-mtp*) mtp_ok=1 ;; esac
+        case "$bin_help" in *"$spec_type"*) mtp_ok=1 ;; esac
     fi
     if [ "$mtp_ok" = 1 ]; then
         # Sampled drafts at their own n-max (Qwen3.8 27B on CUDA:
@@ -229,20 +234,24 @@ kiln_model_args() {
                     spec_mode="$V_SPEC_SAMPLING" ;;
             esac
         fi
-        EXTRA+=(--spec-type draft-mtp
+        EXTRA+=(--spec-type "$spec_type"
                 --spec-draft-model "$MTP"
                 --spec-draft-ngl 99
                 --spec-draft-n-max "$spec_n")
         if [ -n "$spec_mode" ]; then
             EXTRA+=(--spec-draft-sampling "$spec_mode")
-            echo "MTP speculative decoding: enabled ($spec_mode drafts, n-max $spec_n)"
+            echo "$draft speculative decoding: enabled ($spec_mode drafts, n-max $spec_n)"
         else
-            echo "MTP speculative decoding: enabled"
+            echo "$draft speculative decoding: enabled"
         fi
-    elif [ -n "$MTP" ]; then
+    elif [ -n "$MTP" ] && [ "$spec_type" = draft-mtp ]; then
         echo "MTP speculative decoding: unavailable (need llama.cpp b9180+)"
-    else
+    elif [ -n "$MTP" ]; then
+        echo "$draft speculative decoding: unavailable (this llama.cpp has no $spec_type)"
+    elif [ "$spec_type" = draft-mtp ]; then
         echo "MTP speculative decoding: off (no MTP head for this build)"
+    else
+        echo "$draft speculative decoding: off (no $draft drafter for this build)"
     fi
     if [ -n "$MMPROJ" ]; then
         EXTRA+=(--mmproj "$MMPROJ")

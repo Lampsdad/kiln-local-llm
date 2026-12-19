@@ -118,6 +118,26 @@ CLEAN_MTP_ON = [
 ]
 
 
+# Muse Glimmer's start and one request, lines as a real log has them
+# (b13489, kiln start glimmer-30b; the lines between are left out). Its
+# draft model is a DFlash drafter, which the reader names by its file.
+DFLASH_RUN = """\
+0.00.146.963 I srv  llama_server: initializing ...
+0.00.152.236 I srv    load_model: loading model './models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf'
+0.07.022.189 I common_speculative_init_result: loading draft model './models/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf'
+0.08.420.966 I srv    load_model: initializing, n_slots = 1, n_ctx_slot = 983040, kv_unified = 'false'
+0.08.421.048 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dflash2'
+0.08.611.038 I srv  server_run_i: model loaded
+0.08.611.482 I srv  server_on_li: listening on http://0.0.0.0:18140
+0.12.348.476 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+10.21.611.097 I slot print_timing: id  0 | task 0 | prompt eval time =  608514.40 ms / 921133 tokens (    0.66 ms per token,  1513.74 tokens per second)
+10.21.611.121 I slot print_timing: id  0 | task 0 |        eval time =     747.99 ms /    50 tokens (   15.27 ms per token,    65.51 tokens per second)
+10.21.611.122 I slot print_timing: id  0 | task 0 |       total time =  609262.40 ms / 921183 tokens
+10.21.611.135 I slot print_timing: id  0 | task 0 | draft acceptance = 0.23030 (   38 accepted /   165 generated), mean len =  4.45
+10.21.621.933 I slot      release: id  0 | task 0 | stop processing: n_tokens = 921182, truncated = 0
+"""
+
+
 def feed(text):
     """(events, readable lines) for text, one line at a time."""
     p = serverlog.Parser()
@@ -172,6 +192,24 @@ class Lines(unittest.TestCase):
                           reply["draft_len"], reply["ctx_used"]),
                          (691, 1692, 2.23, 61154))
         self.assertEqual(clean, CLEAN_STARTUP + CLEAN_MTP_ON)
+
+    def test_a_dflash_drafter_is_called_that(self):
+        # Muse Glimmer's draft model is no MTP head: the log's lines
+        # about it say DFlash. The next run, with an MTP head, says MTP.
+        events, clean = feed(DFLASH_RUN)
+        self.assertEqual(kinds(events), ["run", "context", "start", "reply",
+                                         "done"])
+        self.assertEqual(clean, [
+            "server starting", "loading the model",
+            "loading the DFlash drafter", "context window 983,040 tokens",
+            "model loaded", "listening on http://0.0.0.0:18140",
+            "request  task 0",
+            "    prompt   921,133 tok  1,514 t/s  608.51 s",
+            "    output   50 tok  65.5 t/s  0.75 s",
+            "    DFlash   23% accepted, mean length 4.45",
+            "    done     context 921,182 tok"])
+        self.assertEqual(feed(DFLASH_RUN + STARTUP + MTP_ON)[1][len(clean):],
+                         CLEAN_STARTUP + CLEAN_MTP_ON)
 
     def test_a_request_without_a_draft_model(self):
         events, clean = feed(MTP_OFF)

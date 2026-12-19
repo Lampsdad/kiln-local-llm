@@ -119,9 +119,9 @@ need_feature() {
 }
 
 # Every family the registry knows, in its order. kiln picks Qwen4 or
-# Qwen3.8 for you; Gemma 4 and Inkling 2 Mini run when named, or when
-# one of them is all that is on disk.
-VARIANTS="qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit"
+# Qwen3.8 for you; Gemma 4, Inkling 2 Mini and Muse Glimmer run when
+# named, or when one of them is all that is on disk.
+VARIANTS="qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit, glimmer-30b"
 
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
@@ -291,6 +291,13 @@ status() {
         [ -e "$f" ] && n="$(weights_label "$f")" || continue
         printf '  %-14s %s\n' " abliterated" "$n"; found=1; inkling=1
     done
+    # Muse Glimmer likewise. Its drafter is dflash-Muse-Glimmer-* and
+    # its projector mmproj-Muse-Glimmer-*, so this finds only weights.
+    local glimmer=0
+    for f in ./models/Muse-Glimmer-1.5-30B-*.gguf; do
+        [ -e "$f" ] && n="$(weights_label "$f")" || continue
+        printf '  %-14s %s\n' "Muse Glimmer" "$n"; found=1; glimmer=1
+    done
     [ "$found" = 0 ] && printf '  %-14s %s\n' "weights" "none         ./kiln.sh get"
 
     printf ' %s\n' '------------------------------------------------------------'
@@ -328,6 +335,10 @@ status() {
     if [ "$qwen4" = 1 ]; then
         _min="$(min_build_of qwen4-35b)"
         if [ "${_min:-0}" -gt "$gmin" ]; then gmin="$_min"; gname="Qwen4-35B-A3B"; fi
+    fi
+    if [ "$glimmer" = 1 ]; then
+        _min="$(min_build_of glimmer-30b)"
+        if [ "${_min:-0}" -gt "$gmin" ]; then gmin="$_min"; gname="Muse Glimmer 1.5"; fi
     fi
     if   [ ! -x "$bin" ];   then echo " Next:  ./kiln.sh setup    install llama.cpp"
     elif [ "$mtp" = 0 ];    then echo " Next:  ./kiln.sh update   upgrade llama.cpp for MTP speculative decoding"
@@ -479,6 +490,9 @@ usage() {
    inkling-mini           Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
    inkling-mini-ablit     and up on NVIDIA, 32 GB elsewhere, stock or
                           abliterated. Opt-in. Needs llama.cpp b12942+.
+   glimmer-30b            Muse Glimmer 1.5: 30B dense, DFlash drafter,
+                          vision, 24 GB and up. Opt-in. Needs llama.cpp
+                          b13489+.
 
 USAGE
 }

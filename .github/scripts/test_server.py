@@ -627,6 +627,42 @@ class MtpProbe(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("MTP speculative decoding: enabled", r.stdout)
         self.assertIn("--spec-type draft-mtp", r.stdout)
+        self.assertIn("  MTP     : mtp.gguf\n", r.stdout)
+
+    # Muse Glimmer's draft model: a DFlash-2 drafter, in the MTP slot.
+    DFLASH = {"V_SPEC_N": "15", "V_SPEC_TYPE": "draft-dflash2",
+              "V_DRAFT_NAME": "DFlash"}
+
+    def test_a_dflash_drafter_runs_as_its_own_spec_type(self):
+        r = self.probe(self.MTP_HELP + "  --spec-type {draft-mtp,draft-dflash,"
+                       "draft-dflash2}\n" + "  --flag  padding\n" * 4000,
+                       **self.DFLASH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--spec-type draft-dflash2 --spec-draft-model "
+                      "./models/mtp.gguf --spec-draft-ngl 99 "
+                      "--spec-draft-n-max 15", r.stdout.splitlines()[-1])
+        self.assertIn("DFlash speculative decoding: enabled\n", r.stdout)
+        self.assertIn("  DFlash  : mtp.gguf\n", r.stdout)
+        self.assertNotIn("MTP", r.stdout)
+
+    def test_a_build_without_that_spec_type_leaves_the_drafter_off(self):
+        # It is probed for by its own name: draft-mtp alone is not enough,
+        # and nor is the older draft-dflash.
+        r = self.probe(self.MTP_HELP + "  --spec-type {draft-mtp,draft-dflash}\n",
+                       **self.DFLASH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("DFlash speculative decoding: unavailable (this "
+                      "llama.cpp has no draft-dflash2)", r.stdout)
+        self.assertNotIn("--spec-type", r.stdout.splitlines()[-1])
+
+    def test_no_mtp_turns_a_dflash_drafter_off_too(self):
+        r = self.probe(self.MTP_HELP + "  draft-dflash2\n", KILN_NO_MTP="1",
+                       **self.DFLASH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("  DFlash  : none\n", r.stdout)
+        self.assertIn("DFlash speculative decoding: off (no DFlash drafter "
+                      "for this build)", r.stdout)
+        self.assertNotIn("--spec-type", r.stdout.splitlines()[-1])
 
     SAMPLED = {"V_SPEC_N": "3", "V_SPEC_SAMPLING": "probabilistic",
                "V_SPEC_SAMPLING_N": "4"}

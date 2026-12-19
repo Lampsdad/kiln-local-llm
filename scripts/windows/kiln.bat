@@ -159,6 +159,7 @@ call :row " 4B distill"  "%ST_4B_S%"
 if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
 if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
 if defined ST_INKA_S call :row " abliterated" "%ST_INKA_S%"
+if defined ST_GLIM_S call :row "Muse Glimmer" "%ST_GLIM_S%"
 if not defined ST_SHARED_HIDE call :row "shared files" "%ST_SHARED_S%"
 call :rule
 call :row "server"       "%ST_RUN_S%"
@@ -320,6 +321,18 @@ if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
 if defined Q_INKA set "ST_INKA_S=%C_OK%!Q_INKA!%C_0%"
 if defined ST_INKA_S if not defined ST_INK_S set "ST_INK_S=%C_MU%not downloaded%C_0%"
 
+:: Muse Glimmer likewise. Its drafter is dflash-Muse-Glimmer-* and its
+:: projector mmproj-Muse-Glimmer-*, so this wildcard only finds weights.
+:: Both go on its row, as Qwen4's do.
+set "ST_GLIM_S="
+set "Q_GLIM="
+if exist "models\Muse-Glimmer-1.5-30B-*.gguf" call :probe glimmer-30b Q_GLIM
+set "GLIM_DRAFT=%C_MU%no DFlash drafter%C_0%"
+if exist "models\dflash-Muse-Glimmer-1.5-30B-*.gguf" set "GLIM_DRAFT=%C_OK%DFlash drafter%C_0%"
+set "GLIM_VIS=%C_MU%no vision%C_0%"
+if exist "models\mmproj-Muse-Glimmer-1.5-30B-*.gguf" set "GLIM_VIS=%C_OK%vision%C_0%"
+if defined Q_GLIM set "ST_GLIM_S=%C_OK%!Q_GLIM!%C_0%   !GLIM_DRAFT!   !GLIM_VIS!"
+
 :: Qwen4 leads the board, so its stock row is always there; the
 :: abliterated build (Qwen4-35B-A3B-Uncensored-*) gets the row under it
 :: once it is on disk. Its heads and projector are mtp-Qwen4-* and
@@ -402,13 +415,16 @@ if "%ST_RUN%"=="1" if exist "%CF_LOG%" (
 :: the step that unblocks the rest.
 if "%ST_BIN%"=="0" set "ST_NEXT=%C_AC%kiln setup%C_0%    install llama.cpp and cloudflared"
 if not defined ST_NEXT if "%ST_MTP%"=="0" set "ST_NEXT=%C_AC%kiln update%C_0%   upgrade llama.cpp for MTP speculative decoding"
-if not defined ST_NEXT if not defined Q_BASE if not defined Q_ABL if not defined Q_9B if not defined Q_4B if not defined ST_GEMMA_S if not defined ST_INK_S if not defined ST_Q4_ON set "ST_NEXT=%C_AC%kiln get%C_0%      download the weights kiln hardware recommends"
-:: Gemma 4, Inkling 2 Mini and Qwen4 refuse to start on a build older
-:: than their minimum. Newest minimum first: Qwen4, Inkling, Gemma.
+if not defined ST_NEXT if not defined Q_BASE if not defined Q_ABL if not defined Q_9B if not defined Q_4B if not defined ST_GEMMA_S if not defined ST_INK_S if not defined ST_GLIM_S if not defined ST_Q4_ON set "ST_NEXT=%C_AC%kiln get%C_0%      download the weights kiln hardware recommends"
+:: Gemma 4, Inkling 2 Mini, Qwen4 and Muse Glimmer refuse to start on
+:: a build older than their minimum. Newest minimum first: Muse
+:: Glimmer, Qwen4, Inkling, Gemma.
 set "V_MIN_BUILD=0"
 set "NEED_LABEL="
-if defined ST_Q4_ON if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
-if defined ST_Q4_ON set "NEED_LABEL=Qwen4-35B-A3B"
+if defined ST_GLIM_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant glimmer-30b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
+if defined ST_GLIM_S set "NEED_LABEL=Muse Glimmer 1.5"
+if not defined NEED_LABEL if defined ST_Q4_ON if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
+if not defined NEED_LABEL if defined ST_Q4_ON set "NEED_LABEL=Qwen4-35B-A3B"
 if not defined NEED_LABEL if defined ST_INK_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant inkling-mini 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
 if not defined NEED_LABEL if defined ST_INK_S set "NEED_LABEL=Inkling 2 Mini"
 if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
@@ -845,6 +861,9 @@ echo   %C_AC%gemma-12b gemma-e4b%C_0%     E4B. Opt-in. Needs llama.cpp b11059+.
 echo   %C_AC%inkling-mini%C_0%            Inkling 2 Mini: 26B MoE, 3.4B active, 24 GB
 echo   %C_AC%inkling-mini-ablit%C_0%      and up on NVIDIA, stock or abliterated. Opt-in.
 echo                           Needs llama.cpp b12942+.
+echo   %C_AC%glimmer-30b%C_0%             Muse Glimmer 1.5: 30B dense, DFlash drafter,
+echo                           vision, 24 GB and up. Opt-in. Needs llama.cpp
+echo                           b13489+.
 echo.
 echo  %C_MU%With no command, kiln opens the TUI.%C_0%
 echo  %C_MU%kiln status prints the status board.%C_0%

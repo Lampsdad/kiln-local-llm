@@ -3,7 +3,8 @@
 kiln picks the model, quant and context window for your GPU. On an
 NVIDIA card with 32 GB or more that is Qwen4-35B-A3B. On 24 GB and
 smaller cards, and on Macs and other non-NVIDIA GPUs, it is Qwen3.8: the
-27B, or a 9B or 4B distill. Gemma 4 and Inkling 2 Mini run when you name them. The
+27B, or a 9B or 4B distill. Gemma 4, Inkling 2 Mini and Muse Glimmer 1.5
+run when you name them. The
 [README](../README.md#supported-models) lists every model in one table.
 This page has the detail.
 
@@ -15,6 +16,7 @@ This page has the detail.
   [choosing a quant](#choosing-a-quant-for-qwen38-27b)
 - [Gemma 4 (opt-in)](#gemma-4-opt-in)
 - [Inkling 2 Mini (opt-in)](#inkling-2-mini-opt-in)
+- [Muse Glimmer 1.5 (opt-in)](#muse-glimmer-15-opt-in)
 - [Trading context against quality](#trading-context-against-quality)
 - [What abliteration costs](#what-abliteration-costs)
 
@@ -734,6 +736,113 @@ stock, at the same speed, and its tool calls and image description
 worked. Nobody has measured its coding against stock, and it answers
 what stock declines. The notes on
 [what abliteration costs](#what-abliteration-costs) apply to it too.
+
+## Muse Glimmer 1.5 (opt-in)
+
+Meta's [Muse Glimmer 1.5 30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B)
+(Apache-2.0, released 2026-12-18) is another opt-in line. It is a dense
+30B with a 1M-token window, it takes images, and it comes with a
+drafter of its own. Like Gemma and Inkling, **kiln never picks it for
+you**: a bare `kiln get` never fetches it. On macOS and Linux a bare
+`kiln start` runs it only when it is the only model on disk, and on
+Windows it opens the picker. Otherwise it runs when you name it:
+
+```bat
+kiln get glimmer-30b
+kiln start glimmer-30b
+```
+
+| Variant | Model | What it is | Cursor model name |
+|---|---|---|---|
+| `glimmer-30b` | Muse Glimmer 1.5 30B | dense, trained for 4 bits; 24 GB and up | `muse-glimmer-1.5-30b` |
+
+The files come from [Meta's own GGUF repo](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF),
+which has one quant. Meta trained the model to run at 4 bits and
+publishes those trained weights as `Q4_K` (15.7 GB), with the vision
+projector (1.7 GB) and the drafter (1.9 GB) that were trained beside
+them: 19.2 GB in all. Meta reports 2.0% average accuracy lost against
+the full-precision model for this file, and about 3% more for a 4-bit
+file requantized the usual way. ggml-org, unsloth and bartowski publish
+other quants. kiln does not offer them yet: a model here is one repo,
+so there is no `Q8_0` for 48 GB cards.
+
+**It needs llama.cpp b13489 or newer**, the first build that loads its
+vision projector ([#35153](https://github.com/ggml-org/llama.cpp/pull/35153)).
+`kiln get` upgrades an older build before it downloads, and `kiln
+update` does it on its own. `kiln start` refuses an older build before
+it stops the running server.
+
+Per card (`python kiln/__main__.py hardware --table glimmer`):
+
+**Muse Glimmer 1.5 30B** (with DFlash q4_k + vision q4_1)
+
+| Quant | 12 GB | 16 GB | 24 GB | 32 GB | 48 GB |
+|---|---|---|---|---|---|
+| `Q4_K` | — | — | 268K | 960K | 1024K |
+
+**What each card runs, if you ask for Muse Glimmer 1.5**
+
+| Card | Model | Quant | DFlash | Vision | Context |
+|---|---|---|---|---|---|
+| 12 GB | — | — | — | — | does not fit |
+| 16 GB | — | — | — | — | does not fit |
+| 24 GB | Muse Glimmer 1.5 30B | `Q4_K` | q4_k | q4_1 | 268K |
+| 32 GB | Muse Glimmer 1.5 30B | `Q4_K` | q4_k | q4_1 | 960K |
+| 48 GB | Muse Glimmer 1.5 30B | `Q4_K` | q4_k | q4_1 | 1024K |
+
+These are NVIDIA cards. 1024K is the model's own limit. Only the 32 GB
+row was loaded; the 24 GB and 48 GB rows are the same arithmetic, not
+measured. Nothing was measured on a Mac, an AMD card or the CPU, where
+kiln sizes it the same way.
+
+Measured on the 5090 at b13489 (WSL, CUDA 13.5), `Q4_K` at 960K with
+the drafter and the projector, as `kiln start glimmer-30b` runs it:
+
+| | |
+|---|---|
+| Whole card in use after loading, desktop included | 30,523–30,661 of 32,607 MiB |
+| The same after a 921K-token prompt | 30,738 MiB |
+| Generation, 1,500 tokens of new code | 165–186 t/s with the drafter, 86 without |
+| Prefill, one prompt | 4,213 t/s over 48K tokens, 2,690 over 239K, 1,514 over 921K |
+
+The memory figures, the 921K-token prompt and the 165 t/s are from
+`kiln start` itself. The rest are from a llama-server started by hand
+with the same flags, and the 86 t/s from one with no drafter and a
+smaller window.
+
+It found a password hidden in the 239K-token prompt and in the
+921K-token one, which took ten minutes to read. Tool calls came back
+as proper tool calls (one, two in a turn, and with `tool_choice` set
+to `required`), and it described an image correctly.
+
+**How it differs:**
+
+- **Its window costs little.** Of its 52 layers, 39 look back only
+  2,048 tokens. The other 13 keep a cache that grows with the prompt,
+  at 7 KB a token, against 34 KB for Qwen3.8-27B. That is how a 32 GB
+  card holds 960K.
+- **A DFlash drafter instead of an MTP head.** The drafter is a
+  separate small model that reads the main model's state and proposes
+  up to 15 tokens at once, and the main model keeps the ones it agrees
+  with. kiln runs it as `--spec-type draft-dflash2` and calls it DFlash
+  where other models say MTP. It doubled generation speed here. The
+  log's draft acceptance reads low for it, about 15% on code, because
+  most of each block is thrown away; that is how it runs when it is
+  working. `kiln start --no-mtp` turns it off, which on a 32 GB card
+  raises the window from 960K to the full 1024K.
+- **It always thinks, and has four levels.** The template reads
+  `reasoning_effort` as `low`, `medium`, `high` or `xhigh`, and starts
+  at `xhigh`, which Meta recommends for coding and agents. kiln leaves
+  that alone. **llama-server answers a request that sends `minimal` or
+  `max` with a 400 error**, and nothing turns thinking off: the
+  template ignores `enable_thinking`, and `none` still thinks. `kiln
+  pi` gives it pi's `low`, `medium`, `high` and `xhigh`. It has not
+  been tried in Cursor ([clients.md](clients.md#qwen4-35b-a3b-in-cursor)).
+- **Sampling** is the model card's: temperature 1.0, top-p 0.95,
+  top-k 64.
+
+Not known yet: how its coding compares with Qwen4's or the 27B's,
+which nobody here has measured, and how it runs off NVIDIA.
 
 ---
 

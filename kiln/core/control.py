@@ -269,6 +269,10 @@ def model_rows(vram, rec_family):
             "third_party": bool(fam.get("third_party")),
             "min_build": fam["min_build"],
             "mtp": fam["mtp"], "vision": fam["vision"],
+            # What its draft model is called: "MTP" and "MTP head", or
+            # for Muse Glimmer "DFlash" and "DFlash drafter".
+            "draft": hardware.draft_name(fam),
+            "draft_noun": hardware.draft_noun(fam),
             **primary, "quant_options": options,
             "has_mtp_head": bool(files and files[1]),
             "get": get, "recommended": fam_id == rec_family,

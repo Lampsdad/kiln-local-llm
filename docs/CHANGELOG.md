@@ -31,6 +31,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   own output while they run. See
   [reference.md](reference.md#the-full-screen-app).
 
+- **Muse Glimmer 1.5 30B, opt-in.** `kiln get glimmer-30b`, then
+  `kiln start glimmer-30b`, runs Meta's new dense 30B from Meta's own
+  GGUF repo: the 4-bit weights it was trained for, its vision projector
+  and its DFlash drafter, 19.2 GB in all. A 24 GB card gets 268K of
+  context and a 32 GB card 960K. On the 5090 it wrote code at 165–186
+  t/s with the drafter and found a password hidden in a 921K-token
+  prompt. It needs llama.cpp b13489 or newer. kiln never picks it for
+  you. Its drafter is not an MTP head, so the start scripts, the status
+  board and `kiln tui` call it DFlash; `--no-mtp` turns it off like any
+  other. It takes `reasoning_effort` as `low`, `medium`, `high` or
+  `xhigh` only, and `kiln pi` offers those. Not tried in Cursor, and
+  not measured off NVIDIA. See
+  [models.md](models.md#muse-glimmer-15-opt-in).
+
 ### Changed
 
 - **The Python moved into a package, `kiln/`.** It has three layers:
@@ -46,6 +60,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A vision projector whose precision kiln did not know counted as
+  none.** When a card could not hold everything, the planner ranked a
+  projector by its precision and knew only `f16`, `bf16` and `q8_0`.
+  Any projector now ranks above none. No model kiln already had was
+  affected.
 - **Linux: a start without a tunnel left the last start's tunnel up.**
   With `KILN_NO_TUNNEL=1`, `kiln start` stopped the old tunnel only
   after the new model had loaded, so the old public URL stayed open

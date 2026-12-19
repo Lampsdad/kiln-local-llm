@@ -283,7 +283,7 @@ ALIASES = {"base": "base", "stock": "base", "ablit": "ablit", "abliterated": "ab
 # Menu order, the same as launch.bat's: choice N is BUILDS[N-1].
 BUILDS = ("qwen4-35b", "qwen4-35b-ablit", "base", "ablit", "9b", "4b",
           "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
-          "inkling-mini", "inkling-mini-ablit")
+          "inkling-mini", "inkling-mini-ablit", "glimmer-30b")
 # The first six are marked with the recommendation; these follow them.
 BUILD_MENU = """\
     [7] Gemma 4 31B              Google, dense, 32 GB and up
@@ -292,6 +292,7 @@ BUILD_MENU = """\
    [10] Gemma 4 E4B              Google, small, weak at tool calls
    [11] Inkling 2 Mini           Thinking Machines, MoE, 24 GB and up
    [12] Inkling 2 Mini abliterated  refusal behaviour removed
+   [13] Muse Glimmer 1.5 30B     Meta, dense, 24 GB and up
 
      * = fits this machine best
 
@@ -310,6 +311,9 @@ BUILD_MENU = """\
   11 and 12 are Inkling 2 Mini, stock and abliterated, also opt-in:
   vision, no MTP head, and they need llama.cpp b12942 or newer.
   The two share a vision projector.
+
+  13 is Muse Glimmer 1.5, also opt-in: vision, a DFlash drafter in
+  place of an MTP head, and it needs llama.cpp b13489 or newer.
 """
 
 
@@ -327,10 +331,11 @@ def ask(prompt):
     return got.decode(errors="replace").rstrip("\r\n")
 
 
-def quant_menu(vid):
+def quant_menu(vid, draft="MTP"):
     """The quant rows from the registry, the default row's number and the
     choice made. Sizes and context estimates both come from hardware.py,
-    so the number shown and the number the space check uses agree."""
+    so the number shown and the number the space check uses agree. draft
+    is what the family's draft model is called (V_DRAFT_NAME)."""
     say(" Weight quant options:", "")
     rows, default = [], ""
     for line in lines("--quants", vid):
@@ -341,7 +346,8 @@ def quant_menu(vid):
         if t[6] == "1":
             mark, default = "*", str(len(rows))
         note = ("does not fit this GPU" if t[5] == "0" else
-                "%dK ctx, MTP %s, vision %s" % (int(t[2]) // 1024, t[3], t[4]))
+                "%dK ctx, %s %s, vision %s" % (int(t[2]) // 1024, draft,
+                                               t[3], t[4]))
         print("   %s [%d] %s   %s GB   %s" % (mark, len(rows), t[0], t[1], note))
     if not rows:
         return rows, default, ""
@@ -404,10 +410,10 @@ def windows(want):
             "  %s [5] Qwen3.8-9B distill       third-party, text-only" % marks[4],
             "  %s [6] Qwen3.8-4B distill       third-party, text-only" % marks[5])
         sys.stdout.write(BUILD_MENU + "\n")
-        choice = ask("Enter choice [1-12] (default=recommended): ")
+        choice = ask("Enter choice [1-13] (default=recommended): ")
         if not choice:
             want = plan["REC_FAMILY"] or "base"
-        want = dict(zip(map(str, range(1, 13)), BUILDS)).get(choice, want)
+        want = dict(zip(map(str, range(1, len(BUILDS) + 1)), BUILDS)).get(choice, want)
 
     v = kv("--variant", want)
     if not v.get("V_ID") and want.lower() in ALIASES:
@@ -420,7 +426,9 @@ def windows(want):
     if build_too_old(vid):
         return 1
 
-    rows, default, choice = quant_menu(vid)
+    # The draft model's name, for a family whose one is no MTP head.
+    draft = v.get("V_DRAFT_NAME") or "MTP"
+    rows, default, choice = quant_menu(vid, draft)
     if not rows:
         print(" ERROR: could not read the quant list from hardware.py.")
         return 1
@@ -443,7 +451,8 @@ def windows(want):
     if v.get("V_SPLIT"):
         print("             and the parts after it, which llama.cpp loads with it")
     if plan.get("REC_MTP_FILE"):
-        print("   MTP head: %s" % plan.get("REC_MTP_LOCAL", ""))
+        print("   %s: %s" % ("MTP head" if draft == "MTP" else "drafter ",
+                             plan.get("REC_MTP_LOCAL", "")))
     if plan.get("REC_MMPROJ_FILE"):
         print("   vision  : %s" % plan.get("REC_MMPROJ_LOCAL", ""))
     if plan["PROBED"] == "1":

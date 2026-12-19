@@ -186,8 +186,8 @@ class LoadProgress(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
-    def stages(self, load):
-        calls = []
+    def stages(self, load, first=()):
+        calls = list(first)
         for n in range(1, len(load) + 1):
             name = "log%d.txt" % n
             with open(os.path.join(self.tmp, name), "w") as fh:
@@ -201,6 +201,15 @@ class LoadProgress(unittest.TestCase):
         for load in (LOAD_B11669, LOAD_B13019):
             with self.subTest(load[1][0]):
                 self.assertEqual(self.stages(load), [s for _, s in load])
+
+    def test_a_drafter_that_is_no_mtp_head_is_named(self):
+        # Muse Glimmer's draft model is a DFlash drafter; the families
+        # with an MTP head keep their wording.
+        load = LOAD_B13019[:3]
+        self.assertEqual(self.stages(load, ['set "V_DRAFT_NAME=DFlash"'])[-1],
+                         "loading the DFlash drafter")
+        self.assertEqual(self.stages(load, ['set "V_DRAFT_NAME=MTP"'])[-1],
+                         "loading the MTP draft head")
 
     def test_older_builds_loader_lines_still_count(self):
         self.assertEqual(self.stages(LOAD_VERBOSE), [s for _, s in LOAD_VERBOSE])

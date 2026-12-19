@@ -86,6 +86,8 @@ EVAL = re.compile(r"\| task (\d+) \| +eval time = *([\d.]+) ms / *(\d+) tokens "
                   r"\(.*?" + RATE + r" tokens per second\)")
 DRAFT = re.compile(r"\| task (\d+) \| draft acceptance = *[\d.]+ \( *(\d+) "
                    r"accepted / *(\d+) generated\), mean len = *([\d.]+)")
+# A draft model's file that is a DFlash drafter, in the line that loads it.
+DFLASH = re.compile(r"[/\\']dflash-[^/\\']*\.gguf")
 RELEASE = re.compile(r"release: id +\d+ \| task (\d+) \| stop processing: "
                      r"n_tokens = *(\d+)")
 SLOT_CTX = re.compile(r"n_ctx_slot = *(\d+)")
@@ -267,6 +269,7 @@ class Parser:
         self.elapsed = None     # seconds since the server started
         self.before = None      # where the last file's clock had got to
         self.first = False      # this file's first timed line is to come
+        self.draft = "MTP"      # what this run's draft model is called
 
     def new_file(self):
         # A request half-read in the old file never ends in this one.
@@ -330,6 +333,7 @@ class Parser:
             return self._release(m.group(1), int(m.group(2)), at)
         if "llama_server: initializing" in body:
             self.tasks = {}
+            self.draft = "MTP"
             return [usage.event("run", at)], "server starting"
         m = SLOT_CTX.search(body)
         if m:
@@ -339,6 +343,11 @@ class Parser:
         if "load_model: loading model" in body:
             return [], "loading the model"
         if "loading draft model" in body:
+            # Muse Glimmer's draft model is a DFlash drafter, and its
+            # file is named for it (dflash-*.gguf).
+            if DFLASH.search(body):
+                self.draft = "DFlash"
+                return [], "loading the DFlash drafter"
             return [], "loading the MTP draft head"
         # Not by the function it is logged from: that name has changed
         # between builds (llama_server, server_run_i).
@@ -398,7 +407,8 @@ class Parser:
             t["draft_len"] = float(m.group(4))
             if not t["draft_generated"]:
                 return [], None
-            return [], "    MTP      %.0f%% accepted, mean length %.2f" % (
+            return [], "    %-9s%.0f%% accepted, mean length %.2f" % (
+                self.draft,
                 100.0 * t["draft_accepted"] / t["draft_generated"],
                 t["draft_len"])
         return [], None

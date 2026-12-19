@@ -16,6 +16,7 @@ cd /d "%~dp0..\.."
 ::                          gemma-12b, gemma-e4b)
 ::    launch.bat inkling-mini  Inkling 2 Mini (and inkling-mini-ablit,
 ::                          its abliterated build)
+::    launch.bat glimmer-30b  Muse Glimmer 1.5 30B
 ::
 ::  All builds use the same port, and start.bat kills any running
 ::  server before starting -- so this switches between them rather
@@ -26,7 +27,8 @@ cd /d "%~dp0..\.."
 ::  the distills have neither. Each Gemma 4 build has its own.
 ::  The two Inkling 2 Mini builds share a projector and have no MTP
 ::  head. The two Qwen4 builds share Qwen4's own MTP heads and
-::  projector.
+::  projector. Muse Glimmer has a DFlash drafter in place of an MTP
+::  head, and a projector.
 ::
 ::  Variant definitions live in lib_variants.bat, which reads them
 ::  from kiln\core\hardware.py.
@@ -55,6 +57,7 @@ call :probe gemma-12b HAVE_G12
 call :probe gemma-e4b HAVE_GE4
 call :probe inkling-mini HAVE_INK
 call :probe inkling-mini-ablit HAVE_INKA
+call :probe glimmer-30b HAVE_GLIM
 
 :: The MTP head and the vision projector serve both 27B variants,
 :: so whichever you fetch first pays for them and the second is
@@ -75,6 +78,7 @@ if defined HAVE_G12  (set "S9=installed: !HAVE_G12!")  else (set "S9=not downloa
 if defined HAVE_GE4  (set "S10=installed: !HAVE_GE4!") else (set "S10=not downloaded, ~4-9 GB")
 if defined HAVE_INK  (set "S11=installed: !HAVE_INK!") else (set "S11=not downloaded, ~18-29 GB")
 if defined HAVE_INKA (set "S12=installed: !HAVE_INKA!") else (set "S12=not downloaded, ~18-29 GB")
+if defined HAVE_GLIM (set "S13=installed: !HAVE_GLIM!") else (set "S13=not downloaded, ~16-19 GB")
 
 set "M1= " & set "M2= " & set "M3= " & set "M4= " & set "M5= " & set "M6= "
 if "%REC_FAMILY%"=="qwen4-35b" set "M1=*"
@@ -167,18 +171,28 @@ echo        mrfakename's ablation of the same ggml-org quants, with
 echo        refusals removed and no safety evaluation
 echo        Cursor model name: inkling-2-mini-abliterated
 echo.
+echo     Muse Glimmer 1.5 -- Meta's open model, new on 2026-12-18.
+echo     Also never picked on its own; it has vision and a DFlash
+echo     drafter in place of an MTP head, and needs llama.cpp b13489
+echo     or newer.
+echo.
+echo   [13] Muse Glimmer 1.5 30B
+echo        %S13%
+echo        dense, trained for 4 bits; 24 GB and up
+echo        Cursor model name: muse-glimmer-1.5-30b
+echo.
 echo    [Q] quit
 echo.
 if defined REC_FAMILY echo    * = fits this machine best
 echo.
 
-if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not defined HAVE_4B if not defined HAVE_G31 if not defined HAVE_G26 if not defined HAVE_G12 if not defined HAVE_GE4 if not defined HAVE_INK if not defined HAVE_INKA if not defined HAVE_Q4 if not defined HAVE_Q4A (
+if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not defined HAVE_4B if not defined HAVE_G31 if not defined HAVE_G26 if not defined HAVE_G12 if not defined HAVE_GE4 if not defined HAVE_INK if not defined HAVE_INKA if not defined HAVE_GLIM if not defined HAVE_Q4 if not defined HAVE_Q4A (
     echo  Nothing downloaded yet -- picking one will fetch it.
     echo.
 )
 
 set "SEL="
-set /p SEL="Enter choice [1-12, Q] (default=recommended): "
+set /p SEL="Enter choice [1-13, Q] (default=recommended): "
 if not defined SEL (
     set "PICK=%REC_FAMILY%"
     if not defined PICK set "PICK=base"
@@ -186,7 +200,7 @@ if not defined SEL (
 if /I "!SEL!"=="Q" exit /b 0
 :: Menu order: the Nth name is choice N.
 set "N=0"
-for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit) do (
+for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit glimmer-30b) do (
     set /a N+=1
     if "!SEL!"=="!N!" set "PICK=%%P"
 )
