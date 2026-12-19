@@ -188,7 +188,8 @@ def canned_status(state="stopped", bench_doc=None):
              "quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp_ctx,
              "has_mtp_head": head, "get": None, "recommended": fam == "base",
              "fits": "yes",
-             "intelligence": {"base": 298, "ablit": 298}.get(fam),
+             "progress_index": {"base": 298, "ablit": 298}.get(fam),
+             "intelligence_index": None,
              "disk": {"files": ["%s-%s.gguf" % (label, quant)], "gb": 21.4,
                       "kept": []} if quant else None}
         m.update(kw)
@@ -601,14 +602,16 @@ class App(unittest.TestCase):
         st = canned_status()
         base, ablit, small = st["models"]
         glim = dict(small, id="glimmer-30b", group="glimmer",
-                    label="Muse Glimmer 1.5", intelligence=324,
-                    min_build=13489)
-        gemma = dict(small, id="gemma-31b", group="gemma", intelligence=253)
-        big = dict(small, id="qwen4-35b", group="qwen4", intelligence=305,
-                   get=None, fits="no", min_build=13489)
+                    label="Muse Glimmer 1.5", progress_index=324,
+                    intelligence_index=31, min_build=13489)
+        gemma = dict(small, id="gemma-31b", group="gemma",
+                     progress_index=253)
+        big = dict(small, id="qwen4-35b", group="qwen4", progress_index=305,
+                   intelligence_index=24, get=None, fits="no",
+                   min_build=13489)
         tight = dict(small, id="inkling-mini", group="inkling",
-                     intelligence=300, fits="tight",
-                     get=dict(small["get"], below_min=True))
+                     progress_index=300, intelligence_index=19,
+                     fits="tight", get=dict(small["get"], below_min=True))
         st["models"] = [base, ablit, small, gemma, tight, big, glim]
 
         async def go(app, pilot):
@@ -621,9 +624,12 @@ class App(unittest.TestCase):
             self.assertEqual([str(c.label) for c in table.columns.values()],
                              ["", "Model", "On disk", "Context",
                               "Intelligence", "Notes"])
+            # The 0-100 index where a model has one. Where it has only
+            # the Progress Index the list is ordered by, that, marked:
+            # a bare 298 under a bare 31 would read as ten times it.
             self.assertEqual([str(table.get_row(k)[4]) for k in app.row_ids],
-                             ["324", "298", "298", "253", "unrated", "300",
-                              "305"])
+                             ["31", "PI 298", "PI 298", "PI 253", "unrated",
+                              "19", "24"])
             # The top row is not on disk and this llama.cpp (b10901)
             # is too old for it: it says so. A row that does not fit
             # has said enough.
@@ -633,8 +639,8 @@ class App(unittest.TestCase):
             # Whose the numbers are, and the key that says more.
             self.assertEqual(str(table.border_subtitle),
                              "what this machine runs, smartest first  "
-                             "\u00b7  Intelligence: Artificial Analysis "
-                             "Progress Index  \u00b7  e explains")
+                             "\u00b7  Artificial Analysis Intelligence "
+                             "Index, 0\u2013100  \u00b7  e explains")
         # Wide enough for the top row's notes beside Intelligence: at
         # 120 columns the column would give way to them.
         self.drive(go, FakeControl(st), size=(140, 40))
@@ -644,10 +650,11 @@ class App(unittest.TestCase):
         # abliterated row still sits under it, not at the bottom.
         st = canned_status()
         base, ablit, small = st["models"]
-        q4 = dict(base, id="qwen4-35b", group="qwen4", intelligence=305)
+        q4 = dict(base, id="qwen4-35b", group="qwen4", progress_index=305)
         q4a = dict(small, id="qwen4-35b-ablit", group="qwen4",
-                   uncensored=True, intelligence=305)
-        ink = dict(base, id="inkling-mini", group="inkling", intelligence=300)
+                   uncensored=True, progress_index=305)
+        ink = dict(base, id="inkling-mini", group="inkling",
+                   progress_index=300)
         st["models"] = [ink, small, ablit, base, q4a, q4]
 
         async def go(app, pilot):
@@ -716,8 +723,8 @@ class App(unittest.TestCase):
 
         async def go(app, pilot):
             self.assertEqual(str(app.query_one("#models").border_subtitle),
-                             "smartest first  \u00b7  Intelligence: "
-                             "Artificial Analysis Progress Index  \u00b7  "
+                             "smartest first  \u00b7  Artificial Analysis "
+                             "Intelligence Index, 0\u2013100  \u00b7  "
                              "e explains")
         self.drive(go, FakeControl(st))
 
@@ -2098,13 +2105,21 @@ class App(unittest.TestCase):
             self.assertRegex(text, r"(?m)^  %s +\S" % label)
         self.assertNotIn("%", text.replace("%s", ""))
         self.assertRegex(self.tui_app.explain_text(), r"(?m)^  MTP +\S")
-        # What the Intelligence column is, by its own name, with the
-        # two models that fix its scale and the day it was read.
-        for said in ("Artificial Analysis Progress", "Index v1",
-                     "o3-mini (high) is", "220", "GPT-5.5 (xhigh) is 320",
-                     "read 2026-12-19", "unrated",
-                     "not their 0-100 Intelligence Index"):
+        # What the Intelligence column is: the 0-100 index by its own
+        # name and the day it was read, then what "PI" in a cell is,
+        # with the two models that fix that scale.
+        for said in ("Intelligence Index v5.1", "read 2026-12-19",
+                     "0 to 100", "nine evaluations", '"PI 298"',
+                     "Index v1", "o3-mini", "220", "GPT-5.5 (xhigh) is 320",
+                     "Do not", '"unrated"'):
             self.assertIn(said, text)
+        cell = self.tui_app.intelligence_cell
+        self.assertEqual(cell({"intelligence_index": 31,
+                               "progress_index": 324}), "31")
+        self.assertEqual(cell({"intelligence_index": None,
+                               "progress_index": 298}), "PI 298")
+        self.assertEqual(cell({"progress_index": None}), "unrated")
+        self.assertEqual(cell({}), "unrated")
         # The box is 72 cells: less its border, padding and scrollbar.
         self.assertLessEqual(max(len(x) for x in text.splitlines()), 65)
 

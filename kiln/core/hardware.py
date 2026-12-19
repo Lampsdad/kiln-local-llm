@@ -1121,25 +1121,34 @@ DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
               "inkling-mini", "inkling-mini-ablit",
               "glimmer-30b"]
 
-# How capable each model is, for listing the smartest first (kiln tui's
-# Models; control.ranked). One published scale for all of them, read
-# and not estimated: the Artificial Analysis Progress Index v1, each
-# model at its highest-scoring effort level, from the table at
-# https://artificialanalysis.ai/models/open-source/small, read on
-# 2026-12-18 and again, all eleven figures here, on 2026-12-19. The
-# index fixes its scale by two models: o3-mini (high) is 220 and
-# GPT-5.5 (xhigh) is 320 (kiln tui says so: tui_app.EXPLAIN, which has
-# the date too). It is the one index found that rates eight of these on
-# one scale; Artificial Analysis's Intelligence Index (v5.1), which it
-# calls its main measure, had scored only three of them that day (Muse
-# Glimmer 1.5 31, Qwen4-35B-A3B 24, Inkling 2 Mini 19: the same order).
-# The Progress Index is an estimate from whichever of its evaluations
-# a model has, with no interval published, so a few points between
-# two models (Qwen4, Inkling 2 Mini and Qwen3.8-27B are within 7) is
-# not a difference to lean on. The scores are of the full-precision
-# models; what a quant costs is the planner's business (min_quality).
-# To update: read the table again and change the numbers and the date.
-INTELLIGENCE = {
+# How capable each model is, for kiln tui's Models list. Two published
+# scales, both Artificial Analysis's, read and not estimated: each
+# model's own page at https://artificialanalysis.ai/models/ and the
+# table at /models/open-source/small, on 2026-12-18 and again, every
+# figure here, on 2026-12-19. Each model at its highest-scoring effort
+# level, and the full-precision model: what a quant costs is the
+# planner's business (min_quality).
+#
+# INTELLIGENCE_INDEX is what the list shows: the Artificial Analysis
+# Intelligence Index v5.1, 0 to 100, a weighted average of nine
+# evaluations. It is the number people know, and what Artificial
+# Analysis calls its main measure, but it had scored only three of
+# these models: a model without all nine evaluations has no score.
+#
+# PROGRESS_INDEX is what the list is ordered by (control.ranked), and
+# what it shows, marked "PI", for a model the 0-100 index has not
+# scored: the Artificial Analysis Progress Index v1, the one index
+# found that rates eight of these on one scale. It fixes its scale by
+# two models: o3-mini (high) is 220 and GPT-5.5 (xhigh) is 320. It is
+# an estimate from whichever evaluations a model has, with no interval
+# published, so a few points between two models (Qwen4, Inkling 2 Mini
+# and Qwen3.8-27B are within 7) is not a difference to lean on. The
+# three models both indexes rate are in the same order on each.
+#
+# kiln tui says all this (tui_app.EXPLAIN, with the date), and so does
+# docs/reference.md. To update: read both tables again and change the
+# numbers and the date, in all three places.
+PROGRESS_INDEX = {
     "glimmer-30b": 324,
     "qwen4-35b": 305,
     "inkling-mini": 300,
@@ -1148,6 +1157,11 @@ INTELLIGENCE = {
     "gemma-26b": 243,
     "gemma-12b": 232,
     "gemma-e4b": 187,
+}
+INTELLIGENCE_INDEX = {
+    "glimmer-30b": 31,
+    "qwen4-35b": 24,
+    "inkling-mini": 19,
 }
 # An abliterated build is its model with one behaviour taken out, and
 # nobody rates it on its own: it is listed with the model it came from.
@@ -1159,10 +1173,16 @@ RATED_AS = {"qwen4-35b-ablit": "qwen4-35b", "ablit": "base",
 UNRATED = ("9b", "4b")
 
 
-def intelligence(family):
-    """The family's published score (INTELLIGENCE), or None where
+def progress_index(family):
+    """The family's Progress Index (PROGRESS_INDEX), or None where
     nobody has rated it."""
-    return INTELLIGENCE.get(RATED_AS.get(family, family))
+    return PROGRESS_INDEX.get(RATED_AS.get(family, family))
+
+
+def intelligence_index(family):
+    """The family's 0-100 Intelligence Index (INTELLIGENCE_INDEX), or
+    None where it has not been scored on it."""
+    return INTELLIGENCE_INDEX.get(RATED_AS.get(family, family))
 
 
 # Named consumer tiers. Purely cosmetic -- nothing branches on the

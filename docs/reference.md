@@ -148,16 +148,23 @@ list.
 
 - **Intelligence** is how capable the model is: its score on the
   Artificial Analysis
+  [Intelligence Index v5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index),
+  read on 2026-12-19. That is the 0 to 100 number most people know: a
+  weighted average of nine evaluations of knowledge work, coding,
+  science and general knowledge. Higher is smarter. The number is the
+  full-precision model at its best-scoring effort level, not the quant
+  kiln runs.
+- **PI 298** is a model Artificial Analysis has not scored from 0 to
+  100 (that day it had scored three of kiln's: Muse Glimmer 1.5 31,
+  Qwen4-35B-A3B 24, Inkling 2 Mini 19). The cell then shows its score
+  on their
   [Progress Index v1](https://artificialanalysis.ai/models/open-source/small),
-  read on 2026-12-19. The index is one estimate of general capability
-  worked out from many evaluations, on a scale fixed by two models:
-  o3-mini (high) is 220 and GPT-5.5 (xhigh) is 320. Higher is smarter.
-  The number is the full-precision model at its best-scoring effort
-  level, not the quant kiln runs, and a few points between two models
-  is not a difference to lean on. It is not Artificial Analysis's
-  0–100 Intelligence Index, which had rated only three of these models
-  that day (Muse Glimmer 1.5 31, Qwen4-35B-A3B 24, Inkling 2 Mini 19:
-  the same order). `e` says this in the app.
+  marked `PI` because it is another scale: o3-mini (high) is 220 and
+  GPT-5.5 (xhigh) is 320, so it cannot be set beside the 0 to 100
+  numbers. The Progress Index has a score for every rated model, which
+  is why the list is ordered by it; both indexes put the models they
+  share in the same order, and a few points between two models is not
+  a difference to lean on. `e` says all this in the app.
 - **unrated** is a model no index lists (the two distills). It comes
   after the rated models that fit as well as it does, which says
   nothing about how good it is.

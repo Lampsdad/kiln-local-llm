@@ -296,9 +296,21 @@ MODEL_COLUMNS = ("", "Model", "On disk", "Context", "Intelligence", "Notes",
                  "Notes")
 
 # Under the Models list: what its order is and whose the Intelligence
-# column's numbers are (hardware.INTELLIGENCE has the source and the day
-# it was read; EXPLAIN says it in the app).
-MODELS_SCORED = "Intelligence: Artificial Analysis Progress Index"
+# column's numbers are (hardware.INTELLIGENCE_INDEX has the source and
+# the day it was read; EXPLAIN says it in the app).
+MODELS_SCORED = "Artificial Analysis Intelligence Index, 0\u2013100"
+
+
+def intelligence_cell(m):
+    """What the Intelligence column says of a model row: its 0-100
+    Intelligence Index where it has one. Where it has only a Progress
+    Index, that, marked as the other scale it is: a bare 298 under a
+    bare 31 would read as ten times the model. Else "unrated"."""
+    if m.get("intelligence_index") is not None:
+        return str(m["intelligence_index"])
+    if m.get("progress_index") is not None:
+        return "PI %d" % m["progress_index"]
+    return "unrated"
 MODELS_EXPLAIN = "e explains"
 
 
@@ -954,19 +966,25 @@ Models
   On disk   the quant that is downloaded, or "no"
   Context   the window this machine can give the model
   Intelligence
-            the model's score on the Artificial Analysis Progress
-              Index v1 (artificialanalysis.ai, read 2026-12-19):
-              one estimate of general capability from many
-              evaluations, on a scale where o3-mini (high) is
-              220 and GPT-5.5 (xhigh) is 320. Higher is smarter.
+            the model's score on the Artificial Analysis
+              Intelligence Index v5.1 (artificialanalysis.ai,
+              read 2026-12-19): 0 to 100, a weighted average of
+              nine evaluations of knowledge work, coding,
+              science and general knowledge. Higher is smarter.
               It is the full model at its best-scoring setting:
               a smaller quant loses a little that the number
               does not show. An abliterated build shows its base
-              model's score. "unrated": not on their list.
-              It is not their 0-100 Intelligence Index, which
-              has rated only three of these models.
-              The list is in this order, among the models this
-              machine runs
+              model's score.
+              "PI 298": they have not scored that model from 0
+              to 100, so this is its score on their Progress
+              Index v1 instead, which is another scale: o3-mini
+              (high) is 220 and GPT-5.5 (xhigh) is 320. Do not
+              compare it with the 0-100 numbers.
+              "unrated": on neither index.
+              The list is in order of the Progress Index, which
+              has a score for every rated model here, among the
+              models this machine runs. Both indexes put the
+              models they share in the same order
 """
 
 
@@ -1940,7 +1958,7 @@ class KilnApp(App):
                 if "abliterated" not in m["label"].lower():
                     only.append("abliterated")
             if m["third_party"]:
-                # Its label says distill; the Score column has to fit.
+                # Its label says distill; Intelligence has to fit.
                 notes.append("third-party")
                 only.append("third-party")
             if not m["vision"]:
@@ -1948,7 +1966,6 @@ class KilnApp(App):
                 only.append("text only")
             # "unrated" is why a model sits under ones it may well be
             # better than: nobody has scored it.
-            score = m.get("intelligence")
             # Said of a model still to download as well: it can be the
             # top row, and this install cannot start it as it is.
             if (m["quant"] or m["get"]) and control.too_old(s["llama"], m):
@@ -1966,7 +1983,7 @@ class KilnApp(App):
             if own == m["id"]:
                 notes.append("your default")    # and its diamond
             cells = (" ".join(marks), m["label"], disk, ctx,
-                     "unrated" if score is None else str(score),
+                     intelligence_cell(m),
                      ", ".join(notes), ", ".join(only))
             rows.append((m["id"], cells))
         cols = model_columns([c for _, c in rows], self.term_width,

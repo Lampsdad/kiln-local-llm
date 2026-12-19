@@ -266,10 +266,12 @@ def model_rows(vram, rec_family):
         rows.append({
             "id": fam_id, "label": fam["label"], "alias": fam["alias"],
             "group": fam["group"],
-            # For ranked(): how well this card runs it, and its
-            # published score (None for a family nobody has rated).
+            # For ranked(): how well this card runs it, and the score
+            # it is ordered by (None for a family nobody has rated).
             "fits": fits(get, vram, primary["ctx"]),
-            "intelligence": hardware.intelligence(fam_id),
+            "progress_index": hardware.progress_index(fam_id),
+            # The score a list shows where the model has one.
+            "intelligence_index": hardware.intelligence_index(fam_id),
             "params": fam["params"], "uncensored": fam["uncensored"],
             "third_party": bool(fam.get("third_party")),
             "min_build": fam["min_build"],
@@ -310,7 +312,7 @@ FIT_ORDER = {"yes": 0, "unknown": 0, "tight": 1, "no": 2}
 
 def ranked(rows):
     """Model rows as a list shows them: what this card runs first, and
-    of those the smartest at the top (hardware.INTELLIGENCE), so the
+    of those the smartest at the top (hardware.PROGRESS_INDEX), so the
     first row is the most capable model the machine can run. Then the
     models it runs only with a short window or a low-bit quant, then
     the ones that do not fit, each smartest first. A model nobody has
@@ -319,7 +321,7 @@ def ranked(rows):
     place = {r["id"]: i for i, r in enumerate(rows)}
 
     def key(r):
-        score = r.get("intelligence")
+        score = r.get("progress_index")
         # Its base's place, so that two models with one score do not
         # part an abliterated build from the model above it.
         base = place.get(hardware.RATED_AS.get(r["id"]), place[r["id"]])

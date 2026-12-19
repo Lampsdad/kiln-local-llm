@@ -77,9 +77,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`kiln tui` lists the smartest model your machine runs first.**
   Models used to list what was on disk, then the rest in a fixed
   order. Now it takes the card's memory, puts the models it runs
-  properly first, and orders those by a new Intelligence column: each
-  model's score on the Artificial Analysis Progress Index v1, read on
-  2026-12-19 (`e` says what the index is). Models the
+  properly first, the smartest at the top, with a new Intelligence
+  column: each model's score on the Artificial Analysis Intelligence
+  Index, 0 to 100, read on 2026-12-19. A model they have not scored
+  from 0 to 100 shows its score on their Progress Index instead,
+  marked `PI`, which is the scale the list is ordered by because it
+  covers every rated model (`e` says what both are). Models the
   card runs only with a short window or a low-bit quant come next, and
   the ones that do not fit last. The two distills are on no index, say
   "unrated" and follow the rated models. A model that needs a newer

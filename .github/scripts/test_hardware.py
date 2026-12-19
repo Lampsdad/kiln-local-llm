@@ -254,27 +254,48 @@ class Registry(unittest.TestCase):
     def test_every_family_has_a_score_or_is_said_to_have_none(self):
         # In exactly one of the three, so a new family is not listed
         # by a score nobody gave it, nor left out without a word.
-        scored, same, none = (set(hardware.INTELLIGENCE),
+        scored, same, none = (set(hardware.PROGRESS_INDEX),
                               set(hardware.RATED_AS), set(hardware.UNRATED))
         self.assertEqual(sorted(list(scored) + list(same) + list(none)),
                          sorted(M))
         for fid, fam in M.items():
             self.assertEqual(fid in same, fam["uncensored"], fid)
-            self.assertEqual(hardware.intelligence(fid) is None, fid in none,
-                             fid)
+            self.assertEqual(hardware.progress_index(fid) is None,
+                             fid in none, fid)
+
+    def test_the_0_to_100_index_is_shown_and_the_other_orders_the_list(self):
+        # A model scored from 0 to 100 has the score the list is
+        # ordered by as well, or it would be shown but sorted as if
+        # nobody had rated it. And the two agree on the order, so the
+        # numbers a list shows never run against the order they are in.
+        shown, order = hardware.INTELLIGENCE_INDEX, hardware.PROGRESS_INDEX
+        self.assertTrue(set(shown) <= set(order))
+        self.assertEqual((shown["glimmer-30b"], shown["qwen4-35b"],
+                          shown["inkling-mini"]), (31, 24, 19))
+        for fid, score in shown.items():
+            self.assertTrue(0 <= score <= 100, fid)
+        self.assertEqual(sorted(shown, key=shown.get),
+                         sorted(shown, key=order.get))
+        # No score of its own on either: the model it was made from.
+        self.assertEqual(hardware.intelligence_index("qwen4-35b-ablit"), 24)
+        self.assertEqual(hardware.intelligence_index("inkling-mini-ablit"),
+                         19)
+        self.assertIsNone(hardware.intelligence_index("base"))
+        self.assertIsNone(hardware.intelligence_index("9b"))
 
     def test_an_abliterated_build_is_scored_as_the_model_it_came_from(self):
         for fid, base in hardware.RATED_AS.items():
             self.assertFalse(M[base]["uncensored"], base)
             self.assertEqual(M[fid]["group"], M[base]["group"], fid)
-            self.assertEqual(hardware.intelligence(fid),
-                             hardware.INTELLIGENCE[base])
+            self.assertEqual(hardware.progress_index(fid),
+                             hardware.PROGRESS_INDEX[base])
 
     def test_a_score_changes_nothing_a_start_script_reads(self):
         # It orders a list. What a family launches with and what a card
         # is told to download do not read it.
-        self.assertNotIn("INTELLIGENCE", "".join(keys(["--variant",
-                                                       "glimmer-30b"])))
+        said = "".join(keys(["--variant", "glimmer-30b"]))
+        self.assertNotIn("INTELLIGENCE", said)
+        self.assertNotIn("PROGRESS", said)
         self.assertEqual(hardware.recommend(32607)["family"], "qwen4-35b")
         self.assertEqual(hardware.recommend(24564)["family"], "base")
 

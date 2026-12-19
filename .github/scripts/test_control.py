@@ -1096,10 +1096,10 @@ class ModelRows(unittest.TestCase):
         self.assertEqual(control.fits(ok, 0), "unknown")
 
     def test_ranking_keeps_every_row_and_leaves_the_list_it_was_given(self):
-        rows = [{"id": "ablit", "uncensored": True, "intelligence": 298,
+        rows = [{"id": "ablit", "uncensored": True, "progress_index": 298,
                  "fits": "yes"},
-                {"id": "other", "intelligence": 298, "fits": "yes"},
-                {"id": "base", "intelligence": 298, "fits": "yes"},
+                {"id": "other", "progress_index": 298, "fits": "yes"},
+                {"id": "base", "progress_index": 298, "fits": "yes"},
                 {"id": "new"}]
         before = [r["id"] for r in rows]
         # Two models with one score: the abliterated build stays under
