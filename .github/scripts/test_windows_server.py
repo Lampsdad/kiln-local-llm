@@ -52,6 +52,17 @@ class Wiring(unittest.TestCase):
         # A server that died during startup is seen by its exit code.
         self.assertRegex(text, r'kiln_server\.ps1" -Port %PORT% >nul 2>&1\nif errorlevel 1 \(')
 
+    def test_the_draft_model_runs_as_its_familys_spec_type(self):
+        # Muse Glimmer's drafter is draft-dflash2, not draft-mtp: start.bat
+        # asks the build for the family's own type, and passes that.
+        text = read("scripts", "windows", "start.bat")
+        self.assertIn('--help 2>&1 | findstr /C:"%V_SPEC_TYPE%" >nul', text)
+        self.assertIn("set ARGS=!ARGS! --spec-type %V_SPEC_TYPE%\n", text)
+        self.assertNotIn("--spec-type draft-", text)
+        lib = read("scripts", "windows", "lib_variants.bat")
+        self.assertIn('set "V_SPEC_TYPE=draft-mtp"\n', lib)
+        self.assertIn('set "V_DRAFT_NAME=MTP"\n', lib)
+
     def test_kiln_stop_and_status_use_port_8080(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 -Stop\nif not errorlevel 1 set "HIT=1"')

@@ -733,9 +733,9 @@ def previous_fidelity(doc, results):
     for r in (doc or {}).get("quality_history", []):
         if r["variant"] not in variants or fidelity_key(r) in current:
             continue
-        lines.append("%s · %s %s · MTP %s · %s context · %.1f t/s · "
+        lines.append("%s · %s %s · %s %s · %s context · %.1f t/s · "
                      "%.1f%% agreement with %s" % (
-                         r["when"], r["variant"], r["quant"],
+                         r["when"], r["variant"], r["quant"], draft_of(r),
                          "on" if r.get("mtp") else "off", kctx(r.get("ctx", 0)),
                          r["gen_tps"], r["fidelity"]["top1"],
                          r["fidelity"].get("reference", "stock Q8_0")))
@@ -815,9 +815,24 @@ def kctx(n):
     return "%dK" % (n // 1024) if n else "-"
 
 
+def draft_of(r):
+    """What a result's draft model is called: "MTP", or "DFlash" for Muse
+    Glimmer. Read from the registry by the result's family, so a saved
+    result needs no new field."""
+    return hardware.draft_name(hardware.MODELS.get(r.get("variant")) or {})
+
+
+def accept_header(results):
+    """The acceptance column's header: the draft model's name where every
+    row has the same one, as every run did before Muse Glimmer."""
+    names = {draft_of(r) for r in results} or {"MTP"}
+    return "%s accept" % (names.pop() if len(names) == 1 else "Draft")
+
+
 def setup_title(r):
+    draft = draft_of(r)
     return "%s %s, %s" % (r["label"], r["quant"],
-                          "MTP" if r.get("mtp") else "no MTP")
+                          draft if r.get("mtp") else "no " + draft)
 
 
 def fidelity_text(r):
@@ -867,7 +882,8 @@ def report(doc, uncensored=False, line="qwen"):
            m.get("kiln") or "?"),
         "",
         "| Setup | Context | Load | Prefill t/s | Generate t/s | Of bandwidth estimate"
-        " | MTP accept | Agreement | Deep gen t/s | VRAM used |",
+        " | %s | Agreement | Deep gen t/s | VRAM used |"
+        % accept_header(doc["results"]),
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in doc["results"]:

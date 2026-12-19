@@ -324,6 +324,29 @@ class Parsing(unittest.TestCase):
         self.assertNotIn("fidelity", text)
         self.assertNotIn("Limit:", text)
         self.assertIn("Pick: L Q, MTP", text)
+        self.assertIn(" | MTP accept | ", text)
+
+    def test_a_result_names_its_own_draft_model(self):
+        # Muse Glimmer drafts with DFlash, not an MTP head; the family
+        # says which, so the results already saved need no new field.
+        glim = result("glimmer-30b", 170.0, 983040, variant="glimmer-30b",
+                      accept_pct=60.0)
+        slow = result("glimmer-30b-nomtp", 85.0, 1048576,
+                      variant="glimmer-30b")
+        self.assertEqual(bench.setup_title(glim), "L Q, DFlash")
+        self.assertEqual(bench.setup_title(slow), "L Q, no DFlash")
+        self.assertEqual(bench.setup_title(result("base-nomtp", 1.0, 1)),
+                         "L Q, no MTP")
+        self.assertEqual(bench.accept_header([glim, slow]), "DFlash accept")
+        self.assertEqual(bench.accept_header([glim, result("base", 1.0, 1)]),
+                         "Draft accept")
+        self.assertEqual(bench.accept_header([]), "MTP accept")
+        self.assertEqual(bench.accept_header([{"id": "old"}]), "MTP accept")
+        text = bench.report({"depth": "quick", "machine": {},
+                             "results": [glim, slow]})
+        self.assertIn(" | DFlash accept | ", text)
+        self.assertIn("| L Q, DFlash | 960K |", text)
+        self.assertIn("| L Q, no DFlash | 1024K |", text)
 
 
 class Files(unittest.TestCase):

@@ -123,7 +123,8 @@ command and shows its output as it happens:
 n  next step     s  start      x  stop        d  download
 b  benchmark     k  copy key   u  copy URL    ?  every key
 D  delete the chosen model's files (Del too)
-m  start with or without the MTP head   l  with or without the tunnel
+m  start with or without the draft model (MTP head, DFlash)
+l  start with or without the tunnel
 ```
 
 A download shows its progress at the bottom of Activity: each file's
@@ -221,7 +222,7 @@ the stock model, so measuring both tells you nothing about your GPU.
 | Load | seconds from start to serving |
 | Prefill t/s | how fast it reads an 8K-token prompt |
 | Gen t/s | how fast it writes, which is the speed you notice in Cursor |
-| MTP accept | the share of drafted tokens the model kept |
+| MTP accept | the share of drafted tokens the model kept (headed DFlash accept for Muse Glimmer) |
 | Agreement | with verification enabled, how often the setup picks the same next token as its named reference |
 | Deep t/s | thorough runs only: writing speed with 32K tokens already in context |
 | VRAM | memory in use once loaded |

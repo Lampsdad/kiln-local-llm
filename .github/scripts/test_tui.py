@@ -799,6 +799,23 @@ class App(unittest.TestCase):
         self.assertIn(("fidelity", "Agreement"),
                       self.tui_app.result_columns(False, True))
 
+    def test_the_results_table_names_the_draft_model_of_its_rows(self):
+        cols = self.tui_app.result_columns
+        self.assertIn(("accept", "MTP accept"), cols(False, False))
+        self.assertIn(("accept", "DFlash accept"),
+                      cols(False, False, "DFlash accept"))
+        self.assertIn(("accept", "Accept"), cols(False, True, "DFlash accept"))
+        cells = self.tui_app.result_cells
+        self.assertEqual(cells({"id": "x", "variant": "glimmer-30b",
+                                "label": "L", "quant": "Q", "mtp": True,
+                                "gen_tps": 1.0})["setup"], "  L Q, DFlash")
+        self.assertEqual(cells({"id": "x", "variant": "glimmer-30b",
+                                "label": "L", "quant": "Q", "mtp": False,
+                                "gen_tps": 1.0})["setup"], "  L Q, no DFlash")
+        self.assertEqual(cells({"id": "x", "variant": "base", "label": "L",
+                                "quant": "Q", "mtp": True,
+                                "gen_tps": 1.0})["setup"], "  L Q, MTP")
+
     def test_estimated_speed_keeps_its_place_as_the_terminal_shrinks(self):
         self.check_resize(on_disk=True)
 

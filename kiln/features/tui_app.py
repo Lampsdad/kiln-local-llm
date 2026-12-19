@@ -210,8 +210,9 @@ def fidelity_view(m, found):
     for e in found:
         f = e.get("fidelity")
         if f:
-            lines.append("Measured here, MTP %s: %.1f%% agreement with %s (drift %.4f)"
-                         % ("on" if e.get("mtp") else "off", f["top1"],
+            lines.append("Measured here, %s %s: %.1f%% agreement with %s (drift %.4f)"
+                         % (m.get("draft", "MTP"),
+                            "on" if e.get("mtp") else "off", f["top1"],
                             f.get("reference", "stock Q8_0"), f["kld"]))
     if m["quant"] and not any(e.get("fidelity") for e in found):
         lines.append("Press b, then v to include a local fidelity check.")
@@ -230,8 +231,13 @@ def speed_view(m, s):
     if found:
         lines = []
         for e in found:
-            head = ("MTP on    " if e.get("mtp") else
-                    "MTP off   " if e.get("no_mtp") else "")
+            # "MTP on    " and "MTP off   ": the two rows line up, for
+            # a longer name too ("DFlash on  ", "DFlash off ").
+            draft = m.get("draft", "MTP")
+            head = ("%s on" % draft if e.get("mtp") else
+                    "%s off" % draft if e.get("no_mtp") else "")
+            if head:
+                head = head.ljust(max(9, len(draft) + 4)) + " "
             parts = ["%.0f t/s generating" % e["gen_tps"]]
             # Against the no-MTP limit only without MTP: MTP passes it.
             if e.get("limit_tps") and not e.get("mtp"):
@@ -661,7 +667,7 @@ On the main screen
   d        download the chosen model
   D / del  delete the chosen model's files (asks first)
   x        stop the server and the tunnel
-  m        start with or without the MTP draft head
+  m        start with or without the draft model (MTP head, DFlash)
              (without: a larger window, roughly half the speed)
   l        start with or without the Cloudflare tunnel
   b        benchmark: measure each setup and pick one.
@@ -765,8 +771,10 @@ RESULT_COLUMNS = (("setup", "Setup"), ("ctx", "Context"), ("load", "Load"),
                   ("deep", "Deep t/s"), ("vram", "VRAM"))
 
 
-def result_columns(deep, narrow):
-    return [(k, "Accept" if narrow and k == "accept" else h)
+def result_columns(deep, narrow, accept="MTP accept"):
+    """accept: the acceptance column's header, which names the draft
+    model the rows have (bench.accept_header)."""
+    return [(k, ("Accept" if narrow else accept) if k == "accept" else h)
             for k, h in RESULT_COLUMNS
             if (deep or k != "deep")
             and not (narrow and k in ("load", "vram"))]
@@ -776,8 +784,9 @@ def result_cells(r, pick_id=None, state=None):
     """Cells for one measured or pending setup, including its quant."""
     failed = bool(r.get("error")) and not state
     mark = "✗" if failed else "★" if r.get("id") == pick_id else " "
+    draft = bench.draft_of(r)
     title = "%s %s %s, %s" % (mark, r["label"], r.get("quant", ""),
-                           "MTP" if r.get("mtp") else "no MTP")
+                           draft if r.get("mtp") else "no " + draft)
     if state or failed:
         return {"setup": title, "ctx": kctx(r.get("ctx_expected", 0)),
                 "gen": state or "failed"}
@@ -914,7 +923,8 @@ class BenchScreen(Screen):
         table = self.query_one("#results", DataTable)
         row = table.cursor_row
         self.narrow = (width or self.app.size.width) < NARROW
-        cols = result_columns(self.deep, self.narrow)
+        cols = result_columns(self.deep, self.narrow,
+                              bench.accept_header(self.results.values()))
         table.clear(columns=True)
         for key, header in cols:
             table.add_column(header, key=key)
@@ -1054,6 +1064,7 @@ class BenchScreen(Screen):
         self.query_one("#progress").add_class("running")
         self.row_ids = [s.id for s in chosen]
         self.results = {s.id: {"id": s.id, "label": s.label,
+                               "variant": s.variant,
                                "quant": s.quant, "mtp": s.mtp,
                                "ctx_expected": s.ctx} for s in chosen}
         self.states = {s.id: "waiting" for s in chosen}

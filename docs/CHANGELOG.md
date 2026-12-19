@@ -39,10 +39,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   t/s with the drafter and found a password hidden in a 921K-token
   prompt. It needs llama.cpp b13489 or newer. kiln never picks it for
   you. Its drafter is not an MTP head, so the start scripts, the status
-  board and `kiln tui` call it DFlash; `--no-mtp` turns it off like any
-  other. It takes `reasoning_effort` as `low`, `medium`, `high` or
-  `xhigh` only, and `kiln pi` offers those. Not tried in Cursor, and
-  not measured off NVIDIA. See
+  board, `kiln tui` and the benchmark call it DFlash; `--no-mtp` turns
+  it off like any other. It takes `reasoning_effort` as `low`,
+  `medium`, `high` or `xhigh` only, and `kiln pi` offers those. Not
+  tried in Cursor, and not measured off NVIDIA. See
   [models.md](models.md#muse-glimmer-15-opt-in).
 
 ### Changed
