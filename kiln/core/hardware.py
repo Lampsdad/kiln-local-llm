@@ -1120,6 +1120,47 @@ DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
               "inkling-mini", "inkling-mini-ablit",
               "glimmer-30b"]
 
+# How capable each model is, for listing the smartest first (kiln tui's
+# Models; control.ranked). One published scale for all of them, read
+# and not estimated: the Artificial Analysis Progress Index v1, each
+# model at the highest reasoning setting its row gives, from the table
+# at https://artificialanalysis.ai/models/open-source/small on
+# 2026-12-18. It is the one index found that rates eight of these on
+# one scale; Artificial Analysis's Intelligence Index (v5.1), which it
+# calls its main measure, had scored only three of them that day (Muse
+# Glimmer 1.5 31, Qwen4-35B-A3B 24, Inkling 2 Mini 19: the same order).
+# The Progress Index is an estimate from whichever of its evaluations
+# a model has, with no interval published, so a few points between
+# two models (Qwen4, Inkling 2 Mini and Qwen3.8-27B are within 7) is
+# not a difference to lean on. The scores are of the full-precision
+# models; what a quant costs is the planner's business (min_quality).
+# To update: read the table again and change the numbers and the date.
+INTELLIGENCE = {
+    "glimmer-30b": 324,
+    "qwen4-35b": 305,
+    "inkling-mini": 300,
+    "base": 298,
+    "gemma-31b": 253,
+    "gemma-26b": 243,
+    "gemma-12b": 232,
+    "gemma-e4b": 187,
+}
+# An abliterated build is its model with one behaviour taken out, and
+# nobody rates it on its own: it is listed with the model it came from.
+RATED_AS = {"qwen4-35b-ablit": "qwen4-35b", "ablit": "base",
+            "inkling-mini-ablit": "inkling-mini"}
+# No index lists these. Their maker's card gives MMLU and GSM8K only,
+# which are not this scale, so they are listed after the rated models
+# and say so. A new family goes in one of the three (test_hardware).
+UNRATED = ("9b", "4b")
+
+
+def intelligence(family):
+    """The family's published score (INTELLIGENCE), or None where
+    nobody has rated it."""
+    return INTELLIGENCE.get(RATED_AS.get(family, family))
+
+
 # Named consumer tiers. Purely cosmetic -- nothing branches on the
 # name, it just gives the user something to match against the README
 # and the hardware reports. The recommendation itself is computed.

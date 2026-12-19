@@ -49,6 +49,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`kiln tui` lists the smartest model your machine runs first.**
+  Models used to list what was on disk, then the rest in a fixed
+  order. Now it takes the card's memory, puts the models it runs
+  properly first, and orders those by a new Score column: each model's
+  Artificial Analysis Progress Index, read on 2026-12-18. Models the
+  card runs only with a short window or a low-bit quant come next, and
+  the ones that do not fit last. The two distills are on no index, say
+  "unrated" and follow the rated models. A model that needs a newer
+  llama.cpp than the one installed says so in the list whether or not
+  it is on disk. The cursor still starts on the model `kiln start`
+  would run, and ★ still marks kiln's default pick, which this does
+  not change. Nor does it change the numbered menus of `kiln start`
+  and `kiln get`. See [reference.md](reference.md#the-full-screen-app).
+
 - **The Python moved into a package, `kiln/`.** It has three layers:
   `kiln/core/` for what serving a model needs, `kiln/backends/` for
   what one engine's files and log mean, and `kiln/features/` for

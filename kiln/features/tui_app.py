@@ -1588,16 +1588,14 @@ class KilnApp(App):
         live = s["server"]["alias"] if s["server"]["state"] == "ready" else ""
         pick = ((s.get("benchmark") or {}).get("chosen") or {}).get("variant")
         rows = []
-        # Each family stays together, abliterated builds beside their
-        # base, in the registry's order. Families with a model on disk
-        # come first: a simulated user scrolled nine rows down a
-        # six-row list to reach the model she had.
-        order = {}
-        for m in s["models"]:
-            order.setdefault(m["group"], len(order))
-        held = {m["group"] for m in s["models"] if m["quant"]}
-        for m in sorted(s["models"], key=lambda m: (m["group"] not in held,
-                                                    order[m["group"]])):
+        # What this machine runs first, the smartest of those at the
+        # top (control.ranked), so the first row is the best model the
+        # card can run and an abliterated build sits under its base.
+        # The cursor still starts on the model kiln start would run,
+        # which is how a model already on disk is found: a simulated
+        # user once scrolled nine rows down a six-row list to reach
+        # the one she had.
+        for m in control.ranked(s["models"]):
             m = self.configured(m)
             marks = []
             if live and live == m["alias"]:
@@ -1627,10 +1625,16 @@ class KilnApp(App):
             if m["uncensored"]:
                 notes.append("abliterated")
             if m["third_party"]:
-                notes.append("third-party distill")
+                # Its label says distill; the Score column has to fit.
+                notes.append("third-party")
             if not m["vision"]:
                 notes.append("text only")
-            if m["quant"] and control.too_old(s["llama"], m):
+            # "unrated" is why a model sits under ones it may well be
+            # better than: nobody has scored it.
+            score = m.get("intelligence")
+            # Said of a model still to download as well: it can be the
+            # top row, and this install cannot start it as it is.
+            if (m["quant"] or m["get"]) and control.too_old(s["llama"], m):
                 notes.append("needs llama.cpp b%d+" % m["min_build"])
             if not m["quant"] and m["get"]:
                 if m["get"].get("below_min"):
@@ -1639,9 +1643,11 @@ class KilnApp(App):
                     notes.append("low-bit quant")
             if m["recommended"]:
                 notes.append("best fit")
-            cells = (" ".join(marks), m["label"], disk, ctx, ", ".join(notes))
-            # Notes give way first: the label and the marks carry most
-            # of what they say.
+            cells = (" ".join(marks), m["label"], disk, ctx,
+                     "unrated" if score is None else str(score),
+                     ", ".join(notes))
+            # The score and the notes give way first: the order, the
+            # label and the marks carry most of what they say.
             rows.append((m["id"], cells[:4] if self.narrow else cells))
         sig = repr(rows)
         if sig == self._rows_sig:
@@ -1652,8 +1658,14 @@ class KilnApp(App):
             self.row_ids and table.cursor_row is not None
             and table.cursor_row < len(self.row_ids)) else None
         table.clear(columns=True)
-        table.add_columns(*("", "Model", "On disk", "Context",
-                            "Notes")[:len(rows[0][1]) if rows else 5])
+        table.add_columns(*("", "Model", "On disk", "Context", "Score",
+                            "Notes")[:len(rows[0][1]) if rows else 6])
+        # Says what the order is, and whose the score: hardware.py has
+        # the source and the day it was read.
+        table.border_subtitle = (
+            "smartest first" if self.narrow or not s["machine"]["vram_mib"]
+            else "what this machine runs, smartest first  ·  score: "
+                 "Artificial Analysis Progress Index")
         self.row_ids = []
         for mid, cells in rows:
             table.add_row(*[cell(c) for c in cells], key=mid)

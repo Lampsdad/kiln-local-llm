@@ -127,6 +127,27 @@ m  start with or without the draft model (MTP head, DFlash)
 l  start with or without the tunnel
 ```
 
+**Models** lists what this machine runs first, the smartest of those
+at the top. Under them come the models it runs only with a short
+window or a low-bit quant, then the ones that do not fit. The cursor
+starts on the model `kiln start` would run, wherever that is in the
+list.
+
+- **Score** is the model's Artificial Analysis
+  [Progress Index](https://artificialanalysis.ai/models/open-source/small),
+  read on 2026-12-18: the full-precision model at its highest reasoning
+  setting, not the quant kiln runs. A few points between two models is
+  not a difference to lean on.
+- **unrated** is a model no index lists (the two distills). It comes
+  after the rated models that fit as well as it does, which says
+  nothing about how good it is.
+- An abliterated build has the score of the model it was made from and
+  sits under it.
+- **★** is kiln's own pick for the card, the one `kiln get` fetches
+  when no model is named. It is chosen from the models kiln was tuned
+  on and leaves out the ones you ask for by name, so it is not always
+  the top row.
+
 A download shows its progress at the bottom of Activity: each file's
 percentage, size, speed and time left, redrawn once a second.
 

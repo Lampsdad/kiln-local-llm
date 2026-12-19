@@ -186,6 +186,8 @@ def canned_status(state="stopped", bench_doc=None):
              "third_party": False, "mtp": head, "vision": head,
              "quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp_ctx,
              "has_mtp_head": head, "get": None, "recommended": fam == "base",
+             "fits": "yes",
+             "intelligence": {"base": 298, "ablit": 298}.get(fam),
              "disk": {"files": ["%s-%s.gguf" % (label, quant)], "gb": 21.4,
                       "kept": []} if quant else None}
         m.update(kw)
@@ -582,30 +584,80 @@ class App(unittest.TestCase):
                 self.assertTrue(app.local)
             self.drive(go, FakeControl(self.with_clients(cursor_here=True)))
 
-    def test_families_with_a_model_on_disk_are_listed_first(self):
+    def test_the_smartest_model_this_machine_runs_is_listed_first(self):
+        # Whatever is on disk: Muse Glimmer is not, and outranks the
+        # two that are. The one the card cannot hold is last, however
+        # it scores, and the one nobody rated after the rated ones.
         st = canned_status()
-        gemma = dict(st["models"][2], id="gemma-31b", group="gemma")
-        st["models"].insert(0, gemma)                # not on disk, first
+        base, ablit, small = st["models"]
+        glim = dict(small, id="glimmer-30b", group="glimmer",
+                    label="Muse Glimmer 1.5", intelligence=324,
+                    min_build=13489)
+        gemma = dict(small, id="gemma-31b", group="gemma", intelligence=253)
+        big = dict(small, id="qwen4-35b", group="qwen4", intelligence=305,
+                   get=None, fits="no", min_build=13489)
+        tight = dict(small, id="inkling-mini", group="inkling",
+                     intelligence=300, fits="tight",
+                     get=dict(small["get"], below_min=True))
+        st["models"] = [base, ablit, small, gemma, tight, big, glim]
 
         async def go(app, pilot):
-            self.assertEqual(app.row_ids, ["base", "ablit", "9b",
-                                           "gemma-31b"])
+            self.assertEqual(app.row_ids, ["glimmer-30b", "base", "ablit",
+                                           "gemma-31b", "9b", "inkling-mini",
+                                           "qwen4-35b"])
+            # The cursor still starts on the model `kiln start` runs.
+            self.assertEqual(app.selected()["id"], "base")
+            table = app.query_one("#models")
+            self.assertEqual([str(c.label) for c in table.columns.values()],
+                             ["", "Model", "On disk", "Context", "Score",
+                              "Notes"])
+            self.assertEqual([str(table.get_row(k)[4]) for k in app.row_ids],
+                             ["324", "298", "298", "253", "unrated", "300",
+                              "305"])
+            # The top row is not on disk and this llama.cpp (b10901)
+            # is too old for it: it says so. A row that does not fit
+            # has said enough.
+            self.assertEqual(str(table.get_row("glimmer-30b")[5]),
+                             "text only, needs llama.cpp b13489+")
+            self.assertNotIn("llama.cpp", str(table.get_row("qwen4-35b")[5]))
+            self.assertEqual(str(table.border_subtitle),
+                             "what this machine runs, smartest first  "
+                             "\u00b7  score: Artificial Analysis Progress "
+                             "Index")
         self.drive(go, FakeControl(st))
 
-    def test_a_family_stays_together_whatever_is_on_disk(self):
+    def test_an_abliterated_build_stays_under_its_model(self):
         # Qwen4 is on disk and its abliterated build is not; the
         # abliterated row still sits under it, not at the bottom.
         st = canned_status()
         base, ablit, small = st["models"]
-        q4 = dict(base, id="qwen4-35b", group="qwen4")
-        q4a = dict(small, id="qwen4-35b-ablit", group="qwen4")
-        ink = dict(base, id="inkling-mini", group="inkling")
-        st["models"] = [q4, q4a, base, ablit, small, ink]
+        q4 = dict(base, id="qwen4-35b", group="qwen4", intelligence=305)
+        q4a = dict(small, id="qwen4-35b-ablit", group="qwen4",
+                   uncensored=True, intelligence=305)
+        ink = dict(base, id="inkling-mini", group="inkling", intelligence=300)
+        st["models"] = [ink, small, ablit, base, q4a, q4]
 
         async def go(app, pilot):
             self.assertEqual(app.row_ids, ["qwen4-35b", "qwen4-35b-ablit",
-                                           "base", "ablit", "9b",
-                                           "inkling-mini"])
+                                           "inkling-mini", "base", "ablit",
+                                           "9b"])
+        self.drive(go, FakeControl(st))
+
+    def test_a_narrow_models_list_keeps_its_order_and_says_it(self):
+        async def go(app, pilot):
+            table = app.query_one("#models")
+            self.assertEqual([str(c.label) for c in table.columns.values()],
+                             ["", "Model", "On disk", "Context"])
+            self.assertEqual(str(table.border_subtitle), "smartest first")
+        self.drive(go, FakeControl(), size=(80, 40))
+
+    def test_with_no_gpu_read_the_list_does_not_speak_for_the_machine(self):
+        st = canned_status()
+        st["machine"]["vram_mib"] = 0
+
+        async def go(app, pilot):
+            self.assertEqual(str(app.query_one("#models").border_subtitle),
+                             "smartest first")
         self.drive(go, FakeControl(st))
 
     SPEEDS = {"when": "2026-10-15 18:36", "machine": {"llama_build": "10901"},

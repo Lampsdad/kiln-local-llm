@@ -862,6 +862,71 @@ class ModelRows(unittest.TestCase):
         self.assertTrue(get["below_min"])
         self.assertIsNone(self.rows(16384)["qwen4-35b"]["get"])
 
+    def order(self, vram):
+        with mock.patch.object(control.plan, "on_disk", return_value=None), \
+                mock.patch.object(control, "_exists", return_value=False):
+            rows = control.model_rows(vram, "base")
+        return [(r["id"], r["fits"]) for r in control.ranked(rows)]
+
+    SMARTEST_FIRST = [
+        "glimmer-30b", "qwen4-35b", "qwen4-35b-ablit", "inkling-mini",
+        "inkling-mini-ablit", "base", "ablit", "gemma-31b", "gemma-26b",
+        "gemma-12b", "gemma-e4b", "9b", "4b"]
+
+    def test_a_card_that_runs_them_all_lists_the_smartest_first(self):
+        # 32 GB. An abliterated build under its model, and the two
+        # distills nobody has rated after the rated ones.
+        self.assertEqual(self.order(32607),
+                         [(fid, "yes") for fid in self.SMARTEST_FIRST])
+
+    def test_what_a_card_runs_well_comes_before_what_it_scores(self):
+        # 24 GB: Qwen4 outscores all but one, and has a 24K window
+        # here. It goes under everything the card runs properly.
+        self.assertEqual(self.order(24564), [
+            ("glimmer-30b", "yes"), ("inkling-mini", "yes"),
+            ("inkling-mini-ablit", "yes"), ("base", "yes"), ("ablit", "yes"),
+            ("gemma-26b", "yes"), ("gemma-12b", "yes"), ("gemma-e4b", "yes"),
+            ("9b", "yes"), ("4b", "yes"),
+            ("qwen4-35b", "tight"), ("gemma-31b", "tight"),
+            ("qwen4-35b-ablit", "no")])
+
+    def test_a_small_card_starts_with_what_it_runs(self):
+        order = self.order(8192)
+        self.assertEqual(order[:3], [("gemma-e4b", "yes"),
+                                     ("gemma-12b", "tight"), ("4b", "tight")])
+        self.assertEqual({how for _, how in order[3:]}, {"no"})
+        self.assertEqual(order[3][0], "glimmer-30b")
+
+    def test_with_no_gpu_read_the_order_is_the_scores_alone(self):
+        self.assertEqual(self.order(0),
+                         [(fid, "unknown") for fid in self.SMARTEST_FIRST])
+
+    def test_the_fit_is_the_cards_best_plan_for_the_family(self):
+        ok = {"below_min": False, "below_quality": False}
+        self.assertEqual(control.fits(ok, 32607), "yes")
+        self.assertEqual(control.fits(dict(ok, below_min=True), 24564),
+                         "tight")
+        self.assertEqual(control.fits(dict(ok, below_quality=True), 16384),
+                         "tight")
+        self.assertEqual(control.fits(None, 16384), "no")
+        # No plan, and a quant on disk that opens a window all the same.
+        self.assertEqual(control.fits(None, 16384, 8192), "tight")
+        self.assertEqual(control.fits(None, 0), "unknown")
+        self.assertEqual(control.fits(ok, 0), "unknown")
+
+    def test_ranking_keeps_every_row_and_leaves_the_list_it_was_given(self):
+        rows = [{"id": "ablit", "uncensored": True, "intelligence": 298,
+                 "fits": "yes"},
+                {"id": "other", "intelligence": 298, "fits": "yes"},
+                {"id": "base", "intelligence": 298, "fits": "yes"},
+                {"id": "new"}]
+        before = [r["id"] for r in rows]
+        # Two models with one score: the abliterated build stays under
+        # its own. A row with nothing said about it is kept, last.
+        self.assertEqual([r["id"] for r in control.ranked(rows)],
+                         ["other", "base", "ablit", "new"])
+        self.assertEqual([r["id"] for r in rows], before)
+
     def test_benchmark_lists_complete_quants_and_starts_the_requested_one(self):
         fam = control.hardware.MODELS["qwen4-35b"]
         with tempfile.TemporaryDirectory() as tmp, \

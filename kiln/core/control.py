@@ -265,6 +265,10 @@ def model_rows(vram, rec_family):
         rows.append({
             "id": fam_id, "label": fam["label"], "alias": fam["alias"],
             "group": fam["group"],
+            # For ranked(): how well this card runs it, and its
+            # published score (None for a family nobody has rated).
+            "fits": fits(get, vram, primary["ctx"]),
+            "intelligence": hardware.intelligence(fam_id),
             "params": fam["params"], "uncensored": fam["uncensored"],
             "third_party": bool(fam.get("third_party")),
             "min_build": fam["min_build"],
@@ -281,6 +285,47 @@ def model_rows(vram, rec_family):
             "disk": removable(fam_id),
         })
     return rows
+
+
+def fits(get, vram, window=0):
+    """How well this card runs a family: "yes"; "tight" when the best
+    it can do is a short window or a low-bit quant; "no"; or "unknown"
+    with no GPU read, when nothing can be said.
+
+    get is the card's best plan for the family, so it answers for a
+    quant on disk as well: no quant does better than it. window is the
+    one a quant on disk would open, for the family that has no plan
+    and still runs, which is tight at best."""
+    if not vram:
+        return "unknown"
+    if not get:
+        return "tight" if window else "no"
+    return ("tight" if get.get("below_min") or get.get("below_quality")
+            else "yes")
+
+
+FIT_ORDER = {"yes": 0, "unknown": 0, "tight": 1, "no": 2}
+
+
+def ranked(rows):
+    """Model rows as a list shows them: what this card runs first, and
+    of those the smartest at the top (hardware.INTELLIGENCE), so the
+    first row is the most capable model the machine can run. Then the
+    models it runs only with a short window or a low-bit quant, then
+    the ones that do not fit, each smartest first. A model nobody has
+    rated comes after the rated ones it sits among, and an abliterated
+    build right under the model it was made from."""
+    place = {r["id"]: i for i, r in enumerate(rows)}
+
+    def key(r):
+        score = r.get("intelligence")
+        # Its base's place, so that two models with one score do not
+        # part an abliterated build from the model above it.
+        base = place.get(hardware.RATED_AS.get(r["id"]), place[r["id"]])
+        return (FIT_ORDER[r.get("fits", "unknown")], score is None,
+                -(score or 0), base, bool(r.get("uncensored")),
+                place[r["id"]])
+    return sorted(rows, key=key)
 
 
 def shared_files():
