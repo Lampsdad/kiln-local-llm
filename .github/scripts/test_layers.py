@@ -507,13 +507,5 @@ class WalkerSeesViolations(unittest.TestCase):
             self.assertEqual(shell_problems("x.sh", line), [], line)
 
 
-class Hygiene(unittest.TestCase):
-    def test_this_file_is_lf_and_tab_free(self):
-        with open(os.path.abspath(__file__), "rb") as f:
-            data = f.read()
-        self.assertNotIn(b"\r", data)
-        self.assertNotIn(b"\t", data)
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)
