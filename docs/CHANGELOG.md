@@ -100,6 +100,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the new model had loaded, so the old public URL stayed open
   while it loaded, and for good if the load failed. The tunnel now
   stops before the model starts. macOS, Fedora and Windows already did.
+- **A download in `kiln tui` filled Activity with copies of its
+  progress bar.** A recent huggingface_hub (seen with 2.4) draws a
+  download as two bars on two rows. The app reads the output from a
+  file, where there is no second row, so each redraw of the lower bar
+  began a new line and one download left dozens of them. The bar is one
+  line redrawn in place again: how much has arrived and how fast, then
+  a closing line for each bar, the second with the file's size. At a
+  terminal, `kiln get` still shows both bars.
 
 ### Removed
 

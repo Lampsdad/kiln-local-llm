@@ -168,8 +168,11 @@ list.
 Under 100 columns the list keeps its first four columns. Between that
 and the width all six need, Score goes first, so the notes stay whole.
 
-A download shows its progress at the bottom of Activity: each file's
-percentage, size, speed and time left, redrawn once a second.
+A download shows its progress at the bottom of Activity, as one line
+redrawn once a second. What the line says is huggingface_hub's own. A
+recent one shows how much has arrived and how fast, and leaves the
+file's size on a closing line; an older one shows a percentage and the
+time left as well.
 
 While a model serves, Activity becomes a dashboard, half and half: the
 server's log on the left, and numbers on the right, like these:

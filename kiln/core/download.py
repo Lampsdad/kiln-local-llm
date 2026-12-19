@@ -61,6 +61,17 @@ def say(*text):
 # redraws its line with CRs, which the app shows as a terminal would.
 # One redraw a second rather than ten, since each is kept in the job's
 # log; TQDM_MININTERVAL is read when tqdm is imported (tqdm 4.66+).
+#
+# A file has one row to redraw and no rows under it. huggingface_hub
+# 2.4 draws a Xet download as two bars, the bytes arriving and under
+# them the file being put together, and tqdm reaches the second by a
+# line feed and a cursor-up. Read from a file, each of those line
+# feeds began a new line, so one download filled Activity with copies
+# of its bar. one_row keeps tqdm to the one row: the topmost bar still
+# running is drawn and those under it wait, each still leaving its
+# closing line. It goes through tqdm's display, the method tqdm names
+# for this, and not by picking cursor moves out of the bytes, which on
+# Windows depend on colorama. A real terminal keeps both rows.
 FETCH = '''import os, sys
 
 
@@ -75,9 +86,26 @@ class Terminal:
         return getattr(self._stream, name)
 
 
+def one_row():
+    try:
+        from tqdm.std import tqdm
+        draw = tqdm.display
+    except (ImportError, AttributeError):
+        return
+
+    def display(self, msg=None, pos=None):
+        row = abs(self.pos) if pos is None else pos
+        for bar in list(self._instances):
+            if abs(getattr(bar, "pos", row)) < row:
+                return False
+        return draw(self, msg, 0)
+    tqdm.display = display
+
+
 if not sys.stderr.isatty():
     sys.stderr = Terminal(sys.stderr)
     os.environ.setdefault("TQDM_MININTERVAL", "1")
+    one_row()
 from huggingface_hub import hf_hub_download
 repo, name, local = sys.argv[1], sys.argv[2], sys.argv[3]
 if name == local:

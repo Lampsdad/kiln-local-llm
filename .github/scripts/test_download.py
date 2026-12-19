@@ -181,24 +181,112 @@ def hf_hub_download(repo_id, filename, local_dir):
     return path
 '''
 
+# A Xet download as huggingface_hub 2.4 draws it (its
+# XetDownloadProgressReporter): the bytes arriving on the first row and
+# the file being put together on the row under it, both left on screen
+# when they close. ROWS names the rows to draw.
+ROWS_HUB = r'''
+import os
+from tqdm.std import tqdm
+
+def hf_hub_download(repo_id, filename, local_dir):
+    rows = [int(row) for row in os.environ["ROWS"].split()]
+    bars = [tqdm(desc="%s: %s" % (filename, ("downloading bytes", "reconstructing file")[row]),
+                 total=100, position=row, leave=True, disable=None, ascii=True,
+                 mininterval=0, miniters=1)
+            for row in reversed(rows)]
+    for step in range(4):
+        for bar in reversed(bars):
+            bar.update(25)
+    for bar in reversed(bars):
+        bar.close()
+    path = os.path.join(local_dir, filename)
+    os.makedirs(local_dir, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(b"x" * 1000)
+    return path
+'''
+
+# What tqdm.std.tqdm does to put a bar on its row, for the interpreters
+# that have no tqdm: a row further down is reached by line feeds and left
+# by cursor-ups, and a bar that is left on screen closes on the top row.
+FAKE_TQDM = r'''
+import sys, weakref
+
+
+class tqdm:
+    _instances = weakref.WeakSet()
+
+    def __init__(self, desc, total, position, leave, disable, **more):
+        self.desc, self.total, self.n, self.fp = desc, total, 0, sys.stderr
+        self.disable = not self.fp.isatty() if disable is None else disable
+        if self.disable:
+            return
+        self.pos = -position
+        self._instances.add(self)
+        self.display()
+
+    def moveto(self, n):
+        self.fp.write("\n" * n + "\x1b[A" * -n)
+
+    def display(self, msg=None, pos=None):
+        if pos is None:
+            pos = abs(self.pos)
+        if pos:
+            self.moveto(pos)
+        self.fp.write("\r%s: %3d%%" % (self.desc, 100 * self.n // self.total))
+        if pos:
+            self.moveto(-pos)
+        return True
+
+    def update(self, n):
+        self.n += n
+        if not self.disable:
+            self.display()
+
+    def close(self):
+        if self.disable:
+            return
+        self._instances.remove(self)
+        self.display(pos=0)
+        self.fp.write("\n")
+'''
+
+
+def shown(text):
+    """What a terminal, and kiln tui, leave on screen of text: of each
+    line, the last thing drawn over its start."""
+    return [line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n")]
+
 
 class Progress(unittest.TestCase):
     """A download says how far along it is under kiln tui too, which reads
     its output from a file rather than a terminal. Before, huggingface_hub
     kept its bar to itself there, and a 30 GB download looked stalled."""
 
-    def fetch(self, hub, name, local):
-        """FETCH as fetch_unix and fetch_windows run it, with stdout and
-        stderr going to a file. Returns (exit code, stdout, stderr)."""
+    def sandbox(self, hub, tqdm=None, **env):
+        """A directory to fetch into, and the environment that has HUB
+        for huggingface_hub and, if given, TQDM for tqdm.std."""
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         fake = os.path.join(tmp, "fake")
-        os.makedirs(os.path.join(fake, "huggingface_hub"))
-        with open(os.path.join(fake, "huggingface_hub", "__init__.py"), "w") as fh:
-            fh.write(hub)
-        out, err = os.path.join(tmp, "out"), os.path.join(tmp, "err")
-        env = dict(os.environ, PYTHONPATH=fake)
+        files = {os.path.join("huggingface_hub", "__init__.py"): hub}
+        if tqdm:
+            files.update({os.path.join("tqdm", "__init__.py"): "",
+                          os.path.join("tqdm", "std.py"): tqdm})
+        for name, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(fake, name)), exist_ok=True)
+            with open(os.path.join(fake, name), "w") as fh:
+                fh.write(text)
+        env = dict(os.environ, PYTHONPATH=fake, **env)
         env.pop("TQDM_MININTERVAL", None)
+        return tmp, env
+
+    def fetch(self, hub, name, local, tqdm=None, **env):
+        """FETCH as fetch_unix and fetch_windows run it, with stdout and
+        stderr going to a file. Returns (exit code, stdout, stderr)."""
+        tmp, env = self.sandbox(hub, tqdm, **env)
+        out, err = os.path.join(tmp, "out"), os.path.join(tmp, "err")
         with open(out, "w") as o, open(err, "w") as e:
             rc = subprocess.run([sys.executable, "-", "some/repo", name, local],
                                 input=download.FETCH, universal_newlines=True,
@@ -230,6 +318,73 @@ class Progress(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("w.gguf: 100%", err)
         self.assertIn("\r", err)
+
+    def one_line(self, tqdm):
+        """Two bars on two rows come out as one line redrawn in place,
+        then each bar's closing line."""
+        rc, out, err = self.fetch(ROWS_HUB, "w.gguf", "w.gguf", tqdm, ROWS="0 1")
+        self.assertEqual(rc, 0, err)
+        # Before, the second row cost a line feed at every redraw, and
+        # each began a new line in Activity: one download, dozens of bars.
+        self.assertEqual(err.count("\n"), 2, repr(err))
+        self.assertNotIn("\x1b", err)
+        running, closing, after = shown(err)
+        self.assertIn("w.gguf: downloading bytes: 100%", running)
+        self.assertIn("w.gguf: reconstructing file: 100%", closing)
+        self.assertEqual(after, "")
+        # The line is redrawn as it goes, and by the bar on the top row:
+        # once that bar is up, the one under it waits for its close.
+        redraws = err.split("\n")[0].split("\r")
+        top = [i for i, drawn in enumerate(redraws) if "downloading bytes" in drawn]
+        self.assertGreaterEqual(len(top), 4, redraws)
+        self.assertNotIn("reconstructing file", "".join(redraws[top[0]:]))
+
+    def test_two_bars_redraw_one_line(self):
+        self.one_line(FAKE_TQDM)
+
+    def test_tqdm_itself_keeps_two_bars_to_one_line(self):
+        try:
+            import tqdm  # noqa: F401
+        except ImportError:
+            self.skipTest("tqdm is not installed")
+        self.one_line(None)
+
+    def test_a_bar_alone_on_a_lower_row_is_still_drawn(self):
+        # The row goes to the topmost bar still running, not to row 0:
+        # a download drawn only on the second row is not left blank.
+        rc, out, err = self.fetch(ROWS_HUB, "w.gguf", "w.gguf", FAKE_TQDM, ROWS="1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(err.count("\n"), 1, repr(err))
+        self.assertNotIn("\x1b", err)
+        self.assertIn("w.gguf: reconstructing file: 100%", shown(err)[0])
+        self.assertGreaterEqual(err.count("\rw.gguf: reconstructing file"), 4, repr(err))
+
+    @unittest.skipIf(os.name == "nt", "a pseudo-terminal, which Windows has no pty for")
+    def test_a_real_terminal_keeps_both_rows(self):
+        import pty
+        tmp, env = self.sandbox(ROWS_HUB, FAKE_TQDM, ROWS="0 1")
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.Popen([sys.executable, "-", "some/repo", "w.gguf", "w.gguf"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=slave, cwd=tmp, env=env,
+                                    universal_newlines=True)
+        finally:
+            os.close(slave)
+        self.addCleanup(os.close, master)
+        proc.communicate(download.FETCH)
+        self.assertEqual(proc.returncode, 0)
+        drawn = b""
+        while True:
+            try:
+                more = os.read(master, 65536)
+            except OSError:     # Linux: the other end has closed
+                break
+            if not more:
+                break
+            drawn += more
+        # Drawn as tqdm draws it: down a row for the second bar, and up.
+        self.assertIn(b"reconstructing file:  25%\x1b[A", drawn)
 
     def test_windows_runs_the_same_fetch(self):
         runs = []
