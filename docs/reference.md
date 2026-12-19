@@ -219,11 +219,13 @@ All time 1.2k requests · 48M in · 3.1M out
     on the left, as tall as its speed beside the fastest; then the
     slowest and the fastest of them.
   - **Prompt:** how fast the last prompt was read, and the time to the
-    reply's first token.
+    reply's first token. The speed is of the part the server had to
+    read, so it is small when nearly all of the prompt came from the
+    cache.
   - **Cache:** how much of every prompt the server still had from the
     request before, and did not read again.
   - **MTP** (or **DFlash**, by the draft model's name): how many of
-    its drafted tokens were kept, and how many at a time.
+    its drafted tokens the last reply kept, and how many at a time.
   - **Agents:** see below.
   - **Session**, **Tokens**, **Context:** requests answered (and any
     that failed), tokens read and written, and how full the window is
@@ -246,7 +248,9 @@ runs one conversation at a time: an agent and its subagents, or two
 apps, take turns, and a request that arrives while another is running
 waits. Each time the next request belongs to another conversation the
 server puts the old one's state away in memory and brings the new
-one's back, which costs from a fraction of a second to a couple. The
+one's back. That costs from a fraction of a second to a few seconds,
+more the longer the conversations are: about 4 s at 440K tokens on a
+5090. The
 Agents line counts what the log shows of this: `switches` is how many
 requests came from another conversation than the one before, with the
 time changing over took in all, and `waited` is how many arrived

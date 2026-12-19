@@ -914,20 +914,25 @@ Run statistics
               left, as tall as its speed beside the fastest.
               Then the slowest and the fastest of them, in
               tokens a second
-  Prompt    the last request: how fast its prompt was read, in
-              tokens a second, and how long before the reply's
-              first token
+  Prompt    the last request: how fast the part of its prompt
+              the server had to read was read, in tokens a
+              second, and how long before the reply's first
+              token. The speed is small when nearly all of the
+              prompt came from the cache: there was little to
+              read
   Cache     how much of every prompt the server still had from
               the request before and did not read again. Low
               means conversations keep pushing each other out
-  %-8s  how many of the draft model's guessed tokens the
-              model kept, and how many it kept at a time. More
-              kept is faster; the reply is the same either way
+  %-8s  the last reply: how many of the draft model's
+              guessed tokens the model kept, and how many at a
+              time. It moves a lot from one reply to the next.
+              More kept is faster; the reply is the same
   Agents    kiln runs one conversation at a time, so an agent
               and its subagents, or two apps, take turns.
               switches: requests from another conversation than
               the one before, and the time changing over took
-              in all. waited: requests that arrived while
+              in all (more the longer the conversations are).
+              waited: requests that arrived while
               another was running. The log does not say which
               app or subagent a request is from, so this is all
               that can be counted. Subagents do not make a local

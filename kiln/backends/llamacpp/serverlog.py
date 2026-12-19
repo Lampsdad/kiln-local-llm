@@ -53,8 +53,9 @@ and n_tokens what it held. Under half kept, or a slot taken by LRU that
 held something, means the request belongs to another conversation than
 the last one: the server puts the old one's state away in memory and
 brings this one's back if it has it, which is the time between this
-line and launch_slot_ (a millisecond when nothing is swapped, 0.2 to
-2 s when something is). A request that was waiting for the slot is
+line and launch_slot_ (a millisecond when nothing is swapped; 0.2 s
+to several when something is, more the more tokens are put away and
+brought back: 4 s at 440K). A request that was waiting for the slot is
 chosen within a millisecond of the release before it, where one that
 found the server idle comes 100 ms or more after. Neither is said
 outright at this verbosity (the "defer task" lines are debug), and
