@@ -65,6 +65,17 @@ def sized(path, size):
         fh.truncate(size)
 
 
+def setUpModule():
+    # No test here reads this checkout's own settings: --pick-on-disk
+    # follows a default model saved in them (DefaultModel has its own).
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    patch = mock.patch.object(hardware.config, "PATH",
+                              os.path.join(tmp.name, "config.json"))
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 def output(argv):
     """hardware.py's stdout for argv, from its main()."""
     out = io.StringIO()
@@ -530,6 +541,80 @@ class InklingAbliterated(unittest.TestCase):
             self.assertEqual(rec["REC_FAMILY"], "inkling-mini-ablit")
             self.assertEqual(rec["REC_SAME"], "1")
 
+
+
+class DefaultModel(unittest.TestCase):
+    """What a start with no model named runs: the user's own default
+    (kiln default) when it is on disk, else as before."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.models = os.path.join(tmp.name, "models")
+        os.makedirs(self.models)
+        self.config = os.path.join(tmp.name, ".kiln", "config.json")
+        patch = mock.patch.object(hardware.config, "PATH", self.config)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for fid, quant in (("base", "UD-Q5_K_XL"), ("qwen4-35b", "Q4_K"),
+                           ("9b", "Q8_0")):
+            self.put(fid, quant)
+
+    def files(self, fid, quant):
+        return [os.path.join(self.models, n)
+                for n in hardware.weights_files(M[fid], quant)]
+
+    def put(self, fid, quant):
+        for path in self.files(fid, quant):
+            open(path, "wb").close()
+
+    def pick(self):
+        return keys(["--pick-on-disk", "--models-dir", self.models])["VARIANT"]
+
+    def test_with_no_default_the_order_is_kilns_own(self):
+        self.assertEqual(self.pick(), "qwen4-35b")
+        self.assertFalse(os.path.exists(self.config))
+
+    def test_the_default_is_what_starts(self):
+        hardware.config.set_default_model("9b")
+        self.assertEqual(self.pick(), "9b")
+        hardware.config.set_default_model("")
+        self.assertEqual(self.pick(), "qwen4-35b")
+
+    def test_a_default_that_is_not_on_disk_is_passed_over(self):
+        # Set before its download, and again after kiln rm took it.
+        hardware.config.set_default_model("gemma-12b")
+        self.assertEqual(self.pick(), "qwen4-35b")
+        self.put("gemma-12b", "Q8_0")
+        self.assertEqual(self.pick(), "gemma-12b")
+        for path in self.files("gemma-12b", "Q8_0"):
+            os.remove(path)
+        self.assertEqual(self.pick(), "qwen4-35b")
+        self.assertEqual(hardware.config.default_model(), "gemma-12b")
+
+    def test_a_name_this_kiln_does_not_know_is_passed_over(self):
+        # A newer kiln's model, or a typo made by hand in the file.
+        for name in ("some-future-model", "", "BASE"):
+            with self.subTest(name=name):
+                os.makedirs(os.path.dirname(self.config), exist_ok=True)
+                with open(self.config, "w") as fh:
+                    fh.write('{"default_model": "%s"}' % name)
+                self.assertEqual(self.pick(), "qwen4-35b")
+
+    def test_nothing_on_disk_is_still_nothing(self):
+        hardware.config.set_default_model("base")
+        empty = os.path.join(os.path.dirname(self.models), "none")
+        os.makedirs(empty)
+        self.assertEqual(
+            keys(["--pick-on-disk", "--models-dir", empty])["VARIANT"], "")
+
+    def test_the_rule_itself(self):
+        have = {"ablit", "9b"}.__contains__
+        self.assertEqual(hardware.default_pick(have), "ablit")
+        self.assertEqual(hardware.default_pick(have, "9b"), "9b")
+        self.assertEqual(hardware.default_pick(have, "base"), "ablit")
+        self.assertEqual(hardware.default_pick(have, "nope"), "ablit")
+        self.assertEqual(hardware.default_pick(lambda f: False, "9b"), "")
 
 
 class Removable(unittest.TestCase):

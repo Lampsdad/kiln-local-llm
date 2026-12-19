@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for kiln/core/tools.py, the steps of kiln clean and kiln rm.
+"""Tests for kiln/core/tools.py, the steps of kiln clean, kiln rm and
+kiln default.
 
 clean deletes only when DELETE is typed. rm asks first, keeps what
 another model on disk uses, and leaves a model being served alone.
@@ -16,7 +17,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from kiln.core import tools  # noqa: E402
+from kiln.core import config, tools  # noqa: E402
 
 
 class Sandbox(unittest.TestCase):
@@ -162,6 +163,95 @@ class Remove(Sandbox):
         # Still a model that starts, not two parts of one.
         for name in parts:
             self.assertIn(name, self.left())
+
+
+class Default(Sandbox):
+    """kiln default: says, sets and clears the model a start with none
+    named runs. Its settings file is one of its own, never the
+    checkout's."""
+    BASE = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
+    SMALL = "Qwen3.8-9B-Q8_0.gguf"
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        os.makedirs("models")
+        for name in (self.BASE, self.SMALL):
+            open(os.path.join("models", name), "wb").close()
+        self.path = os.path.join(os.getcwd(), ".kiln", "config.json")
+        patch = mock.patch.object(config, "PATH", self.path)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def default(self, *args, win=False):
+        rc, out = self.quiet(tools.default, win, list(args))
+        return rc, out.split("\n")
+
+    def test_with_none_set_it_says_what_starts(self):
+        self.assertEqual(self.default(), (0, [
+            "", " No default model is set.",
+            " ./kiln.sh start runs the first model on disk in kiln's own "
+            "order: Qwen3.8-27B (base).",
+            " Set one with: ./kiln.sh default VARIANT", "", ""]))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_setting_one_says_so_and_saves_it(self):
+        self.assertEqual(self.default("9b"), (0, [
+            "", " Default model: Qwen3.8-9B distill (9b)",
+            " ./kiln.sh start runs it when you name no model.", "", ""]))
+        self.assertEqual(config.default_model(), "9b")
+        rc, out = self.default(win=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out[1:4], [
+            " Default model: Qwen3.8-9B distill (9b)",
+            " kiln start runs it when you name no model.",
+            " Change it with: kiln default VARIANT   (none: back to kiln's "
+            "own order)"])
+
+    def test_an_older_name_for_a_model_is_taken(self):
+        self.assertEqual(self.default("stock")[0], 0)
+        self.assertEqual(config.default_model(), "base")
+
+    def test_one_that_is_not_downloaded_is_saved_and_says_what_runs(self):
+        rc, out = self.default("gemma-12b")
+        self.assertEqual((rc, out[1:4]), (0, [
+            " Default model: Gemma 4 12B (gemma-12b)",
+            " It is not downloaded. Get it with: ./kiln.sh get gemma-12b",
+            " Until then, ./kiln.sh start runs Qwen3.8-27B (base)."]))
+        self.assertEqual(config.default_model(), "gemma-12b")
+
+    def test_a_name_that_is_not_a_model_changes_nothing(self):
+        self.default("9b")
+        rc, out = self.default("nosuchmodel")
+        self.assertEqual(rc, 1)
+        self.assertIn("kiln: unknown variant 'nosuchmodel' (use ", out[0])
+        self.assertTrue(out[0].endswith(", or none)"), out[0])
+        self.assertEqual(self.default("9b", "base"),
+                         (1, ["usage: ./kiln.sh default [VARIANT|none]", ""]))
+        self.assertEqual(config.default_model(), "9b")
+
+    def test_none_goes_back_to_kilns_own_order(self):
+        config.set_enabled("tunnel", False)
+        self.default("9b")
+        self.assertEqual(self.default("none"), (0, [
+            "", " No default model now.",
+            " ./kiln.sh start runs the first model on disk in kiln's own "
+            "order: Qwen3.8-27B (base).", "", ""]))
+        self.assertEqual(config.default_model(), "")
+        self.assertFalse(config.enabled("tunnel"))
+
+    def test_a_saved_name_this_kiln_does_not_know_is_said(self):
+        config.set_default_model("some-future-model")
+        rc, out = self.default()
+        self.assertEqual((rc, out[1]), (
+            0, " The saved default, 'some-future-model', is not a model "
+               "this kiln knows, so it is not used."))
+
+    def test_the_menu_is_told_the_default_and_nothing_else(self):
+        self.assertEqual(self.default("--kv"), (0, [""]))
+        self.default("9b")
+        self.assertEqual(self.default("--kv"), (0, ["DEFAULT_MODEL=9b", ""]))
+        config.set_default_model("some-future-model")
+        self.assertEqual(self.default("--kv"), (0, [""]))
 
 
 class Serving(unittest.TestCase):

@@ -62,6 +62,7 @@ import subprocess
 import sys
 from collections import namedtuple
 
+from kiln.core import config
 from kiln.core.paths import MODELS_DIR, ROOT
 
 MIB = 1024 * 1024
@@ -2130,11 +2131,28 @@ def cmd_files(args):
     return 0
 
 
+def default_pick(have, saved=""):
+    """The family `kiln start` runs when none is named: the user's own
+    default (kiln default; config.default_model) when it is a family
+    with weights on disk, and otherwise the first one on disk in
+    DISK_ORDER. "" when nothing is downloaded. have(family) says
+    whether a family is on disk.
+
+    The one place this is decided: start.sh and start.bat ask it through
+    --pick-on-disk, and the status board and kiln tui through
+    control.first_on_disk. A default that was deleted, or that a newer
+    kiln wrote and this one does not know, is passed over and not an
+    error: a start still starts something."""
+    if saved in MODELS and have(saved):
+        return saved
+    return next((f for f in DISK_ORDER if have(f)), "")
+
+
 def cmd_pick_on_disk(args):
     """The family `kiln start` runs when none is named. Empty when
     nothing is downloaded, so the caller names its own default."""
-    emit([("VARIANT", next((f for f in DISK_ORDER
-                            if on_disk(f, args.models_dir)), ""))])
+    emit([("VARIANT", default_pick(lambda f: on_disk(f, args.models_dir),
+                                   config.default_model()))])
     return 0
 
 

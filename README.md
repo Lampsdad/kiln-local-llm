@@ -193,6 +193,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Delete a model's files | `kiln rm gemma-12b` | `./kiln.sh rm gemma-12b` |
 | Serve a model | `kiln start` | `./kiln.sh start` |
 | Serve a named model | `kiln start ablit` | `./kiln.sh start ablit` |
+| Make a model your default for `kiln start` | `kiln default ablit` | `./kiln.sh default ablit` |
 | Trade the MTP head for a larger window | `kiln start --no-mtp` | `./kiln.sh start --no-mtp` |
 | Stop the server and the tunnel | `kiln stop` | `./kiln.sh stop` |
 | Print the API key | `kiln key show` | `./kiln.sh key show` |
@@ -210,7 +211,8 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 With no model named, `kiln start` on Windows opens a picker that
 defaults to what `kiln hardware` recommends. On macOS and Linux it runs
 the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4,
-Inkling 2 Mini and Muse Glimmer.
+Inkling 2 Mini and Muse Glimmer. `kiln default VARIANT` puts a model of
+your own choosing first in both, and `kiln default none` undoes it.
 
 The rest, from the app's keys to every script:
 [docs/reference.md](docs/reference.md). Which features can be turned

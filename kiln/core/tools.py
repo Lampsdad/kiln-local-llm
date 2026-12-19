@@ -296,6 +296,76 @@ def rm(win, args):
     return 0
 
 
+def default(win, args):
+    """kiln default [VARIANT|none]: say, set or clear the model that
+    `kiln start` runs when none is named (config.default_model)."""
+    from kiln.core import config, hardware
+    kiln = "kiln" if win else "./kiln.sh"
+
+    def label(fam_id):
+        return "%s (%s)" % (hardware.MODELS[fam_id]["label"], fam_id)
+
+    def held(fam_id):
+        return bool(hardware.on_disk(fam_id, "models"))
+
+    def said(fam_id):
+        say("", " Default model: " + label(fam_id))
+        if held(fam_id):
+            say(" %s start runs it when you name no model." % kiln)
+            return
+        say(" It is not downloaded. Get it with: %s get %s" % (kiln, fam_id))
+        other = hardware.default_pick(held)
+        if other:
+            say(" Until then, %s start runs %s." % (kiln, label(other)))
+
+    def own_order():
+        first = hardware.default_pick(held)
+        if first:
+            say(" %s start runs the first model on disk in kiln's own "
+                "order: %s." % (kiln, label(first)))
+
+    if args == ["--kv"]:
+        # For launch.bat's menu: the default, where one is saved.
+        saved = config.default_model()
+        if saved in hardware.MODELS:
+            print("DEFAULT_MODEL=" + saved)
+        return 0
+    if len(args) > 1:
+        print("usage: %s default [VARIANT|none]" % kiln)
+        return 1
+    if not args:
+        saved = config.default_model()
+        if saved in hardware.MODELS:
+            said(saved)
+            say(" Change it with: %s default VARIANT   (none: back to "
+                "kiln's own order)" % kiln, "")
+            return 0
+        if saved:
+            # Written by a newer kiln, or by hand.
+            say("", " The saved default, '%s', is not a model this kiln "
+                "knows, so it is not used." % saved)
+        else:
+            say("", " No default model is set.")
+        own_order()
+        say(" Set one with: %s default VARIANT" % kiln, "")
+        return 0
+    if args[0] == "none":
+        config.set_default_model("")
+        say("", " No default model now.")
+        own_order()
+        say("")
+        return 0
+    fam_id = hardware.VARIANT_ALIASES.get(args[0], args[0])
+    if fam_id not in hardware.MODELS:
+        print("kiln: unknown variant '%s' (use %s, or none)"
+              % (args[0], ", ".join(hardware.MODELS)))
+        return 1
+    config.set_default_model(fam_id)
+    said(fam_id)
+    say("")
+    return 0
+
+
 def main(argv):
     sys.stdout.reconfigure(line_buffering=True)
     tool, win = argv[1], argv[2] == "windows"
@@ -303,9 +373,12 @@ def main(argv):
     try:
         if tool == "rm":
             return rm(win, argv[3:])
+        if tool == "default":
+            return default(win, argv[3:])
         if tool == "clean":
             return clean_windows(extra) if win else clean_unix()
-        sys.stderr.write("usage: tools.py clean|rm unix|windows ...\n")
+        sys.stderr.write("usage: tools.py clean|rm|default unix|windows "
+                         "...\n")
         return 2
     except Stop as stop:
         return stop.args[0]

@@ -286,6 +286,28 @@ class Activity(Vertical):
         self.app.show_stats()       # as many of its lines as now fit
 
 
+MODEL_COLUMNS = ("", "Model", "On disk", "Context", "Score", "Notes")
+
+
+def model_columns(rows, width, narrow):
+    """Which of the Models list's columns to draw in a terminal `width`
+    cells wide, as indexes into MODEL_COLUMNS. All six where they fit.
+    Where they do not, Score goes: the order already says it, and the
+    notes say what nothing else does. On a narrow terminal, the first
+    four, as before there was a Score."""
+    if narrow:
+        return [0, 1, 2, 3]
+
+    def need(cols):
+        # A column is its widest cell and a space each side.
+        return sum(max([len(MODEL_COLUMNS[i])] + [len(r[i]) for r in rows])
+                   + 2 for i in cols)
+    # The panel's margin and border, and the scrollbar a long list has.
+    room = width - 6
+    return ([0, 1, 2, 3, 4, 5] if need(range(6)) <= room
+            else [0, 1, 2, 3, 5])
+
+
 class ModelTable(DataTable):
     """The Models list, which keeps the chosen model in view when a
     short terminal makes it smaller."""
@@ -664,6 +686,9 @@ On the main screen
   n        do the next step the status suggests
   up/down  choose a model
   s        start the chosen model (switches if one is serving)
+  f        make the chosen model your default: the one n and
+             kiln start run, and the row this list opens on.
+             On your default, f goes back to kiln's own order
   d        download the chosen model
   D / del  delete the chosen model's files (asks first)
   x        stop the server and the tunnel
@@ -693,6 +718,9 @@ On the main screen
              terminal), or the last job's output
   v        the dashboard's server log as written, or cleaned up
   q        quit -- a running model keeps serving
+
+In the Models list
+  ●  being served    ◆  your default    ★  kiln's pick for this card
 
 On the benchmark screen
   space    include or leave out a setup
@@ -1196,14 +1224,24 @@ class BenchScreen(Screen):
         notes = self.app.start_notes(selected, bool(r.get("no_mtp")))
         self.app.push_screen(Confirm(
             "Start %s?" % bench.setup_title(r),
-            "\n\n".join(["It becomes the default when you press s in kiln "
-                         "tui. From the command line, the same thing is:  "
+            "\n\n".join(["It becomes your default: the model kiln start "
+                         "runs when you name none, and the setup kiln tui "
+                         "opens on. From the command line, this setup is:  "
                          + cli] + notes),
             yes="Start"),
             lambda ok: ok and self.use(r))
 
     def use(self, r):
+        # One choice, kept in two places: the model in kiln's settings,
+        # where the start scripts read it, and its quant and draft
+        # model here, for kiln tui.
         bench.choose(r["id"])
+        try:
+            self.ctl.set_default(r["variant"])
+        except (OSError, ValueError) as e:
+            # The start goes ahead: it names its model.
+            self.app.notify("The default was not saved: %s" % e,
+                            severity="warning")
         self.app.prefer(r["variant"], bool(r.get("no_mtp")), r.get("quant"))
         self.app.pop_screen()
         self.app.start_model(r["variant"], confirm=False)
@@ -1360,6 +1398,9 @@ class KilnApp(App):
     BINDINGS = [
         Binding("n", "next_step", "Next step"),
         Binding("s", "start", "Start"),
+        # Not on the footer, which is full at 120 columns: the Models
+        # panel's own title names it.
+        Binding("f", "set_default", "Make default", show=False),
         Binding("x", "stop", "Stop"),
         # d and D share a place on the footer: Download while the chosen
         # model is not on disk, Delete while it has files (both, for a
@@ -1417,6 +1458,7 @@ class KilnApp(App):
         self.partial = ""
         self.job_seen_running = False
         self.narrow = False
+        self.term_width = 120
         self._models_rows = MODELS_ROWS
         self._jobs_stopped = False
         self._jobs_lock = threading.Lock()
@@ -1461,10 +1503,12 @@ class KilnApp(App):
         self.theme = "kiln"
         self.query_one("#server").border_title = "Server"
         self.query_one("#machine").border_title = "This machine"
-        self.query_one("#models").border_title = "Models"
+        self.query_one("#models").border_title = (
+            "Models  \u00b7  f makes one your default")
         self.query_one("#speed").border_title = "Estimated speed"
         self.query_one("#activity").border_title = "Activity"
-        self.narrow = self.size.width < NARROW
+        self.term_width = self.size.width
+        self.narrow = self.term_width < NARROW
         self.query_one("#models", DataTable).focus()
         say(self.query_one("#log", RichLog),
             "Output from each action appears here. Press ? for every key.")
@@ -1534,6 +1578,20 @@ class KilnApp(App):
             self.query_one("#models", DataTable).move_cursor(
                 row=self.row_ids.index(variant))
 
+    @staticmethod
+    def default_setup(s):
+        """The setup taken from the benchmark (Use selected), while it
+        is for the user's default model and that model is on disk: the
+        quant and draft model to start it with. None otherwise. The
+        default is the one choice; this is a detail of it, so a pick
+        for some other model marks no row and starts nothing."""
+        chosen = (s.get("benchmark") or {}).get("chosen")
+        if (chosen and chosen.get("variant") == s.get("default_model")
+                and any(m["quant"] for m in s["models"]
+                        if m["id"] == chosen["variant"])):
+            return chosen
+        return None
+
     def show_status(self, s):
         # The worker that read this can finish after quitting has begun
         # taking the widgets down. A status with nowhere to go is dropped.
@@ -1543,11 +1601,10 @@ class KilnApp(App):
             return
         first = self.status is None
         self.status = s
-        chosen = (s.get("benchmark") or {}).get("chosen")
         if not self._prefs_applied:
             self._prefs_applied = True
-            on_disk = {m["id"] for m in s["models"] if m["quant"]}
-            if chosen and chosen.get("variant") in on_disk:
+            chosen = self.default_setup(s)
+            if chosen:
                 self.preferred = chosen["variant"]
                 self.preferred_quant = chosen.get("quant")
                 self.no_mtp = bool(chosen.get("no_mtp"))
@@ -1586,7 +1643,10 @@ class KilnApp(App):
 
     def show_models(self, s, first):
         live = s["server"]["alias"] if s["server"]["state"] == "ready" else ""
-        pick = ((s.get("benchmark") or {}).get("chosen") or {}).get("variant")
+        # ◆ is the user's default (f, kiln default, or Use selected in
+        # the benchmark), and nothing else draws it: undo one and the
+        # mark goes.
+        own = s.get("default_model")
         rows = []
         # What this machine runs first, the smartest of those at the
         # top (control.ranked), so the first row is the best model the
@@ -1600,7 +1660,7 @@ class KilnApp(App):
             marks = []
             if live and live == m["alias"]:
                 marks.append("●")
-            if pick == m["id"]:
+            if own == m["id"]:
                 marks.append("◆")
             if m["recommended"]:
                 marks.append("★")
@@ -1643,13 +1703,18 @@ class KilnApp(App):
                     notes.append("low-bit quant")
             if m["recommended"]:
                 notes.append("best fit")
+            if own == m["id"]:
+                notes.append("your default")
             cells = (" ".join(marks), m["label"], disk, ctx,
                      "unrated" if score is None else str(score),
                      ", ".join(notes))
-            # The score and the notes give way first: the order, the
-            # label and the marks carry most of what they say.
-            rows.append((m["id"], cells[:4] if self.narrow else cells))
-        sig = repr(rows)
+            rows.append((m["id"], cells))
+        # The score and the notes give way first: the order, the label
+        # and the marks carry most of what they say.
+        cols = model_columns([c for _, c in rows], self.term_width,
+                             self.narrow)
+        rows = [(mid, tuple(c[i] for i in cols)) for mid, c in rows]
+        sig = repr((cols, rows))
         if sig == self._rows_sig:
             return
         self._rows_sig = sig
@@ -1658,14 +1723,14 @@ class KilnApp(App):
             self.row_ids and table.cursor_row is not None
             and table.cursor_row < len(self.row_ids)) else None
         table.clear(columns=True)
-        table.add_columns(*("", "Model", "On disk", "Context", "Score",
-                            "Notes")[:len(rows[0][1]) if rows else 6])
-        # Says what the order is, and whose the score: hardware.py has
-        # the source and the day it was read.
+        table.add_columns(*[MODEL_COLUMNS[i] for i in cols])
+        # Says what the order is and, beside a Score column, whose the
+        # score: hardware.py has the source and the day it was read.
         table.border_subtitle = (
-            "smartest first" if self.narrow or not s["machine"]["vram_mib"]
-            else "what this machine runs, smartest first  ·  score: "
-                 "Artificial Analysis Progress Index")
+            "smartest first" if not s["machine"]["vram_mib"]
+            else "what this machine runs, smartest first" + (
+                "  ·  score: Artificial Analysis Progress Index"
+                if 4 in cols else ""))
         self.row_ids = []
         for mid, cells in rows:
             table.add_row(*[cell(c) for c in cells], key=mid)
@@ -1834,12 +1899,16 @@ class KilnApp(App):
     def on_resize(self, event):
         # event.size: self.size has not caught up yet.
         narrow = event.size.width < NARROW
+        was, self.term_width = self.term_width, event.size.width
         if narrow != self.narrow:
             self.narrow = narrow
             if self.status:
                 self.show_models(self.status, False)
                 self.show_server(self.status)
                 self.show_activity()
+        elif was != self.term_width and self.status:
+            # Its columns are fitted to the width (model_columns).
+            self.show_models(self.status, False)
         self.set_timer(RESIZE_SETTLE, self.fit_models)
 
     def on_data_table_row_highlighted(self, event):
@@ -2141,10 +2210,10 @@ class KilnApp(App):
 
     # App bindings stay live under every screen. These belong to the
     # main one: "s" on the benchmark screen must not start a model.
-    MAIN_ONLY = {"next_step", "start", "stop", "download", "delete_model",
-                 "benchmark", "copy", "toggle_mtp", "toggle_local",
-                 "simple", "cancel_job", "refresh", "activity_view",
-                 "raw_log"}
+    MAIN_ONLY = {"next_step", "start", "set_default", "stop", "download",
+                 "delete_model", "benchmark", "copy", "toggle_mtp",
+                 "toggle_local", "simple", "cancel_job", "refresh",
+                 "activity_view", "raw_log"}
 
     def check_action(self, action, parameters):
         if action in self.MAIN_ONLY and len(self.screen_stack) > 1:
@@ -2208,6 +2277,41 @@ class KilnApp(App):
                         % m["label"], severity="warning")
             return
         self.start_model(m["id"])
+
+    def action_set_default(self):
+        """f: the chosen model becomes the one a start with none named
+        runs. On the default itself, f takes the setting out."""
+        m, s = self.selected(), self.status
+        if not m or not s:
+            return
+        clear = s.get("default_model") == m["id"]
+        try:
+            self.ctl.set_default("" if clear else m["id"])
+        except (OSError, ValueError) as e:
+            self.notify("The default was not saved: %s" % e,
+                        severity="error")
+            return
+        if clear:
+            self.notify("No default model now. kiln start runs the first "
+                        "model on disk in kiln's own order.")
+        elif m["quant"]:
+            self.notify("%s is your default: kiln start runs it when you "
+                        "name no model." % m["label"])
+        else:
+            self.notify("%s is your default once it is downloaded (d). "
+                        "Until then kiln start runs what is on disk."
+                        % m["label"])
+        # The mark moves now; the next status says what n would start.
+        s["default_model"] = "" if clear else m["id"]
+        if m["quant"] and not clear:
+            # s starts the chosen row either way; this is for n and
+            # for kiln start. A quant taken from the benchmark for
+            # this model comes back with it, as when kiln tui opens.
+            setup = self.default_setup(s) or {}
+            self.preferred = m["id"]
+            self.preferred_quant = setup.get("quant")
+        self.show_models(s, False)
+        self.refresh_status()
 
     def start_model(self, variant, confirm=True):
         s = self.status

@@ -192,9 +192,16 @@ if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not d
 )
 
 set "SEL="
-set /p SEL="Enter choice [1-13, Q] (default=recommended): "
+:: The user's own default (kiln default), where one is saved, is what
+:: Enter picks. With none, the prompt and the pick are as they were.
+set "DEFAULT_MODEL="
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" tools default windows --kv 2^>nul`) do if "%%A"=="DEFAULT_MODEL" set "DEFAULT_MODEL=%%B"
+set "ENTER=recommended"
+if defined DEFAULT_MODEL set "ENTER=%DEFAULT_MODEL%, your default"
+set /p SEL="Enter choice [1-13, Q] (default=%ENTER%): "
 if not defined SEL (
-    set "PICK=%REC_FAMILY%"
+    set "PICK=%DEFAULT_MODEL%"
+    if not defined PICK set "PICK=%REC_FAMILY%"
     if not defined PICK set "PICK=base"
 )
 if /I "!SEL!"=="Q" exit /b 0

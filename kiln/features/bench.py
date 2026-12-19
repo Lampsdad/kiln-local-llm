@@ -179,9 +179,8 @@ def setups(status):
 
 def runs_uncensored(status, preferred=""):
     """Whether the build the user runs is an uncensored one: the one
-    they chose, else the one kiln start would pick."""
-    if not preferred:
-        preferred = ((load() or {}).get("chosen") or {}).get("variant")
+    named, else the one kiln start would pick, which is their default
+    model when they have one (kiln default, or Use selected here)."""
     want = preferred or status.get("start_default")
     m = next((m for m in status["models"] if m["id"] == want), None)
     return bool(m and m.get("uncensored"))
@@ -201,8 +200,6 @@ def suggestable(variant):
 def runs_line(status, preferred=""):
     """The model line of the build the user runs, chosen as for
     runs_uncensored."""
-    if not preferred:
-        preferred = ((load() or {}).get("chosen") or {}).get("variant")
     return line_of(preferred or status.get("start_default") or "")
 
 
@@ -794,7 +791,10 @@ def record(results, depth):
 
 
 def choose(setup_id):
-    """Remember the setup the user picked, as the TUI's default start."""
+    """Remember the setup the user picked: the quant and draft model
+    kiln tui starts their default model with. The model itself is
+    saved by the caller as the default (control.set_default), and this
+    holds only while it still is."""
     doc = load()
     if not doc:
         return None

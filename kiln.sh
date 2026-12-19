@@ -10,6 +10,7 @@
 #    ./kiln.sh get [VARIANT|both]
 #    ./kiln.sh rm VARIANT     delete a model's files
 #    ./kiln.sh start [VARIANT] [--no-mtp]
+#    ./kiln.sh default [VARIANT|none]  the model a bare start runs
 #    ./kiln.sh stop           stop server and tunnel
 #    ./kiln.sh key [show|rotate|set KEY]
 #    ./kiln.sh cursor         point Cursor at the model, and keep it there
@@ -444,6 +445,10 @@ usage() {
    start [VARIANT] [--no-mtp]
                      serve a model to Cursor; --no-mtp trades the
                      MTP draft head for a larger context window
+   default [VARIANT|none]
+                     the model start runs when you name none; no
+                     argument shows it, none goes back to the first
+                     model on disk in kiln's own order
    stop              stop llama-server and cloudflared
    key [show|rotate|set KEY]
                      the API key Cursor needs; set KEY uses yours instead
@@ -546,6 +551,13 @@ case "$CMD" in
         need_py "to delete a model."
         shift
         exec "$PY" "$ROOT/kiln/__main__.py" tools rm unix "$@"
+        ;;
+    default)
+        # Kept in .kiln/config.json. start.sh reads it where it picks
+        # a model for a start with none named (hardware --pick-on-disk).
+        need_py "to set the default model."
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" tools default unix "$@"
         ;;
     stop)
         # Only kiln's own server and tunnel, on the port the start script

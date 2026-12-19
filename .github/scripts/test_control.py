@@ -490,6 +490,40 @@ class NextStep(unittest.TestCase):
         self.assertEqual(self.step(models=self.NONE), "get")
         self.assertEqual(self.step(), "start")
 
+    BOTH = [{"id": "base", "quant": "UD-Q5_K_XL", "label": "Qwen3.8-27B"},
+            {"id": "9b", "quant": "Q8_0", "label": "Qwen3.8-9B distill"},
+            {"id": "gemma-12b", "quant": "", "label": "Gemma 4 12B"}]
+
+    def test_the_users_default_is_the_model_to_start(self):
+        def start(default):
+            n = control.next_step("linux", self.LLAMA, self.BOTH, "stopped",
+                                  {"family": "base"}, default=default)
+            return n["variant"], n["text"]
+        self.assertEqual(start(""), ("base", "Start Qwen3.8-27B"))
+        self.assertEqual(start("9b"), ("9b", "Start Qwen3.8-9B distill"))
+        # Not downloaded, or not a model this kiln knows: as with none.
+        self.assertEqual(start("gemma-12b")[0], "base")
+        self.assertEqual(start("some-future-model")[0], "base")
+
+    def test_first_on_disk_follows_the_default_only_onto_the_disk(self):
+        self.assertEqual(control.first_on_disk(self.BOTH), "base")
+        self.assertEqual(control.first_on_disk(self.BOTH, "9b"), "9b")
+        self.assertEqual(control.first_on_disk(self.BOTH, "gemma-12b"),
+                         "base")
+        self.assertEqual(control.first_on_disk(self.NONE, "base"), "")
+
+    def test_the_default_is_saved_through_control_and_not_any_name(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                control.config, "PATH", os.path.join(tmp, "config.json")):
+            ctl = control.Control()
+            ctl.set_default("9b")
+            self.assertEqual(control.config.default_model(), "9b")
+            with self.assertRaises(ValueError):
+                ctl.set_default("nosuchmodel")
+            self.assertEqual(control.config.default_model(), "9b")
+            ctl.set_default("")
+            self.assertEqual(control.config.default_model(), "")
+
     def test_a_model_on_disk_too_new_for_llama_cpp_suggests_update(self):
         old = [{"id": "qwen4-35b", "quant": "Q4_K", "min_build": 13005,
                 "label": "Qwen4-35B-A3B"}]
@@ -630,6 +664,19 @@ class Clients(unittest.TestCase):
         self.assertEqual(list(s["clients"]), list(CLIENTS))
         self.assertTrue(all(s["switches"].values()), s["switches"])
         self.assertEqual(s["hidden_keys"], [])
+
+    def test_status_says_the_users_default_model(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
+            ctl = control.Control()
+            self.assertEqual(ctl.status()["default_model"], "")
+            ctl.set_default("gemma-12b")
+            self.assertEqual(ctl.status()["default_model"], "gemma-12b")
+            # A name from a newer kiln is not offered as a row to mark.
+            control.config.set_default_model("some-future-model")
+            self.assertEqual(ctl.status()["default_model"], "")
 
     def test_each_tool_is_read_from_its_own_config(self):
         import json

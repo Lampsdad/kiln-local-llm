@@ -1,10 +1,13 @@
 """kiln's own settings, in .kiln/config.json:
 
-    {"features": {"cursor": false, "tunnel": true}}
+    {"features": {"cursor": false, "tunnel": true},
+     "default_model": "qwen4-35b"}
 
-Only `kiln enable` and `kiln disable` write it. With no file, an empty
-one or one that cannot be read, kiln runs on its defaults, which keep
-every feature on. A file that is there but is not a JSON object is
+`kiln enable` and `kiln disable` write the features, and `kiln default`
+(or f in kiln tui) the default model: the one `kiln start` runs when no
+model is named. With no file, an empty one or one that cannot be read,
+kiln runs on its defaults, which keep every feature on and start the
+first model on disk. A file that is there but is not a JSON object is
 named once on stderr and otherwise ignored, so a broken edit never
 stops kiln from starting.
 
@@ -97,6 +100,28 @@ def set_enabled(name, on, path=None):
         feats = {}
     feats[name] = bool(on)
     doc["features"] = feats
+    write(doc, path)
+
+
+def default_model(path=None):
+    """The model the user made their default, as written: "" when the
+    file names none. Whether it is a model this kiln knows, and whether
+    it is on disk, is for the reader to check (hardware.default_pick)."""
+    name = read(path).get("default_model")
+    return name if isinstance(name, str) else ""
+
+
+def set_default_model(name, path=None):
+    """Write name as the default model, or with "" take the setting out,
+    keeping everything else the file holds."""
+    path = path or PATH
+    doc = read(path)
+    if name:
+        doc["default_model"] = name
+    elif "default_model" not in doc:
+        return
+    else:
+        del doc["default_model"]
     write(doc, path)
 
 

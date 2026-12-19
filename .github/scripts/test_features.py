@@ -69,6 +69,33 @@ class Config(Temp):
         with open(self.path, encoding="utf-8") as fh:
             self.assertTrue(fh.read().endswith("}\n"))
 
+    def test_the_default_model_is_kept_beside_the_features(self):
+        self.assertEqual(config.default_model(), "")
+        config.set_enabled("tunnel", False)
+        config.set_default_model("qwen4-35b")
+        self.assertEqual(config.default_model(), "qwen4-35b")
+        self.assertEqual(self.on_disk(), {"features": {"tunnel": False},
+                                          "default_model": "qwen4-35b"})
+        # What the feature switches read has not changed shape.
+        self.assertEqual(config.load(), {"features": {"tunnel": False}})
+        config.set_enabled("pi", False)
+        self.assertEqual(config.default_model(), "qwen4-35b")
+        config.set_default_model("")
+        self.assertEqual(self.on_disk(),
+                         {"features": {"pi": False, "tunnel": False}})
+        self.assertEqual(config.default_model(), "")
+
+    def test_taking_out_a_default_that_was_never_set_writes_nothing(self):
+        config.set_default_model("")
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_default_that_is_not_a_name_is_none(self):
+        for text in ('{"default_model": 7}', '{"default_model": ["base"]}',
+                     '{"default_model": null}', '["base"]'):
+            with self.subTest(text=text):
+                self.put(text)
+                self.assertEqual(self.quiet(config.default_model)[0], "")
+
     def test_missing_or_empty_is_every_default(self):
         for text in (None, "", "  \n"):
             with self.subTest(text=text):
@@ -627,6 +654,44 @@ class FrontDoor(unittest.TestCase):
                 return fh.read().split("\n")[:-1]
         except FileNotFoundError:
             return []
+
+    def test_kiln_default_is_what_a_start_with_no_name_picks(self):
+        # start.sh asks hardware --pick-on-disk, as here.
+        from kiln.core import hardware
+        models = os.path.join(self.root, "models")
+        os.makedirs(models)
+        for fid, quant in (("base", "UD-Q5_K_XL"), ("9b", "Q8_0")):
+            for name in hardware.weights_files(hardware.MODELS[fid], quant):
+                open(os.path.join(models, name), "wb").close()
+
+        def pick():
+            r = subprocess.run(
+                [sys.executable, "-B", os.path.join(self.root, "kiln",
+                                                    "__main__.py"),
+                 "hardware", "--pick-on-disk"], cwd=self.root, env=self.env,
+                capture_output=True, text=True, timeout=120)
+            return r.stdout.strip()
+
+        self.assertEqual(pick(), "VARIANT=base")
+        r = self.kiln("default")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("No default model is set.", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".kiln",
+                                                     "config.json")))
+        r = self.kiln("default", "9b")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertIn("Default model: Qwen3.8-9B distill (9b)", r.stdout)
+        self.assertIn("./kiln.sh start runs it when you name no model.",
+                      r.stdout)
+        self.assertEqual(pick(), "VARIANT=9b")
+        r = self.kiln("default", "nosuchmodel")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unknown variant 'nosuchmodel'", r.stdout)
+        self.assertEqual(pick(), "VARIANT=9b")
+        r = self.kiln("default", "none")
+        self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+        self.assertEqual(pick(), "VARIANT=base")
+        self.assertIn("default [VARIANT|none]", self.kiln("help").stdout)
 
     def test_a_verb_of_a_feature_that_is_off_names_the_switch(self):
         # By hand: kiln disable bench is refused while kiln tui needs it.

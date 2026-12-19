@@ -24,6 +24,17 @@ A bare `kiln start` on Windows opens a picker that defaults to what
 the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4,
 Inkling 2 Mini and Muse Glimmer.
 
+`kiln default VARIANT` makes a model of your own choosing the one a
+bare `kiln start` goes to. On macOS and Linux it is the model that
+starts; on Windows it is what Enter picks in the picker, and what
+`start.bat` runs when it is given no name. `kiln tui` opens on it, and
+its `n` key starts it. `kiln default` alone shows the setting, and
+`kiln default none` takes it out, which puts kiln's own order back. It
+is kept in `.kiln/config.json`. A default that is not downloaded is
+kept and waits: until `kiln get` has fetched it, a bare start runs what
+is on disk, as it does after `kiln rm` deletes your default. Naming a
+model, as in `kiln start ablit`, always starts that one.
+
 On Windows, `kiln setup` puts `kiln` on your PATH. It writes a small `kiln.cmd`
 into `%USERPROFILE%\.local\bin` and adds that folder to your user PATH,
 with no admin rights. Open a new terminal and `kiln` works from any
@@ -123,6 +134,7 @@ command and shows its output as it happens:
 n  next step     s  start      x  stop        d  download
 b  benchmark     k  copy key   u  copy URL    ?  every key
 D  delete the chosen model's files (Del too)
+f  make the chosen model your default (again: undo)
 m  start with or without the draft model (MTP head, DFlash)
 l  start with or without the tunnel
 ```
@@ -147,6 +159,14 @@ list.
   when no model is named. It is chosen from the models kiln was tuned
   on and leaves out the ones you ask for by name, so it is not always
   the top row.
+- **◆** is your default, the model a bare `kiln start` runs. `f` gives
+  it to the chosen model, and `f` on the default itself takes it away
+  again; `kiln default` does the same from the command line. A setup
+  you take from the benchmark (`a`, Use selected) becomes your default
+  too, with its quant and draft model remembered for `kiln tui`.
+
+Under 100 columns the list keeps its first four columns. Between that
+and the width all six need, Score goes first, so the notes stay whole.
 
 A download shows its progress at the bottom of Activity: each file's
 percentage, size, speed and time left, redrawn once a second.
@@ -456,13 +476,13 @@ release, so old paths keep working.
 | `__main__.py` | The one entry point: runs the module that NAME stands for. `kiln.sh`, `kiln.bat`, the start scripts and kiln's own child processes all come in here. |
 | `core/hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
 | `core/download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
-| `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, which `kiln.sh` and `kiln.bat` run directly. |
+| `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm` and `kiln default`, which `kiln.sh` and `kiln.bat` run directly. |
 | `core/control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `core/server.py` | The API key, what answers on kiln's port, and the URL a client on this machine should use. |
 | `core/plan.py` | What kiln would serve from this checkout: the files on disk for each model, the window `kiln start` would open, and the models a client config lists. |
 | `core/platform.py` | Windows, WSL, Linux or macOS, and from WSL the Windows side: each side's home folder, environment and paths. |
 | `core/paths.py` / `core/util.py` | Where the checkout and its files are; small helpers the features share. |
-| `core/features.py` / `core/config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, its TUI keys and the features it needs. |
+| `core/features.py` / `core/config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, its TUI keys and the features it needs. The same file holds the default model (`kiln default`). |
 | `core/usage.py` | The dashboard's numbers, in a shape any engine can produce: requests, tokens, speeds, MTP and context, for the session and for all time (`.kiln/usage.json`). |
 | `backends/gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads (the benchmark's bandwidth estimate). |
 | `backends/llamacpp/serverlog.py` | Reads llama-server's `server.log` as it is written, for the dashboard: each request's timings as usage events, and the readable log. |

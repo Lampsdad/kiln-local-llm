@@ -88,9 +88,13 @@ class Setups(unittest.TestCase):
         bench.load = lambda: None
         self.assertFalse(bench.runs_uncensored(st))
         self.assertTrue(bench.runs_uncensored(st, "ablit"))
-        # A setup started from the benchmark counts as the one you run.
+        # The one you run is your default model, which is what kiln
+        # start would pick. A setup once taken from the benchmark for
+        # another model says nothing on its own.
         bench.load = lambda: {"chosen": {"variant": "ablit"}}
-        self.assertTrue(bench.runs_uncensored(st))
+        self.assertFalse(bench.runs_uncensored(st))
+        self.assertTrue(bench.runs_uncensored(dict(st,
+                                                   start_default="ablit")))
 
         found = bench.setups(st)
         self.assertEqual([s.id for s in bench.default_setups(found, False)],
@@ -160,7 +164,9 @@ class Lines(unittest.TestCase):
         self.assertEqual(bench.runs_line(st), "qwen")
         self.assertEqual(bench.runs_line(st, "gemma-26b"), "gemma")
         bench.load = lambda: {"chosen": {"variant": "gemma-31b"}}
-        self.assertEqual(bench.runs_line(st), "gemma")
+        self.assertEqual(bench.runs_line(st), "qwen")
+        self.assertEqual(bench.runs_line(dict(st, start_default="gemma-31b")),
+                         "gemma")
         self.assertEqual(bench.runs_line(st, "inkling-mini"), "inkling")
 
     def test_pick_stays_on_your_line(self):

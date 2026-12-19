@@ -216,7 +216,7 @@ def canned_status(state="stopped", bench_doc=None):
         "key": {"present": True, "masked": "abcdef…wxyz"},
         "next": {"action": "start", "variant": "base", "label": "Start",
                  "text": "Serve a model to Cursor"},
-        "start_default": "base", "busy": None,
+        "start_default": "base", "default_model": "", "busy": None,
     }
 
 
@@ -228,10 +228,19 @@ class FakeControl:
         self._status = status or canned_status()
         self.jobs = {}
         self.requests = []
+        self.defaults = []
         self.output = output
 
     def status(self):
         return self._status
+
+    def set_default(self, variant):
+        # As the real one: saved at once, and in the next status.
+        self.defaults.append(variant)
+        self._status["default_model"] = variant
+        on_disk = [m["id"] for m in self._status["models"] if m["quant"]]
+        self._status["start_default"] = (
+            variant if variant in on_disk else on_disk[0] if on_disk else "")
 
     def blocking(self, state=None):
         return None
@@ -648,8 +657,40 @@ class App(unittest.TestCase):
             table = app.query_one("#models")
             self.assertEqual([str(c.label) for c in table.columns.values()],
                              ["", "Model", "On disk", "Context"])
-            self.assertEqual(str(table.border_subtitle), "smartest first")
+            self.assertEqual(str(table.border_subtitle),
+                             "what this machine runs, smartest first")
+            self.assertEqual(str(table.border_title),
+                             "Models  \u00b7  f makes one your default")
         self.drive(go, FakeControl(), size=(80, 40))
+
+    def test_the_score_gives_way_before_the_notes_do(self):
+        # 100 columns do not hold both beside a window with and without
+        # its draft model: the notes stay, and the order still ranks.
+        cols = self.tui_app.model_columns
+        rows = [("\u25c6", "Qwen4-35B-A3B abliterated", "Q4_K_M",
+                 "208K / 364K without MTP", "305",
+                 "abliterated, your default")]
+        self.assertEqual(cols(rows, 120, False), [0, 1, 2, 3, 4, 5])
+        self.assertEqual(cols(rows, 100, False), [0, 1, 2, 3, 5])
+        self.assertEqual(cols(rows, 99, True), [0, 1, 2, 3])
+        self.assertEqual(cols([], 120, False), [0, 1, 2, 3, 4, 5])
+
+        st = canned_status()
+        st["models"][1]["label"] = "Qwen4-35B-A3B abliterated build"
+        st["default_model"] = "ablit"
+
+        async def go(app, pilot):
+            table = app.query_one("#models")
+            self.assertEqual([str(c.label) for c in table.columns.values()],
+                             ["", "Model", "On disk", "Context", "Notes"])
+            self.assertEqual(str(table.border_subtitle),
+                             "what this machine runs, smartest first")
+            await pilot.resize_terminal(130, 40)
+            await pilot.pause(0.3)
+            self.assertEqual([str(c.label) for c in table.columns.values()],
+                             ["", "Model", "On disk", "Context", "Score",
+                              "Notes"])
+        self.drive(go, FakeControl(st), size=(100, 40))
 
     def test_with_no_gpu_read_the_list_does_not_speak_for_the_machine(self):
         st = canned_status()
@@ -788,6 +829,111 @@ class App(unittest.TestCase):
             self.assertEqual(app.selected()["ctx"], 131072)
         _, ctl = self.drive(go, FakeControl(st))
         self.assertEqual(ctl.requests[-1]["quant"], "UD-Q4_K_XL")
+        # The benchmark's pick and the default are one choice: its
+        # model is what kiln start runs from now on.
+        self.assertEqual(ctl.defaults, ["base"])
+
+    def test_f_makes_the_chosen_model_the_default_and_f_again_undoes_it(self):
+        async def go(app, pilot):
+            table = app.query_one("#models")
+            self.assertEqual(str(table.get_row("base")[0]), "\u2605")
+            await pilot.press("down")              # the abliterated build
+            await pilot.press("f")
+            await pilot.pause(0.2)
+            self.assertEqual(str(table.get_row("ablit")[0]), "\u25c6")
+            self.assertIn("your default", str(table.get_row("ablit")[5]))
+            # kiln's own pick keeps its star: it is advice, not a setting.
+            self.assertEqual(str(table.get_row("base")[0]), "\u2605")
+            self.assertEqual(app.preferred, "ablit")
+            self.assertEqual(app.selected()["id"], "ablit")
+            await pilot.press("f")
+            await pilot.pause(0.2)
+            self.assertEqual(str(table.get_row("ablit")[0]), "")
+            self.assertNotIn("your default", str(table.get_row("ablit")[5]))
+            # Under another screen the key is not the list's.
+            await pilot.press("question_mark")
+            await pilot.pause(0.1)
+            await pilot.press("f")
+            await pilot.pause(0.1)
+            self.assertIn("  f        make the chosen model your default",
+                          self.tui_app.help_text(()))
+        _, ctl = self.drive(go)
+        self.assertEqual(ctl.defaults, ["ablit", ""])
+        self.assertEqual(ctl.requests, [])         # no job: it is one file
+
+    def test_a_default_still_to_download_is_marked_and_does_not_start(self):
+        async def go(app, pilot):
+            await pilot.press("down", "down")      # the 9B distill, not here
+            self.assertEqual(app.selected()["id"], "9b")
+            await pilot.press("f")
+            await pilot.pause(0.2)
+            table = app.query_one("#models")
+            self.assertEqual(str(table.get_row("9b")[0]), "\u25c6")
+            self.assertEqual(app.preferred, "base")
+        _, ctl = self.drive(go)
+        self.assertEqual(ctl.defaults, ["9b"])
+
+    def pick_of(self, variant):
+        """A benchmark file with a setup taken from it (Use selected)."""
+        doc = {"when": "2026-10-15 18:36", "results": [],
+               "chosen": {"id": variant, "variant": variant,
+                          "quant": "UD-Q5_K_XL", "no_mtp": True}}
+        self.bench.load = lambda: doc
+
+    def test_the_benchmarks_pick_goes_with_the_default_and_not_alone(self):
+        self.pick_of("ablit")
+
+        # It is for the default model: the list opens on that setup.
+        async def with_it(app, pilot):
+            self.assertEqual(app.selected()["id"], "ablit")
+            self.assertTrue(app.no_mtp)
+            table = app.query_one("#models")
+            self.assertEqual(str(table.get_row("ablit")[0]), "\u25c6")
+        st = canned_status()
+        st["default_model"] = st["start_default"] = "ablit"
+        self.drive(with_it, FakeControl(st))
+
+        # The default is another model: that one, as kiln start runs it.
+        async def another(app, pilot):
+            self.assertEqual(app.selected()["id"], "base")
+            self.assertFalse(app.no_mtp)
+            table = app.query_one("#models")
+            self.assertIn("\u25c6", str(table.get_row("base")[0]))
+            self.assertEqual(str(table.get_row("ablit")[0]), "")
+        st = canned_status()
+        st["default_model"] = "base"
+        self.drive(another, FakeControl(st))
+
+        # No default at all: the pick marks no row and opens nothing.
+        async def none(app, pilot):
+            self.assertEqual(app.selected()["id"], "base")
+            self.assertFalse(app.no_mtp)
+            self.assertEqual(str(app.query_one("#models").get_row("ablit")[0]),
+                             "")
+        self.drive(none)
+
+    def test_undoing_a_default_taken_from_the_benchmark_clears_its_mark(self):
+        # Use selected made the abliterated build the default. f on it
+        # takes that back: no mark is left for the pick to draw.
+        self.pick_of("ablit")
+        st = canned_status()
+        st["default_model"] = st["start_default"] = "ablit"
+
+        async def go(app, pilot):
+            table = app.query_one("#models")
+            self.assertEqual(app.selected()["id"], "ablit")
+            self.assertEqual(str(table.get_row("ablit")[0]), "\u25c6")
+            await pilot.press("f")
+            await pilot.pause(0.3)
+            self.assertEqual(str(table.get_row("ablit")[0]), "")
+            self.assertNotIn("your default", str(table.get_row("ablit")[5]))
+            # And made the default again, its quant comes back with it.
+            await pilot.press("f")
+            await pilot.pause(0.3)
+            self.assertEqual(str(table.get_row("ablit")[0]), "\u25c6")
+            self.assertEqual(app.preferred_quant, "UD-Q5_K_XL")
+        _, ctl = self.drive(go, FakeControl(st))
+        self.assertEqual(ctl.defaults, ["", "ablit"])
 
     def test_a_quant_picked_on_windows_starts_from_any_shell(self):
         # set "QUANT=..." typed into cmd stays for every later start in

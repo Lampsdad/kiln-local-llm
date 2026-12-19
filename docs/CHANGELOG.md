@@ -33,6 +33,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and other jobs still show their own output while they run. See
   [reference.md](reference.md#the-full-screen-app).
 
+- **Your own default model.** `kiln default VARIANT` makes a model
+  the one a bare `kiln start` goes to: the model that starts on macOS
+  and Linux, and what Enter picks in the Windows picker. In `kiln tui`,
+  `f` does it for the chosen model, which gets a ◆; the app opens on
+  it and `n` starts it. `kiln default` alone shows the setting and
+  `kiln default none` takes it out. It is kept in `.kiln/config.json`.
+  With none set, everything starts what it always did. A setup taken
+  from the benchmark with Use selected is now this same default, where
+  it used to hold for `kiln tui` alone. One taken before this version
+  is not carried over: press `f` on the model, or Use selected again.
+  See [reference.md](reference.md#commands-in-detail).
+
 - **Muse Glimmer 1.5 30B, opt-in.** `kiln get glimmer-30b`, then
   `kiln start glimmer-30b`, runs Meta's new dense 30B from Meta's own
   GGUF repo: the 4-bit weights it was trained for, its vision projector
@@ -61,7 +73,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it is on disk. The cursor still starts on the model `kiln start`
   would run, and ★ still marks kiln's default pick, which this does
   not change. Nor does it change the numbered menus of `kiln start`
-  and `kiln get`. See [reference.md](reference.md#the-full-screen-app).
+  and `kiln get`. The Score column gives way first where the terminal
+  is too narrow for it and the notes. See
+  [reference.md](reference.md#the-full-screen-app).
 
 - **The Python moved into a package, `kiln/`.** It has three layers:
   `kiln/core/` for what serving a model needs, `kiln/backends/` for

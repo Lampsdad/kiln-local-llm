@@ -97,6 +97,30 @@ class StaticChecks(unittest.TestCase):
         self.assertNotIn("[%d] " % (len(names) + 1), menu)
         self.assertIn("Enter choice [1-%d, Q]" % len(names), menu)
 
+    def test_default_is_dispatched_to_the_tools_and_is_in_the_help(self):
+        text = read("scripts", "windows", "kiln.bat")
+        self.assertRegex(text,
+                         r'if /I "%CMD%"=="default"\s+goto :cmd_default_model')
+        body = section(text, ":cmd_default_model")
+        self.assertIn("tools default windows %2 %3", body)
+        self.assertIn("exit /b %errorlevel%", body)
+        self.assertIn("%C_AC%default%C_0% [VARIANT^|none]",
+                      section(text, ":cmd_help"))
+        self.assertIn("kiln default [VARIANT|none]", text)
+
+    def test_with_no_default_saved_the_picker_asks_as_it_always_did(self):
+        menu = read("scripts", "windows", "launch.bat")
+        self.assertIn('set "ENTER=recommended"\n', menu)
+        self.assertIn('set /p SEL="Enter choice [1-13, Q] '
+                      '(default=%ENTER%): "\n', menu)
+        # Enter: the saved default, then the recommended build, then base.
+        picks = [line.strip() for line in menu.split("\n")
+                 if 'set "PICK=' in line and "%%P" not in line
+                 and "~1" not in line]
+        self.assertEqual(picks, ['set "PICK=%DEFAULT_MODEL%"',
+                                 'if not defined PICK set "PICK=%REC_FAMILY%"',
+                                 'if not defined PICK set "PICK=base"'])
+
     def test_quality_is_dispatched_to_quality_bat(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'if /I "%CMD%"=="quality"\s+goto :cmd_quality')
@@ -299,6 +323,39 @@ class FrontDoor(unittest.TestCase):
                 p = self.run_kiln(kiln, tail)
                 self.assertEqual(p.returncode, 7, p.out)
                 self.assertIn("STUB-RAN", p.out)
+
+    def test_kiln_default_saves_the_model_and_enter_in_the_picker_takes_it(self):
+        stubs = {"scripts/windows/start.bat":
+                 "@echo off\necho STUB-START %~1\nexit /b 7\n"}
+        dst = self.checkout(stubs=stubs)
+        kiln = os.path.join(dst, "kiln.bat")
+        settings = os.path.join(dst, ".kiln", "config.json")
+        os.makedirs(os.path.join(dst, "models"))
+        open(os.path.join(dst, "models", "Qwen3.8-9B-Q8_0.gguf"),
+             "wb").close()
+        p = self.run_kiln(kiln, "default")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("No default model is set.", p.out)
+        self.assertFalse(os.path.exists(settings))
+        p = self.run_kiln(kiln, "default 9b")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("Default model: Qwen3.8-9B distill (9b)", p.out)
+        self.assertIn("kiln start runs it when you name no model.", p.out)
+        with open(settings) as fh:
+            self.assertEqual(json.load(fh), {"default_model": "9b"})
+        p = self.run_kiln(kiln, "default nosuchmodel")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn("unknown variant 'nosuchmodel'", p.out)
+        # stdin is NUL, which is Enter at the picker: the user's
+        # default starts, not the build this machine is sized for.
+        p = self.run_kiln(kiln, "start")
+        self.assertIn("(default=9b, your default)", p.out)
+        self.assertIn("STUB-START 9b", p.out)
+        self.assertEqual(p.returncode, 7, p.out)
+        p = self.run_kiln(kiln, "default none")
+        self.assertEqual(p.returncode, 0, p.out)
+        with open(settings) as fh:
+            self.assertEqual(json.load(fh), {})
 
     def test_quality_runs_quality_bat_and_passes_its_exit_code(self):
         stubs = {"scripts/windows/quality.bat":

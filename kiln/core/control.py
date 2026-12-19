@@ -54,6 +54,7 @@ sys.dont_write_bytecode = True
 # hardware: the registry and the sizing arithmetic. plan: what is on
 # disk. server: what answers on the port. features: what the features
 # that are on add to the board.
+from kiln.core import config  # noqa: E402
 from kiln.core import features  # noqa: E402
 from kiln.core import hardware  # noqa: E402
 from kiln.core import plan  # noqa: E402
@@ -507,21 +508,24 @@ def too_old(llama, m):
     return bool(build and build < m.get("min_build", 0))
 
 
-def first_on_disk(models):
-    # In the order start.bat and lib_variants.sh pick from when no
-    # variant is named: stock before abliterated, big before small.
+def first_on_disk(models, default=""):
+    # What start.bat and lib_variants.sh run when no variant is named:
+    # the user's default (kiln default) when it is on disk, else stock
+    # before abliterated, big before small. hardware.default_pick is
+    # the rule for all of them.
     have = {m["id"] for m in models if m["quant"]}
-    return next((f for f in hardware.DISK_ORDER if f in have), "")
+    return hardware.default_pick(have.__contains__, default)
 
 
 def next_step(plat, llama, models, state, rec, clients=None,
-              tunnel_error="", serving_alias="", tunnel=True):
+              tunnel_error="", serving_alias="", tunnel=True, default=""):
     """The board's "Next:" line: the first unmet dependency, so following
     it repeatedly walks an empty checkout to a served model, and then to
     each coding tool on this machine wired up to it. clients is
     client_facts(), read once the server is ready. tunnel is False when
     the tunnel is turned off: a tool that can only be reached through
-    one is then not offered."""
+    one is then not offered. default is the user's default model
+    (config.default_model): the one to start, when it is on disk."""
     if not llama["installed"]:
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
@@ -539,7 +543,7 @@ def next_step(plat, llama, models, state, rec, clients=None,
                 "label": "Download",
                 "text": "Download the weights this GPU is sized for"}
     if state == "stopped":
-        first = first_on_disk(models)
+        first = first_on_disk(models, default)
         label = next((m.get("label") for m in models if m["id"] == first),
                      "") or "a model"
         return {"action": "start", "variant": first,
@@ -556,7 +560,7 @@ def next_step(plat, llama, models, state, rec, clients=None,
             serving = next((m["id"] for m in models
                             if m.get("alias")
                             and m.get("alias") == serving_alias),
-                           first_on_disk(models))
+                           first_on_disk(models, default))
             return {"action": "start", "variant": serving, "label": "Retry",
                     "text": "No tunnel for %s (Cloudflare refused one). "
                             "Restart the model to try again" % c["label"]}
@@ -900,6 +904,7 @@ class Control:
         rec = slow["recommend"]
         models = model_rows(slow["machine"]["vram_mib"],
                             rec["family"] if rec else "")
+        default = config.default_model()
         key = server.read_key()
         srv = server_facts(self.plat, self.port, key)
         busy = self.blocking(srv["state"])
@@ -918,8 +923,13 @@ class Control:
                               srv["state"], rec, clients,
                               srv.get("tunnel_error", ""),
                               srv.get("alias", ""),
-                              features.is_on("tunnel")),
-            "start_default": first_on_disk(models),
+                              features.is_on("tunnel"), default),
+            # What a start with no model named runs, and the model the
+            # user made their default ("" for none, or for one this
+            # kiln does not know). They differ while the default is not
+            # on disk.
+            "start_default": first_on_disk(models, default),
+            "default_model": default if default in hardware.MODELS else "",
             "busy": busy.summary() if busy else None,
             # Which features are on (features.py): the TUI hides the
             # rows and keys of those that are off.
@@ -927,6 +937,14 @@ class Control:
             "hidden_keys": sorted(features.hidden_keys()),
         })
         return out
+
+    def set_default(self, variant):
+        """Make variant the model a start with none named runs, or with
+        "" go back to kiln's own order (`kiln default`). Written at
+        once, with no job: it is one small file."""
+        if variant and variant not in hardware.MODELS:
+            raise ValueError("unknown variant %r" % variant)
+        config.set_default_model(variant)
 
     def blocking(self, state=None):
         """The job that stops another from starting, or None. A start
