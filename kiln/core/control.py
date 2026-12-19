@@ -404,8 +404,8 @@ def roots(plat, port):
 # Invalid API Key" for every keyless probe, which from the TUI's poll
 # was one warning every 3 s in server.log. Once a server has identified
 # itself this way, later probes send the key first. Any probe that finds
-# nothing there forgets the address, so whatever takes the port next is
-# asked without the key again.
+# nothing there, or another program, forgets the address, so whatever
+# takes the port next is asked without the key again.
 _KEYED = set()
 
 
@@ -415,20 +415,31 @@ def llama_health(root, key):
     0 for nothing, or for some other program. The key is sent only when a
     llama-server asks for it, which is after it has identified itself."""
     sent = key if key and root in _KEYED else ""
-    status, body = server.get(root + "/health", sent)
+    status, body, named = server.fetch(root + "/health", sent)
     doc = server.parse_json(body)
-    if status == 401 and server.auth_error(doc):
+    refused = status == 401 and server.auth_error(doc)
+    if named or refused:
+        # server.probe then sends /v1/models the key first, rather than
+        # asking /health again or drawing a logged 401 there.
+        server.trust(root + "/v1")
+    if refused:
         _KEYED.add(root)
         if not sent:
             status, body = server.get(root + "/health", key)
             doc = server.parse_json(body)
     if not isinstance(doc, dict):
         _KEYED.discard(root)
+        server.forget(root + "/v1")
         return 0
     if status == 200 and doc.get("status") == "ok":
         return 200
     if status == 503 and isinstance(doc.get("error"), dict):
         return 503
+    if not server.auth_error(doc):
+        # Another program. A refusal of the key itself is still
+        # llama-server, and asking it bare would draw a 401 every poll.
+        _KEYED.discard(root)
+        server.forget(root + "/v1")
     return 0
 
 
@@ -473,7 +484,8 @@ def server_facts(plat, port, key):
     weights file does not say), its window and whether it sees images."""
     llama_up, cf_up = processes(plat, port)
     root, status, in_the_way = _locate(plat, port, key)
-    info = server.probe(root + "/v1", key) if status == 200 else None
+    info = (server.probe(root + "/v1", key, asked=True)
+            if status == 200 else None)
     if status == 200:
         state = "ready" if info is not None else "foreign"
     else:

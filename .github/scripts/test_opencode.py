@@ -65,9 +65,14 @@ class FakeLlama(BaseHTTPRequestHandler):
     guarded = ("/props",)
     seen = None
     model_path = None       # /props has no model_path unless a test sets it
+    named = False           # True: says "Server: llama.cpp", as b13494 does
 
     def log_message(self, *a):
         pass
+
+    def version_string(self):
+        # send_response's own Server header: a second one would go unread.
+        return "llama.cpp" if self.named else super().version_string()
 
     def _send(self, code, obj):
         body = json.dumps(obj).encode()
@@ -102,6 +107,13 @@ class FakeLlama(BaseHTTPRequestHandler):
 class OldLlama(FakeLlama):
     """An older build, which guards its health check and model list too."""
     guarded = ("/health", "/v1/models", "/props")
+
+
+class NewLlama(FakeLlama):
+    """b13494: only /health answers without a key, and every reply says
+    "Server: llama.cpp"."""
+    guarded = ("/v1/models", "/props")
+    named = True
 
 
 class Recorder(BaseHTTPRequestHandler):
@@ -340,6 +352,12 @@ class RemoveTest(Base):
 
 
 class ProbeTest(Base):
+    def setUp(self):
+        super().setUp()
+        # A port a closed test server used comes round again, and must not
+        # inherit the trust it earned.
+        server._AUTHED.clear()
+
     def test_llama_server(self):
         with serve(FakeLlama) as url:
             info = server.probe(url, KEY)
@@ -385,9 +403,11 @@ class ProbeTest(Base):
         handler = type("Llama", (FakeLlama,), {"seen": []})
         with serve(handler) as url:
             server.probe(url, KEY)
-        # The model list is public, so it goes bare; only /props gets the key.
+        # The model list is public, so it goes bare; only /props gets the
+        # key. Nothing on /health said what it is.
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
-                         [("/v1/models", False), ("/props", True)])
+                         [("/health", False), ("/v1/models", False),
+                          ("/props", True)])
 
     def test_older_build_is_asked_for_the_key_on_its_model_list(self):
         handler = type("Old", (OldLlama,), {"seen": []})
@@ -396,8 +416,9 @@ class ProbeTest(Base):
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
                                 "ctx": 212992, "vision": True,
                                 "model_file": ""})
+        # Its refused /health is the one 401 it costs, as /v1/models was.
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
-                         [("/v1/models", False), ("/v1/models", True),
+                         [("/health", False), ("/v1/models", True),
                           ("/props", True)])
 
     def test_a_guarded_build_gets_the_key_first_once_known(self):
@@ -409,9 +430,71 @@ class ProbeTest(Base):
             again = server.probe(url, KEY)
         self.assertEqual(first, again)
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
-                         [("/v1/models", False), ("/v1/models", True),
+                         [("/health", False), ("/v1/models", True),
                           ("/props", True),
                           ("/v1/models", True), ("/props", True)])
+
+    def test_a_build_that_names_itself_is_never_refused(self):
+        # b13494 logged every bare /v1/models as "unauthorized: Invalid API
+        # Key", which kiln tui showed after each start as a client's fault.
+        # Its public /health says "Server: llama.cpp" instead.
+        for handler in (NewLlama, OldLlama):
+            with self.subTest(handler=handler.__name__):
+                server._AUTHED.clear()
+                h = type("Seen", (handler,), {"seen": [], "named": True})
+                with serve(h) as url:
+                    first = server.probe(url, KEY)
+                    again = server.probe(url, KEY)
+                self.assertEqual(first, again)
+                self.assertTrue(first["auth"])
+                seen = [(p, a is not None) for p, a in h.seen]
+                # The key only after a reply named llama-server; a build
+                # that guards /health too pays the one 401 it did before.
+                self.assertEqual(seen, [("/health", False)]
+                                 + [("/v1/models", True), ("/props", True)] * 2)
+
+    def test_a_build_that_does_not_name_itself_is_asked_bare(self):
+        # The same server without the header: the key waits for its
+        # authentication error, as before.
+        h = type("Unnamed", (NewLlama,), {"seen": [], "named": False})
+        with serve(h) as url:
+            self.assertTrue(server.probe(url, KEY)["auth"])
+        self.assertEqual([(p, a is not None) for p, a in h.seen],
+                         [("/health", False), ("/v1/models", False),
+                          ("/v1/models", True), ("/props", True)])
+
+    def test_whatever_takes_the_port_next_is_not_sent_the_key(self):
+        state = {"now": "llama"}
+
+        class Swapped(NewLlama):
+            seen = []
+
+            def do_GET(self):
+                if state["now"] == "llama":
+                    return super().do_GET()
+                self.seen.append((self.path,
+                                  self.headers.get("Authorization")))
+                if state["now"] == "gone":
+                    # Shut, with no reply: what get sees as nothing there.
+                    self.close_connection = True
+                    return
+                self._send(200, {"hello": 1})
+
+            def version_string(self):
+                return ("llama.cpp" if state["now"] == "llama"
+                        else "BaseHTTP/0.6")
+
+        with serve(Swapped) as url:
+            self.assertTrue(server.probe(url, KEY)["auth"])
+            self.assertIn(url, server._AUTHED)
+            state["now"] = "gone"
+            self.assertIsNone(server.probe(url, KEY))
+            self.assertNotIn(url, server._AUTHED)
+            del Swapped.seen[:]
+            state["now"] = "stranger"
+            self.assertIsNone(server.probe(url, KEY))
+        self.assertTrue(Swapped.seen)
+        self.assertFalse(any(a for p, a in Swapped.seen), "the key went out")
 
     def test_a_base_where_nothing_answers_is_asked_bare_again(self):
         url = "http://127.0.0.1:%d/v1" % free_port()

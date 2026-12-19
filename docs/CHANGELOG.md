@@ -100,6 +100,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the new model had loaded, so the old public URL stayed open
   while it loaded, and for good if the load failed. The tunnel now
   stops before the model starts. macOS, Fedora and Windows already did.
+- **`kiln tui` and `kiln start` made the server log "unauthorized:
+  Invalid API Key" about themselves.** To find out what was on the
+  port before sending it the key, kiln asked `/v1/models` without one,
+  and llama.cpp logs every such request as a refused key. The app then
+  showed a refused request after every start, as if a client had the
+  wrong key. llama.cpp names itself in
+  the `Server` header of `/health`, which needs no key, so kiln now
+  asks there first and sends the key once it has seen the name. A
+  build without the header is asked as before, and so is an address
+  given with `--url` that goes through a proxy which replaces the
+  header.
 - **A download in `kiln tui` filled Activity with copies of its
   progress bar.** A recent huggingface_hub (seen with 2.4) draws a
   download as two bars on two rows. The app reads the output from a

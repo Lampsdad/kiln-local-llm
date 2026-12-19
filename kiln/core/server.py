@@ -40,21 +40,32 @@ def read_key():
 
 def get(url, key):
     """(status, body). Status 0 means nothing usable answered."""
+    return fetch(url, key)[:2]
+
+
+def _named(headers):
+    # llama-server sets this on every reply, a 401 included, and answers
+    # /health without a key: it can say what it is before it is sent one.
+    return headers is not None and headers.get("Server") == "llama.cpp"
+
+
+def fetch(url, key):
+    """get's (status, body), and whether the reply names llama-server."""
     req = urllib.request.Request(url)
     if key:
         req.add_header("Authorization", "Bearer " + key)
     try:
         with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT) as r:
-            return r.status, r.read()
+            return r.status, r.read(), _named(r.headers)
     except urllib.error.HTTPError as e:
         try:
-            return e.code, e.read()
+            return e.code, e.read(), _named(e.headers)
         except (OSError, http.client.HTTPException):
-            return e.code, b""
+            return e.code, b"", _named(e.headers)
     # HTTPException covers a non-HTTP service on the port, which answers
     # with bytes that are not a status line.
     except (OSError, ValueError, http.client.HTTPException):
-        return 0, b""
+        return 0, b"", False
 
 
 def parse_json(body):
@@ -80,14 +91,20 @@ def _served_alias(status, doc):
     return str(ours[0].get("id", "")) if ours else None
 
 
-# Bases where llama-server has refused a bare /v1/models with its own
-# authentication error, so it is known to be there and to want the key.
-# Later probes send the key first: asking bare every time drew a 401 that
-# llama-server logs as "unauthorized: Invalid API Key", once per kiln tui
-# poll. A probe that finds anything else there, or nothing, forgets the
-# base, and so does forget(), so whatever takes the port next is asked
-# bare again. control._KEYED does the same for /health.
+# Bases where llama-server has identified itself to a bare request: by its
+# Server header, or by refusing with its own authentication error. Probes
+# there send the key first: a bare /v1/models draws a 401 that llama-server
+# logs as "unauthorized: Invalid API Key", which kiln tui showed after
+# every start as if a client had the wrong key. A probe that finds
+# anything else there, or nothing, forgets the base, and so does forget(),
+# so whatever takes the port next is asked bare again. control._KEYED
+# does the same for /health.
 _AUTHED = set()
+
+
+def trust(base):
+    """Send the key first at base: llama-server has said it is there."""
+    _AUTHED.add(base)
 
 
 def forget(base):
@@ -95,7 +112,7 @@ def forget(base):
     _AUTHED.discard(base)
 
 
-def probe(base, key):
+def probe(base, key, asked=False):
     """What answers at base (ending /v1): None if it is not llama-server,
     else a dict with "auth" and, when authorised, "alias", "ctx", "vision"
     and "model_file", the name of the weights file it was started with
@@ -109,7 +126,20 @@ def probe(base, key):
     else holds the port gets a bare request. A build that guards /v1/models
     answers it with an authentication error, the one reply worth repeating
     with the key -- and from then on the key goes first (see _AUTHED).
+
+    asked says the caller has just asked /health bare itself and trusted
+    what answered (control.llama_health), so it is not asked again.
     """
+    # /health and /props sit at the root, not under /v1.
+    root = base[:-3] if base.endswith("/v1") else base
+    if key and not asked and base not in _AUTHED:
+        # Builds that answer /health without a key name themselves there,
+        # where a bare /v1/models would be refused and logged.
+        status, body, named = fetch(root + "/health", "")
+        if not status:
+            return None
+        if named or (status == 401 and auth_error(parse_json(body))):
+            trust(base)
     sent = key if key and base in _AUTHED else ""
     status, body = get(base + "/models", sent)
     doc = parse_json(body)
@@ -125,8 +155,7 @@ def probe(base, key):
         _AUTHED.discard(base)
         return None
 
-    # /props sits at the root, not under /v1, and needs the key.
-    root = base[:-3] if base.endswith("/v1") else base
+    # /props needs the key.
     status, body = get(root + "/props", key)
     if status == 401:
         return {"auth": False}

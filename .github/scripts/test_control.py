@@ -160,6 +160,12 @@ class Stub(http.server.BaseHTTPRequestHandler):
 
 
 class FindingTheServer(unittest.TestCase):
+    def setUp(self):
+        # A port a closed test server used comes round again, and must not
+        # inherit the trust it earned.
+        control._KEYED.clear()
+        control.server._AUTHED.clear()
+
     def serve(self, reply, **attrs):
         handler = type("H", (Stub,), dict(attrs, reply=reply))
         httpd = start_server(handler)
@@ -336,6 +342,125 @@ class FindingTheServer(unittest.TestCase):
         control._KEYED.add(root)
         self.assertEqual(control.llama_health(root, KEY), 0)
         self.assertNotIn(root, control._KEYED)
+
+
+class Llama(http.server.BaseHTTPRequestHandler):
+    """llama-server b13494 as kiln tui's poll meets it: /health answers
+    without the key, the rest want it, and with named every reply says
+    "Server: llama.cpp". As a stranger, it is some other program on the
+    port. heard gets each request's (path, whether it carried a key)."""
+    named = True
+    guarded = ("/v1/models", "/props")
+    stranger = False
+    heard = None
+
+    def version_string(self):
+        # send_response's own Server header: a second one would go unread.
+        if self.named and not self.stranger:
+            return "llama.cpp"
+        return super().version_string()
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        self.heard.append((self.path, auth is not None))
+        code, body = 404, "{}"
+        if self.stranger:
+            code, body = 200, '{"hello": 1}'
+        elif self.path in self.guarded and auth != "Bearer " + KEY:
+            code, body = 401, ('{"error": {"code": 401, "message": '
+                               '"Invalid API Key", '
+                               '"type": "authentication_error"}}')
+        elif self.path == "/health":
+            code, body = 200, '{"status": "ok"}'
+        elif self.path == "/v1/models":
+            code, body = 200, ('{"data": [{"id": "qwen4-35b", '
+                               '"owned_by": "llamacpp"}]}')
+        elif self.path == "/props":
+            code, body = 200, ('{"default_generation_settings": '
+                               '{"n_ctx": 4096}}')
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *a):
+        pass
+
+
+class NoRefusals(unittest.TestCase):
+    """Every refused request is a line in llama-server's log, "unauthorized:
+    Invalid API Key", which kiln tui showed after each start as if a client
+    had the wrong key. The key still goes only where llama-server has said
+    it is there."""
+    POLL = [("/health", False), ("/v1/models", True), ("/props", True)]
+
+    def setUp(self):
+        control._KEYED.clear()
+        control.server._AUTHED.clear()
+        p = mock.patch.object(control, "processes",
+                              return_value=(True, False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def serve(self, **attrs):
+        handler = type("H", (Llama,), dict(attrs, heard=[]))
+        httpd = start_server(handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return handler, httpd.server_address[1]
+
+    def poll(self, port, times=1):
+        return [control.server_facts("linux", port, KEY)["state"]
+                for _ in range(times)]
+
+    def test_a_server_that_names_itself_is_never_refused(self):
+        h, port = self.serve()
+        self.assertEqual(self.poll(port, 3), ["ready"] * 3)
+        self.assertEqual(h.heard, self.POLL * 3)
+
+    def test_without_its_name_the_key_waits_for_its_refusal(self):
+        h, port = self.serve(named=False)
+        self.assertEqual(self.poll(port, 3), ["ready"] * 3)
+        self.assertEqual(h.heard, [("/health", False), ("/v1/models", False),
+                                   ("/v1/models", True), ("/props", True)]
+                         + self.POLL * 2)
+
+    def test_a_guarded_health_check_costs_one_refusal(self):
+        keyed = [("/health", True), ("/v1/models", True), ("/props", True)]
+        for named in (True, False):
+            with self.subTest(named=named):
+                control._KEYED.clear()
+                control.server._AUTHED.clear()
+                h, port = self.serve(
+                    named=named, guarded=("/health", "/v1/models", "/props"))
+                self.assertEqual(self.poll(port, 3), ["ready"] * 3)
+                self.assertEqual(h.heard, [("/health", False)] + keyed * 3)
+
+    def test_whatever_takes_the_port_next_is_not_sent_the_key(self):
+        for gap in (True, False):
+            with self.subTest(gap=gap):
+                control._KEYED.clear()
+                control.server._AUTHED.clear()
+                h, port = self.serve()
+                self.assertEqual(self.poll(port), ["ready"])
+                if gap:
+                    # Stopped, and seen to be by a poll, before the
+                    # other program started.
+                    with mock.patch.object(control.server, "listening",
+                                           return_value=False):
+                        self.assertEqual(self.poll(port), ["loading"])
+                h.stranger = True
+                del h.heard[:]
+                self.poll(port, 2)
+                self.assertTrue(h.heard)
+                self.assertFalse(any(k for p, k in h.heard),
+                                 "the key went out")
+                self.assertFalse(control.server._AUTHED)
+                # Nor to a later probe of it, from the client configs.
+                self.assertIsNone(control.server.probe(
+                    "http://127.0.0.1:%d/v1" % port, KEY))
+                self.assertFalse(any(k for p, k in h.heard),
+                                 "the key went out")
 
 
 def _free_port():
@@ -651,6 +776,15 @@ class SlowFacts(unittest.TestCase):
 
 
 class Clients(unittest.TestCase):
+    def setUp(self):
+        # status() asks the real port, 8080, where the user's own server
+        # may be running: a test must not send it requests or read its
+        # state. Nothing listens, as on a machine that is not serving.
+        p = mock.patch.object(control.server, "listening",
+                              return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_status_reads_end_to_end(self):
         # Every helper status() calls, run for real once: a shadowed or
         # renamed helper fails here, not as a TUI that never gets past
