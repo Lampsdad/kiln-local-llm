@@ -21,14 +21,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kiln disable tunnel` closes a tunnel that is up. See
   [reference.md](reference.md#turning-features-off).
 - **A dashboard in `kiln tui` while a model serves.** Activity splits in
-  two. On the left is a readable tail of the server's log, and `v` shows
-  it as written. On the right are numbers only: generation speed now and
-  for recent replies, prompt speed, time to the first token, MTP's
+  two, half each. On the left is what happened to the server (it
+  started, loaded, refused a key, failed a request), and `v` shows its
+  log as written. On the right are numbers only: generation speed now
+  and for recent replies, prompt speed, time to the first token, MTP's
   acceptance, the session's requests and tokens, how full the context
   is, and the GPU's load (NVIDIA). One line gives the all-time totals,
-  kept in `.kiln/usage.json`. Under 100 columns, `a` switches between
-  the log and the numbers. Downloads and other jobs still show their
-  own output while they run. See
+  kept in `.kiln/usage.json`. Neither side repeats the other: a request
+  that went well is in the numbers and has no line in the log. Under
+  100 columns, `a` switches between the log and the numbers. Downloads
+  and other jobs still show their own output while they run. See
   [reference.md](reference.md#the-full-screen-app).
 
 - **Muse Glimmer 1.5 30B, opt-in.** `kiln get glimmer-30b`, then

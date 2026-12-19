@@ -1311,8 +1311,10 @@ class KilnApp(App):
     #srv { width: 1fr; height: 1fr; }
     #srvlog { height: 1fr; background: $surface; overflow-x: hidden; }
     #srvlive { height: 1; color: $text-muted; }
+    /* Half each. The log says what happened to the server and the
+       numbers say what its requests cost, neither repeating the other. */
     #stats {
-        width: 48; height: 1fr; padding: 0 1;
+        width: 1fr; height: 1fr; padding: 0 1;
         border-left: solid $secondary;
     }
     #activity.-stats #srv { display: none; }
@@ -2066,7 +2068,10 @@ class KilnApp(App):
         stats.update(Group(*stats_view(self.usage, self.gpu,
                                        srv.get("ctx") or 0, rows=rows,
                                        draft=draft)))
-        text = live_text(self.usage)
+        # The running request's line belongs to the log shown alone, on
+        # a narrow terminal. Beside the numbers it would say what their
+        # first line says.
+        text = live_text(self.usage) if self.shown == "srvlog" else ""
         live.update(plain(text))
         # Idle, the log gets the row back.
         live.display = bool(text)

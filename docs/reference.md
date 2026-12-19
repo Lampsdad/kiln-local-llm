@@ -130,8 +130,8 @@ l  start with or without the tunnel
 A download shows its progress at the bottom of Activity: each file's
 percentage, size, speed and time left, redrawn once a second.
 
-While a model serves, Activity becomes a dashboard: the server's log on
-the left, and numbers on the right, like these:
+While a model serves, Activity becomes a dashboard, half and half: the
+server's log on the left, and numbers on the right, like these:
 
 ```text
 IDLE   last reply 152 t/s
@@ -146,9 +146,11 @@ GPU 97% · VRAM 29.4/32 GB · 412 W · 64°C
 all time requests 1.2k · in 48M · out 3.1M
 ```
 
-- **Left:** the server's log as it is written, one readable line for each
-  step of a request, and nothing else. `v` shows the log as llama-server
-  wrote it.
+- **Left:** what happened to the server, a readable line for each thing:
+  it started, loaded the model, is listening, refused a key, failed a
+  request or had one cancelled. A request that went well has no line
+  here, since what it cost is in the numbers beside it. `v` shows the
+  log as llama-server wrote it, every request's timings included.
 - **Right:** numbers only, never what a prompt or a reply said, so the
   screen is safe to share. From the top: what the server is doing now,
   the speed of the last 20 replies, the last prompt's speed and its

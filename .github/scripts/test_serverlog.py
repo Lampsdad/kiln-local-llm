@@ -109,13 +109,9 @@ STOPPING = ("312.13.219.904 I srv    operator(): operator(): cleaning up "
 
 CLEAN_STARTUP = ["server starting", "context window 212,992 tokens",
                  "model loaded", "listening on http://127.0.0.1:18090"]
-CLEAN_MTP_ON = [
-    "request  task 460045",
-    "    prompt   1,046 tok  1,140 t/s  0.92 s",
-    "    output   1,256 tok  152.4 t/s  8.23 s",
-    "    MTP      41% accepted, mean length 2.23",
-    "    done     context 61,154 tok",
-]
+# A request that went well has no line in the readable log: what it
+# cost is in its events, which the dashboard's numbers are made from.
+CLEAN_MTP_ON = []
 
 
 # Muse Glimmer's start and one request, lines as a real log has them
@@ -193,21 +189,28 @@ class Lines(unittest.TestCase):
                          (691, 1692, 2.23, 61154))
         self.assertEqual(clean, CLEAN_STARTUP + CLEAN_MTP_ON)
 
+    def test_the_readable_log_does_not_repeat_the_numbers(self):
+        # The dashboard draws the log beside the numbers. A user saw
+        # five lines a request there, each a figure the other pane had.
+        events, clean = feed(MTP_ON + MTP_OFF)
+        self.assertEqual(kinds(events).count("reply"), 2)
+        self.assertEqual(clean, [])
+        for text in feed(STARTUP + MTP_ON + MTP_OFF + DFLASH_RUN)[1]:
+            self.assertNotRegex(text, r"t/s|accepted|tok\b")
+
     def test_a_dflash_drafter_is_called_that(self):
-        # Muse Glimmer's draft model is no MTP head: the log's lines
-        # about it say DFlash. The next run, with an MTP head, says MTP.
+        # Muse Glimmer's draft model is no MTP head: the line that loads
+        # it says DFlash. The next run, with an MTP head, does not.
         events, clean = feed(DFLASH_RUN)
         self.assertEqual(kinds(events), ["run", "context", "start", "reply",
                                          "done"])
         self.assertEqual(clean, [
             "server starting", "loading the model",
             "loading the DFlash drafter", "context window 983,040 tokens",
-            "model loaded", "listening on http://0.0.0.0:18140",
-            "request  task 0",
-            "    prompt   921,133 tok  1,514 t/s  608.51 s",
-            "    output   50 tok  65.5 t/s  0.75 s",
-            "    DFlash   23% accepted, mean length 4.45",
-            "    done     context 921,182 tok"])
+            "model loaded", "listening on http://0.0.0.0:18140"])
+        reply = [e for e in events if e["kind"] == "reply"][0]
+        self.assertEqual((reply["draft_accepted"], reply["draft_generated"],
+                          reply["draft_len"]), (38, 165, 4.45))
         self.assertEqual(feed(DFLASH_RUN + STARTUP + MTP_ON)[1][len(clean):],
                          CLEAN_STARTUP + CLEAN_MTP_ON)
 
@@ -219,7 +222,7 @@ class Lines(unittest.TestCase):
         self.assertIsNone(reply["draft_accepted"])
         self.assertIsNone(reply["draft_generated"])
         self.assertIsNone(reply["draft_len"])
-        self.assertFalse([c for c in clean if "MTP" in c])
+        self.assertEqual(clean, [])
         s = usage.Session()
         for e in events:
             s.add(e)
@@ -230,10 +233,9 @@ class Lines(unittest.TestCase):
         events, clean = feed(TOO_LONG)
         self.assertEqual(kinds(events), ["start", "error", "done"])
         self.assertEqual(events[1]["too_long"], 457963)
-        self.assertEqual(clean, [
-            "request  task 125043",
-            "    error    the prompt is 457,963 tokens, the window 233,472",
-            "    done     context 3,395 tok"])     # its cancel is not repeated
+        self.assertEqual(clean, [      # once: its cancel is not repeated
+            "request 125043 failed: the prompt is 457,963 tokens, "
+            "the window 233,472"])
         s = usage.Session()
         for e in events:
             s.add(e)
@@ -255,8 +257,7 @@ class Lines(unittest.TestCase):
                          (8192, 900, 150.0, 17300, True))
         self.assertAlmostEqual(r["prompt_ms"], 4100.0)
         self.assertAlmostEqual(r["gen_ms"], 6000.0)
-        self.assertEqual(clean, ["request  task 300", "    cancelled",
-                                 "    done     context 17,300 tok"])
+        self.assertEqual(clean, ["request 300 cancelled"])
         s = usage.Session()
         for e in feed(MTP_ON)[0] + events:
             s.add(e)
@@ -298,7 +299,7 @@ class Lines(unittest.TestCase):
         self.assertEqual((r["prompt_tokens"], r["gen_tokens"]), (3233, 1042))
         self.assertEqual((r["prompt_tps"], r["gen_tps"]), (None, None))
         self.assertAlmostEqual(usage.gen_tps(r), 1042 / 4.17592, places=1)
-        self.assertIn("    output   1,042 tok  249.5 t/s  4.18 s", clean)
+        self.assertEqual(clean, [])
         # Windows spells it -nan(ind).
         events, _ = feed(text.replace("-nan tokens", "-nan(ind) tokens"))
         r = [e for e in events if e["kind"] == "reply"][0]
@@ -315,7 +316,7 @@ class Lines(unittest.TestCase):
                 "Failed to parse input: {\"secret prompt\"}")
         events, clean = feed(line)
         self.assertEqual(kinds(events), ["error"])
-        self.assertEqual(clean, ["    error    v shows the raw log"])
+        self.assertEqual(clean, ["request 7 failed: v shows the raw log"])
         events, clean = feed("9.00.000.002 E srv  something: secret prompt")
         self.assertEqual(clean, ["an error: v shows the raw log"])
         self.assertNotIn("secret", "".join(clean))
@@ -361,7 +362,7 @@ class Files(unittest.TestCase):
         self.write(MTP_ON[-60:], "a")
         events, clean, _ = drain(r)
         self.assertEqual(kinds(events), ["reply", "done"])
-        self.assertEqual(clean, ["    done     context 61,154 tok"])
+        self.assertEqual(clean, [])
         events, clean, _ = drain(r)
         self.assertEqual((events, clean), ([], []))
 
@@ -392,7 +393,7 @@ class Files(unittest.TestCase):
         self.write(STARTUP + "0.10.000.000 I srv  " + "x" * 1000 + "\n" + MTP_OFF)
         events, clean, _ = drain(serverlog.Reader(self.path, chunk=300))
         self.assertEqual(kinds(events).count("reply"), 1)
-        self.assertIn("request  task 110", clean)
+        self.assertEqual(clean, CLEAN_STARTUP)
 
     def test_a_restart_truncates_the_log_and_starts_a_new_session(self):
         self.write(STARTUP + MTP_ON)
@@ -472,8 +473,8 @@ class Files(unittest.TestCase):
         for e in events:
             s.add(e)
         self.assertNotIn("run", kinds(events))
-        self.assertEqual(clean[0], "request  task 110")
-        self.assertFalse([c for c in clean if "\0" in c])
+        self.assertEqual(kinds(events).count("reply"), 1)
+        self.assertEqual(clean, [])
         self.assertEqual(s.view()["requests"], 2)
 
     def empty_and_write(self, at, text):

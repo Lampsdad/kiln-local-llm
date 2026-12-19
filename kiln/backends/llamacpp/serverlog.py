@@ -5,7 +5,12 @@ kiln starts llama-server with --log-file server.log at the root of the
 checkout (start.sh, start.bat). Reader takes what was added since its
 last read and turns it into usage events (kiln/core/usage.py), the
 shape any engine can produce, plus, for each line, the readable form
-the dashboard shows of it, or None for the verbose lines it skips.
+the dashboard shows of it, or None for the lines it skips: the verbose
+ones, and every line of a request that went well. What a request cost
+is in the usage events, which the dashboard's numbers are made from,
+and the log beside them does not say it a second time. The readable
+log is what happened to the server: it started, loaded, is listening,
+refused a key, failed a request or had one cancelled.
 
 THE LINES (llama.cpp b13019, the default verbosity)
 ---------------------------------------------------
@@ -109,10 +114,6 @@ BEHIND = 2.0
 
 def tokens(n):
     return "{:,}".format(n)
-
-
-def speed(tps):
-    return "%.1f" % tps if tps < 1000 else "{:,.0f}".format(tps)
 
 
 def rate(text):
@@ -269,7 +270,6 @@ class Parser:
         self.elapsed = None     # seconds since the server started
         self.before = None      # where the last file's clock had got to
         self.first = False      # this file's first timed line is to come
-        self.draft = "MTP"      # what this run's draft model is called
 
     def new_file(self):
         # A request half-read in the old file never ends in this one.
@@ -313,7 +313,7 @@ class Parser:
             if m:
                 if m.group(1) in self.failed:
                     return [], None     # said already, by its error
-                return [], "    cancelled"
+                return [], "request %s cancelled" % m.group(1)
             if "unauthorized" in body and "API Key" in body:
                 return [], "refused a request: wrong or missing API key"
             return [], None
@@ -327,13 +327,12 @@ class Parser:
             self.tasks[task] = {}
             while len(self.tasks) > OPEN_MAX:
                 self.tasks.pop(next(iter(self.tasks)))
-            return [usage.event("start", at, task=task)], "request  task " + task
+            return [usage.event("start", at, task=task)], None
         m = RELEASE.search(body)
         if m:
             return self._release(m.group(1), int(m.group(2)), at)
         if "llama_server: initializing" in body:
             self.tasks = {}
-            self.draft = "MTP"
             return [usage.event("run", at)], "server starting"
         m = SLOT_CTX.search(body)
         if m:
@@ -346,7 +345,6 @@ class Parser:
             # Muse Glimmer's draft model is a DFlash drafter, and its
             # file is named for it (dflash-*.gguf).
             if DFLASH.search(body):
-                self.draft = "DFlash"
                 return [], "loading the DFlash drafter"
             return [], "loading the MTP draft head"
         # Not by the function it is logged from: that name has changed
@@ -384,33 +382,19 @@ class Parser:
             t = self.tasks.setdefault(m.group(1), {})
             t["prompt_ms"], t["prompt_tokens"] = float(m.group(2)), int(m.group(3))
             t["prompt_tps"] = rate(m.group(4))
-            return [], "    prompt   %s tok  %s t/s  %.2f s" % (
-                tokens(t["prompt_tokens"]),
-                speed(t["prompt_tps"] or usage.rate(t["prompt_tokens"],
-                                                    t["prompt_ms"])),
-                t["prompt_ms"] / 1000)
+            return [], None
         m = EVAL.search(body)
         if m:
             t = self.tasks.setdefault(m.group(1), {})
             t["gen_ms"], t["gen_tokens"] = float(m.group(2)), int(m.group(3))
             t["gen_tps"] = rate(m.group(4))
-            return [], "    output   %s tok  %s t/s  %.2f s" % (
-                tokens(t["gen_tokens"]),
-                speed(t["gen_tps"] or usage.rate(t["gen_tokens"],
-                                                 t["gen_ms"])),
-                t["gen_ms"] / 1000)
+            return [], None
         m = DRAFT.search(body)
         if m:
             t = self.tasks.setdefault(m.group(1), {})
             t["draft_accepted"] = int(m.group(2))
             t["draft_generated"] = int(m.group(3))
             t["draft_len"] = float(m.group(4))
-            if not t["draft_generated"]:
-                return [], None
-            return [], "    %-9s%.0f%% accepted, mean length %.2f" % (
-                self.draft,
-                100.0 * t["draft_accepted"] / t["draft_generated"],
-                t["draft_len"])
         return [], None
 
     def _release(self, task, n_tokens, at):
@@ -443,18 +427,18 @@ class Parser:
                 draft_len=t.get("draft_len"),
                 ctx_used=n_tokens, cut_short=cut_short))
         events.append(usage.event("done", at, task=task, ctx_used=n_tokens))
-        return events, "    done     context %s tok" % tokens(n_tokens)
+        return events, None
 
     def _error(self, task, message, at):
         self.failed = (self.failed + [task])[-OPEN_MAX:]
         m = TOO_LONG.search(message)
         too_long = int(m.group(1)) if m else None
         if m:
-            text = "    error    the prompt is %s tokens, the window %s" % (
-                tokens(too_long), tokens(int(m.group(2))))
+            text = "request %s failed: the prompt is %s tokens, the window %s" % (
+                task, tokens(too_long), tokens(int(m.group(2))))
         else:
             # Other errors can quote what was sent; v shows them.
-            text = "    error    v shows the raw log"
+            text = "request %s failed: v shows the raw log" % task
         return [usage.event("error", at, task=task, too_long=too_long)], text
 
 

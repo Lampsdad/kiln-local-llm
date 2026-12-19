@@ -1550,6 +1550,11 @@ class App(unittest.TestCase):
             self.assertFalse(app.query_one("#log").display)
             self.assertEqual(self.server_log_lines(app),
                              CLEAN_STARTUP + CLEAN_MTP_ON)
+            # Half each: the numbers had a fixed 48 columns, which a
+            # user found too small beside the log.
+            self.assertLessEqual(abs(app.query_one("#srv").outer_size.width
+                                     - app.query_one("#stats").outer_size.width), 1)
+            self.assertGreater(app.query_one("#stats").outer_size.width, 55)
             text = self.stats_text(app)
             self.assertEqual(text[0], "IDLE   last reply 152 t/s")
             self.assertIn("prompt 1.1k t/s · first token 0.9 s", text)
@@ -1587,18 +1592,32 @@ class App(unittest.TestCase):
             with self.subTest(title=title):
                 self.drive(go, FakeControl(status))
 
-    def test_a_request_in_flight_has_a_live_line_under_the_log(self):
+    def test_a_request_in_flight_is_said_once(self):
+        # Beside the numbers, their first line says it. The line under
+        # the log is for the log shown alone, on a narrow terminal.
         from test_serverlog import MTP_ON, STARTUP
         cut = MTP_ON.index("\n", MTP_ON.index("n_gen =    935")) + 1
         self.serve_log(STARTUP + MTP_ON[:cut])
 
-        async def go(app, pilot):
+        async def wide(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: app.usage and app.shown == "dash"
+                and self.stats_text(app)[0] == "GENERATING   ▶ 162 t/s"))
+            await pilot.pause(0.1)
+            self.assertFalse(app.query_one("#srvlive").display)
+        self.drive(wide, FakeControl(canned_status("ready")))
+
+        async def narrow(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: app.usage and app.shown == "stats"))
+            self.assertFalse(app.query_one("#srvlive").display)
+            await pilot.press("a")
             live = app.query_one("#srvlive")
             self.assertTrue(await self.until(pilot, lambda: live.display))
+            self.assertEqual(app.shown, "srvlog")
             self.assertEqual(str(live.render()).strip(),
                              "writing  935 tok  162 t/s")
-            self.assertEqual(self.stats_text(app)[0], "GENERATING   ▶ 162 t/s")
-        self.drive(go, FakeControl(canned_status("ready")))
+        self.drive(narrow, FakeControl(canned_status("ready")), size=(80, 40))
 
     def stats_drawn(self, app):
         """What the mounted #stats draws, as plain lines without its
@@ -1727,7 +1746,7 @@ class App(unittest.TestCase):
             self.assertTrue(app.query_one("#srv").display)
             self.assertFalse(app.query_one("#stats").display)
             self.assertTrue(app.check_action("raw_log", ()))
-            self.assertIn("request  task 460045", self.server_log_lines(app))
+            self.assertIn("model loaded", self.server_log_lines(app))
             await pilot.press("a")
             await pilot.pause(0.1)
             self.assertEqual(app.shown, "stats")
@@ -1920,11 +1939,11 @@ class App(unittest.TestCase):
             "GPU 97% · VRAM 28.7/32 GB · 412 W · 64°C",
             "all time requests 1.2k · in 48M · out 3.1M",
         ])
-        # Every line fits the pane, with four-character numbers at their
-        # widest; the pane is #stats's width less its padding and border.
-        import re
-        pane = int(re.search(r"#stats \{\s*width: (\d+);",
-                             self.tui_app.KilnApp.CSS).group(1)) - 3
+        # Every line fits the pane at its narrowest, with four-character
+        # numbers at their widest. The pane is half of Activity, which
+        # splits from NARROW columns up: less Activity's margin and
+        # border (4), then the pane's own padding and border (3).
+        pane = (self.tui_app.NARROW - 4) // 2 - 3
         self.assertLessEqual(max(len(x) for x in lines), pane)
         self.assertLessEqual(len("all time requests 999k · in 999G · out 9.9M"),
                              pane)
