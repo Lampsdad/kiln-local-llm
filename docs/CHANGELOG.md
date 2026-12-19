@@ -20,18 +20,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kiln disable cursor` gives Cursor its own settings back, and
   `kiln disable tunnel` closes a tunnel that is up. See
   [reference.md](reference.md#turning-features-off).
-- **A dashboard in `kiln tui` while a model serves.** Activity splits in
-  two, half each. On the left is what happened to the server (it
-  started, loaded, refused a key, failed a request), and `v` shows its
-  log as written. On the right are numbers only: generation speed now
-  and for recent replies, prompt speed, time to the first token, MTP's
-  acceptance, the session's requests and tokens, how full the context
-  is, and the GPU's load (NVIDIA). One line gives the all-time totals,
-  kept in `.kiln/usage.json`. Neither side repeats the other: a request
-  that went well is in the numbers and has no line in the log. Under
-  100 columns, `a` switches between the log and the numbers. Downloads
-  and other jobs still show their own output while they run. See
+- **A dashboard in `kiln tui` while a model serves.** The bottom of
+  the screen becomes two panels, half each. Activity says what happened
+  to the server (it started, loaded, refused a key, failed a request),
+  each line with its time of day and the same thing again counted
+  (`×3`) instead of repeated; `v` shows the log as written. Run
+  statistics has numbers only, each line labelled: what the server is
+  doing now, a bar for each recent reply with the slowest and fastest
+  speeds, prompt speed and time to the first token, how much of the
+  prompts came from the cache, the draft model's acceptance, requests,
+  tokens, how full the context is, and the GPU's load (NVIDIA). One
+  line gives the all-time totals, kept in `.kiln/usage.json`. `e`
+  explains every line. Neither panel repeats the other: a request that
+  went well is in the numbers and has no line in the log. Under 100
+  columns, `a` switches between the two. Downloads and other jobs
+  still show their own output while they run. See
   [reference.md](reference.md#the-full-screen-app).
+
+- **Agents taking turns, counted.** kiln runs one conversation at a
+  time, so an agent and its subagents share the server by turns. Run
+  statistics now has an Agents line once two conversations have shared
+  it: how many requests came from another conversation than the one
+  before, the time changing over took in all, and how many requests
+  had to wait for another. It is read from llama.cpp's log, which does
+  not say which app or subagent a request is from, so the line counts
+  conversations and not agents by name.
 
 - **Your own default model.** `kiln default VARIANT` makes a model
   the one a bare `kiln start` goes to: the model that starts on macOS
@@ -64,8 +77,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`kiln tui` lists the smartest model your machine runs first.**
   Models used to list what was on disk, then the rest in a fixed
   order. Now it takes the card's memory, puts the models it runs
-  properly first, and orders those by a new Score column: each model's
-  Artificial Analysis Progress Index, read on 2026-12-18. Models the
+  properly first, and orders those by a new Intelligence column: each
+  model's score on the Artificial Analysis Progress Index v1, read on
+  2026-12-19 (`e` says what the index is). Models the
   card runs only with a short window or a low-bit quant come next, and
   the ones that do not fit last. The two distills are on no index, say
   "unrated" and follow the rated models. A model that needs a newer
@@ -73,8 +87,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   it is on disk. The cursor still starts on the model `kiln start`
   would run, and ★ still marks kiln's default pick, which this does
   not change. Nor does it change the numbered menus of `kiln start`
-  and `kiln get`. The Score column gives way first where the terminal
-  is too narrow for it and the notes. See
+  and `kiln get`. Where the terminal is too narrow for every column,
+  the notes first lose what a mark or the name already says, and then
+  Intelligence gives way. See
   [reference.md](reference.md#the-full-screen-app).
 
 - **The Python moved into a package, `kiln/`.** It has three layers:
@@ -105,12 +120,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   port before sending it the key, kiln asked `/v1/models` without one,
   and llama.cpp logs every such request as a refused key. The app then
   showed a refused request after every start, as if a client had the
-  wrong key. llama.cpp names itself in
-  the `Server` header of `/health`, which needs no key, so kiln now
-  asks there first and sends the key once it has seen the name. A
-  build without the header is asked as before, and so is an address
-  given with `--url` that goes through a proxy which replaces the
-  header.
+  wrong key. llama.cpp names itself in the `Server` header of
+  `/health`, which needs no key, so kiln now asks there first and sends
+  the key once it has seen the name. A build without the header is
+  asked as before, and so is an address given with `--url` that goes
+  through a proxy which replaces the header.
+- **Every start of Muse Glimmer showed "an error" in Activity.**
+  llama.cpp logs one line at error level while it sizes a DFlash
+  model's memory, and says in the line that it is normal. The readable
+  log leaves it out.
 - **A download in `kiln tui` filled Activity with copies of its
   progress bar.** A recent huggingface_hub (seen with 2.4) draws a
   download as two bars on two rows. The app reads the output from a

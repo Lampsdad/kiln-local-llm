@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -618,8 +619,8 @@ class App(unittest.TestCase):
             self.assertEqual(app.selected()["id"], "base")
             table = app.query_one("#models")
             self.assertEqual([str(c.label) for c in table.columns.values()],
-                             ["", "Model", "On disk", "Context", "Score",
-                              "Notes"])
+                             ["", "Model", "On disk", "Context",
+                              "Intelligence", "Notes"])
             self.assertEqual([str(table.get_row(k)[4]) for k in app.row_ids],
                              ["324", "298", "298", "253", "unrated", "300",
                               "305"])
@@ -629,11 +630,14 @@ class App(unittest.TestCase):
             self.assertEqual(str(table.get_row("glimmer-30b")[5]),
                              "text only, needs llama.cpp b13489+")
             self.assertNotIn("llama.cpp", str(table.get_row("qwen4-35b")[5]))
+            # Whose the numbers are, and the key that says more.
             self.assertEqual(str(table.border_subtitle),
                              "what this machine runs, smartest first  "
-                             "\u00b7  score: Artificial Analysis Progress "
-                             "Index")
-        self.drive(go, FakeControl(st))
+                             "\u00b7  Intelligence: Artificial Analysis "
+                             "Progress Index  \u00b7  e explains")
+        # Wide enough for the top row's notes beside Intelligence: at
+        # 120 columns the column would give way to them.
+        self.drive(go, FakeControl(st), size=(140, 40))
 
     def test_an_abliterated_build_stays_under_its_model(self):
         # Qwen4 is on disk and its abliterated build is not; the
@@ -658,22 +662,35 @@ class App(unittest.TestCase):
             self.assertEqual([str(c.label) for c in table.columns.values()],
                              ["", "Model", "On disk", "Context"])
             self.assertEqual(str(table.border_subtitle),
-                             "what this machine runs, smartest first")
+                             "what this machine runs, smartest first  "
+                             "\u00b7  e explains")
             self.assertEqual(str(table.border_title),
                              "Models  \u00b7  f makes one your default")
         self.drive(go, FakeControl(), size=(80, 40))
 
-    def test_the_score_gives_way_before_the_notes_do(self):
-        # 100 columns do not hold both beside a window with and without
-        # its draft model: the notes stay, and the order still ranks.
+    def test_intelligence_gives_way_only_to_a_note_nothing_else_makes(self):
+        # Beside a window with and without its draft model, not every
+        # column fits. Once the column was the first to go, at 120
+        # columns for some lists: now what the notes repeat goes first.
         cols = self.tui_app.model_columns
         rows = [("\u25c6", "Qwen4-35B-A3B abliterated", "Q4_K_M",
                  "208K / 364K without MTP", "305",
-                 "abliterated, your default")]
+                 "abliterated, your default", "")]
         self.assertEqual(cols(rows, 120, False), [0, 1, 2, 3, 4, 5])
-        self.assertEqual(cols(rows, 100, False), [0, 1, 2, 3, 5])
         self.assertEqual(cols(rows, 99, True), [0, 1, 2, 3])
         self.assertEqual(cols([], 120, False), [0, 1, 2, 3, 4, 5])
+        # Between the two the notes lose what the row says anyway (its
+        # label, its diamond) before Intelligence goes.
+        self.assertEqual(cols(rows, 111, False), [0, 1, 2, 3, 4, 5])
+        self.assertEqual(cols(rows, 110, False), [0, 1, 2, 3, 4, 6])
+        self.assertEqual(cols(rows, 91, False), [0, 1, 2, 3, 4, 6])
+        self.assertEqual(cols(rows, 90, False), [0, 1, 2, 3, 5])
+        # A note nothing else makes is never the one to go: without
+        # room for it beside Intelligence, Intelligence goes.
+        needs = [rows[0][:5] + ("abliterated, needs llama.cpp b13489+",
+                                "needs llama.cpp b13489+")]
+        self.assertEqual(cols(needs, 109, False), [0, 1, 2, 3, 4, 6])
+        self.assertEqual(cols(needs, 108, False), [0, 1, 2, 3, 5])
 
         st = canned_status()
         st["models"][1]["label"] = "Qwen4-35B-A3B abliterated build"
@@ -684,12 +701,13 @@ class App(unittest.TestCase):
             self.assertEqual([str(c.label) for c in table.columns.values()],
                              ["", "Model", "On disk", "Context", "Notes"])
             self.assertEqual(str(table.border_subtitle),
-                             "what this machine runs, smartest first")
+                             "what this machine runs, smartest first  "
+                             "\u00b7  e explains")
             await pilot.resize_terminal(130, 40)
             await pilot.pause(0.3)
             self.assertEqual([str(c.label) for c in table.columns.values()],
-                             ["", "Model", "On disk", "Context", "Score",
-                              "Notes"])
+                             ["", "Model", "On disk", "Context",
+                              "Intelligence", "Notes"])
         self.drive(go, FakeControl(st), size=(100, 40))
 
     def test_with_no_gpu_read_the_list_does_not_speak_for_the_machine(self):
@@ -698,7 +716,9 @@ class App(unittest.TestCase):
 
         async def go(app, pilot):
             self.assertEqual(str(app.query_one("#models").border_subtitle),
-                             "smartest first")
+                             "smartest first  \u00b7  Intelligence: "
+                             "Artificial Analysis Progress Index  \u00b7  "
+                             "e explains")
         self.drive(go, FakeControl(st))
 
     SPEEDS = {"when": "2026-10-15 18:36", "machine": {"llama_build": "10901"},
@@ -1042,7 +1062,7 @@ class App(unittest.TestCase):
         def check(app, width, height):
             box = app.query_one("#speed")
             table = app.query_one("#models")
-            act = app.query_one("#activity")
+            act = app.query_one("#bottom")
             where = "%dx%d" % (width, height)
             self.assertTrue(box.display, where)
             self.assertGreaterEqual(box.outer_size.height, 3, where)
@@ -1732,6 +1752,14 @@ class App(unittest.TestCase):
     def server_log_lines(self, app):
         return [line.text for line in app.query_one("#srvlog").lines]
 
+    def feed_text(self, app):
+        """The readable log without the time of day each line starts
+        with, which every line must have."""
+        lines = self.server_log_lines(app)
+        for line in lines:
+            self.assertRegex(line, r"^\d\d:\d\d  \S")
+        return [line[7:] for line in lines]
+
     def test_serving_splits_activity_into_the_log_and_the_numbers(self):
         from test_serverlog import CLEAN_MTP_ON, CLEAN_STARTUP, MTP_ON, STARTUP
         self.serve_log(STARTUP + MTP_ON)
@@ -1742,26 +1770,39 @@ class App(unittest.TestCase):
                 pilot, lambda: self.replies(app) == 1 and app.gpu))
             await pilot.pause(0.1)
             self.assertEqual(app.shown, "dash")
-            box = app.query_one("#activity")
-            self.assertTrue(box.has_class("-dash"))
-            self.assertTrue(app.query_one("#dash").display)
+            box, stats = app.query_one("#activity"), app.query_one("#stats")
+            self.assertTrue(app.query_one("#bottom").has_class("-dash"))
+            self.assertTrue(app.query_one("#srv").display)
+            self.assertTrue(stats.display)
             self.assertFalse(app.query_one("#log").display)
-            self.assertEqual(self.server_log_lines(app),
+            self.assertEqual(self.feed_text(app),
                              CLEAN_STARTUP + CLEAN_MTP_ON)
             # Half each: the numbers had a fixed 48 columns, which a
             # user found too small beside the log.
-            self.assertLessEqual(abs(app.query_one("#srv").outer_size.width
-                                     - app.query_one("#stats").outer_size.width), 1)
-            self.assertGreater(app.query_one("#stats").outer_size.width, 55)
+            self.assertLessEqual(abs(box.outer_size.width
+                                     - stats.outer_size.width), 1)
+            self.assertGreater(stats.outer_size.width, 55)
+            # A panel of its own, named as the others are, that says
+            # what its numbers are of and where each is explained.
+            self.assertEqual(str(stats.border_title), "Run statistics")
+            self.assertEqual(str(stats.border_subtitle),
+                             "since the server started  ·  e explains")
             text = self.stats_text(app)
-            self.assertEqual(text[0], "IDLE   last reply 152 t/s")
-            self.assertIn("prompt 1.1k t/s · first token 0.9 s", text)
-            self.assertIn("MTP accepted 41%  (avg len 2.2)", text)
-            self.assertIn("requests 1 · in 1.0k · out 1.3k", text)
+            self.assertEqual(text[0], "Now      idle · last reply 152 t/s")
+            self.assertIn("Speed    █  152 t/s · last reply", text)
+            self.assertIn("Prompt   1.1k t/s · first token 0.9 s", text)
+            self.assertIn("Cache    98% of prompt tokens reused", text)
+            self.assertIn("MTP      41% kept · avg 2.2 tokens", text)
+            self.assertTrue([t for t in text
+                             if t.startswith("Session  1 request · up ")],
+                            text)
+            self.assertIn("Tokens   1.0k in · 1.3k out", text)
             # The window the Server panel shows (114,688), not the log's.
-            self.assertIn("CONTEXT ██████░░░░░░  61k / 115k", text)
-            self.assertIn("GPU 97% · VRAM 28.7/32 GB · 412 W · 64°C", text)
-            self.assertIn("all time requests 1 · in 1.0k · out 1.3k", text)
+            self.assertIn("Context  ██████░░░░░░  61k of 115k", text)
+            self.assertIn("GPU      97% · 28.7/32 GB · 412 W · 64°C", text)
+            self.assertIn("All time 1 request · 1.0k in · 1.3k out", text)
+            # One conversation so far: nothing has shared the server.
+            self.assertFalse([t for t in text if t.startswith("Agents")])
             # No quant from the server (an older status): the label alone.
             self.assertEqual(str(box.border_title),
                              "Activity  ·  Qwen3.8-27B")
@@ -1800,7 +1841,8 @@ class App(unittest.TestCase):
         async def wide(app, pilot):
             self.assertTrue(await self.until(
                 pilot, lambda: app.usage and app.shown == "dash"
-                and self.stats_text(app)[0] == "GENERATING   ▶ 162 t/s"))
+                and self.stats_text(app)[0]
+                == "Now      writing a reply  ▶ 162 t/s"))
             await pilot.pause(0.1)
             self.assertFalse(app.query_one("#srvlive").display)
         self.drive(wide, FakeControl(canned_status("ready")))
@@ -1824,8 +1866,11 @@ class App(unittest.TestCase):
         stats = app.query_one("#stats")
         drawn = [strip.text.strip(" \u2502\u2503\u258f")
                  for strip in stats.render_lines(
-                     Region(0, 0, stats.size.width, stats.size.height))]
-        return [t.strip() for t in drawn if t.strip()], stats
+                     Region(0, 0, stats.outer_size.width,
+                            stats.outer_size.height))]
+        # Less the panel's own top and bottom edges.
+        return [t.strip() for t in drawn
+                if t.strip() and t.strip()[0] not in "\u256d\u2570"], stats
 
     def test_the_numbers_side_fits_its_pane_with_big_totals(self):
         # What #stats draws, with the all-time line at its widest. Tall
@@ -1849,15 +1894,15 @@ class App(unittest.TestCase):
             self.assertFalse([t for t in drawn if "\u2026" in t], drawn)
             self.assertEqual(len(drawn), 10, drawn)
             self.assertEqual(drawn[-1],
-                             "all time requests 1.2k · in 48M · out 3.1M")
-            self.assertTrue(drawn[-2].startswith("GPU 97%"), drawn)
-            self.assertEqual(drawn[0], "IDLE   last reply 152 t/s")
+                             "All time 1.2k requests · 48M in · 3.1M out")
+            self.assertTrue(drawn[-2].startswith("GPU      97%"), drawn)
+            self.assertEqual(drawn[0], "Now      idle · last reply 152 t/s")
         self.drive(go, FakeControl(canned_status("ready")), size=(120, 50))
 
     def test_a_short_pane_keeps_the_speeds(self):
-        # At the default 120x40 Activity has 7 rows for 10 lines. The
-        # rule goes, then the all-time line, then the GPU's; the reply
-        # speeds and the prompt line stay.
+        # At the default 120x40 Run statistics has 7 rows for 10 lines.
+        # The all-time line goes, then the GPU's, then the draft
+        # model's; the reply speeds and the prompt line stay.
         from test_serverlog import MTP_OFF, MTP_ON, STARTUP
         self.serve_log(STARTUP + MTP_OFF + MTP_ON)
         self.gpu_answering(self.GPU)
@@ -1869,12 +1914,12 @@ class App(unittest.TestCase):
             drawn, stats = self.stats_drawn(app)
             self.assertEqual(stats.content_size.height, 7)
             self.assertEqual(drawn[:4], [
-                "IDLE   last reply 152 t/s",
-                "█▅  last 2 replies",
-                "prompt 1.1k t/s · first token 0.9 s",
-                "MTP accepted 41%  (avg len 2.2)"], drawn)
+                "Now      idle · last reply 152 t/s",
+                "Speed    █▅  152–249 t/s · last 2 replies",
+                "Prompt   1.1k t/s · first token 0.9 s",
+                "Cache    94% of prompt tokens reused"], drawn)
             self.assertEqual([t.split()[0] for t in drawn[4:]],
-                             ["SESSION", "requests", "CONTEXT"], drawn)
+                             ["Session", "Tokens", "Context"], drawn)
         self.drive(go, FakeControl(canned_status("ready")))
 
     def test_the_numbers_side_never_shows_text_from_the_log(self):
@@ -1890,10 +1935,10 @@ class App(unittest.TestCase):
             self.assertNotIn("secret", "\n".join(self.stats_text(app)))
             # The failure is counted, as a request and as failed.
             text = self.stats_text(app)
-            self.assertIn("requests 2 · in 1.0k · out 1.3k", text)
-            self.assertTrue(any(t.startswith("SESSION")
-                                and t.endswith("   1 failed") for t in text),
-                            text)
+            self.assertIn("Tokens   1.0k in · 1.3k out", text)
+            self.assertTrue(any(
+                t.startswith("Session  2 requests · 1 failed · up ")
+                for t in text), text)
             self.assertNotIn("secret", "\n".join(self.server_log_lines(app)))
         self.drive(go, FakeControl(canned_status("ready")))
 
@@ -1920,8 +1965,7 @@ class App(unittest.TestCase):
                 await pilot.press("v")
                 await pilot.pause(0.2)
                 self.assertFalse(app.raw_log)
-                self.assertEqual(self.server_log_lines(app)[0],
-                                 "server starting")
+                self.assertEqual(self.feed_text(app)[0], "server starting")
         self.drive(go, FakeControl(canned_status("ready")))
 
     def test_a_narrow_terminal_shows_the_numbers_or_the_log(self):
@@ -1933,18 +1977,21 @@ class App(unittest.TestCase):
                 pilot, lambda: self.replies(app) == 1))
             await pilot.pause(0.1)
             self.assertEqual(app.shown, "stats")
-            self.assertFalse(app.query_one("#srv").display)
+            # The numbers alone: their panel has the row, and says
+            # underneath what Activity would have.
+            self.assertFalse(app.query_one("#activity").display)
             self.assertTrue(app.query_one("#stats").display)
             self.assertFalse(app.check_action("raw_log", ()))
-            self.assertIn("a server log",
-                          str(app.query_one("#activity").border_subtitle))
+            self.assertEqual(str(app.query_one("#stats").border_subtitle),
+                             "serving  ·  a server log")
             await pilot.press("a")
             await pilot.pause(0.2)
             self.assertEqual(app.shown, "srvlog")
+            self.assertTrue(app.query_one("#activity").display)
             self.assertTrue(app.query_one("#srv").display)
             self.assertFalse(app.query_one("#stats").display)
             self.assertTrue(app.check_action("raw_log", ()))
-            self.assertIn("model loaded", self.server_log_lines(app))
+            self.assertIn("model loaded", self.feed_text(app))
             await pilot.press("a")
             await pilot.pause(0.1)
             self.assertEqual(app.shown, "stats")
@@ -2019,7 +2066,8 @@ class App(unittest.TestCase):
         async def go(app, pilot):
             await pilot.pause(0.5)
             self.assertEqual(app.shown, "job")
-            self.assertFalse(app.query_one("#dash").display)
+            self.assertFalse(app.query_one("#srv").display)
+            self.assertFalse(app.query_one("#stats").display)
             self.assertFalse(app.check_action("activity_view", ()))
             self.assertFalse(app.check_action("raw_log", ()))
             await pilot.press("v", "a")
@@ -2041,10 +2089,162 @@ class App(unittest.TestCase):
             self.assertEqual(app.shown, "dash")
         self.drive(go, FakeControl(canned_status("ready")))
 
+    def test_e_explains_the_statistics_and_the_intelligence_column(self):
+        text = self.tui_app.explain_text("DFlash")
+        # Every label Run statistics can draw is explained, the draft
+        # model's under the name it is drawn with.
+        for label in ("Now", "Speed", "Prompt", "Cache", "DFlash", "Agents",
+                      "Session", "Tokens", "Context", "GPU", "All time"):
+            self.assertRegex(text, r"(?m)^  %s +\S" % label)
+        self.assertNotIn("%", text.replace("%s", ""))
+        self.assertRegex(self.tui_app.explain_text(), r"(?m)^  MTP +\S")
+        # What the Intelligence column is, by its own name, with the
+        # two models that fix its scale and the day it was read.
+        for said in ("Artificial Analysis Progress", "Index v1",
+                     "o3-mini (high) is", "220", "GPT-5.5 (xhigh) is 320",
+                     "read 2026-12-19", "unrated",
+                     "not their 0-100 Intelligence Index"):
+            self.assertIn(said, text)
+        # The box is 72 cells: less its border, padding and scrollbar.
+        self.assertLessEqual(max(len(x) for x in text.splitlines()), 65)
+
+        async def go(app, pilot):
+            await pilot.press("e")
+            await pilot.pause(0.2)
+            self.assertIsInstance(app.screen, self.tui_app.Help)
+            shown = str(app.screen.query_one("#help-text").render())
+            self.assertIn("Run statistics", shown)
+            self.assertIn("Intelligence", shown)
+            # Longer than a short terminal: it scrolls.
+            box = app.screen.query_one("#help")
+            self.assertGreater(box.max_scroll_y, 0)
+            await pilot.press("pagedown")
+            await pilot.pause(0.2)
+            self.assertGreater(box.scroll_y, 0)
+            # Under it the main screen's keys do nothing, e included.
+            self.assertFalse(app.check_action("explain", ()))
+            await pilot.press("e")
+            await pilot.pause(0.2)
+            self.assertNotIsInstance(app.screen, self.tui_app.Help)
+        self.drive(go, FakeControl(canned_status("ready")), size=(100, 30))
+
+    def test_the_same_thing_again_is_counted_not_repeated(self):
+        # A user's Activity was six "refused a request" lines among
+        # fourteen. Now a line that says what the last one said is that
+        # line once more, counted, and each says when it happened.
+        from test_serverlog import REFUSED, STARTUP, STOPPING, later
+        self.serve_log(STARTUP + REFUSED)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: len(self.server_log_lines(app)) == 5))
+            last = "refused a request: wrong or no API key"
+            self.assertEqual(self.feed_text(app)[-1], last)
+            self.serve_log(REFUSED + REFUSED, "a")
+            self.assertTrue(await self.until(
+                pilot, lambda: self.server_log_lines(app)[-1].endswith(
+                    "\u00d73")), self.server_log_lines(app))
+            self.assertEqual(len(self.server_log_lines(app)), 5)
+            self.assertEqual(self.feed_text(app)[-1], last + "  \u00d73")
+            # Something else between, and the count starts again.
+            self.serve_log(later(STOPPING, -312) + later(REFUSED, 1), "a")
+            self.assertTrue(await self.until(
+                pilot, lambda: len(self.server_log_lines(app)) == 7))
+            self.assertEqual(self.feed_text(app)[-2:],
+                             ["server stopping", last])
+            # v and back draws the same lines.
+            before = self.feed_text(app)
+            await pilot.press("v", "v")
+            await pilot.pause(0.2)
+            self.assertEqual(self.feed_text(app), before)
+        # Wide enough that no line of the log wraps.
+        self.drive(go, FakeControl(canned_status("ready")), size=(150, 40))
+
+    def test_a_readable_line_says_when_it_happened(self):
+        # From the log's own clock and when the run began: a line 40
+        # minutes into a run that began at 14:00 says 14:40.
+        ui = self.tui_app
+        started = time.mktime((2026, 12, 19, 14, 0, 0, 0, 0, -1))
+        self.assertEqual(ui.feed_line([None, 2400.0, "model loaded", 1],
+                                      started), "14:40  model loaded")
+        self.assertEqual(ui.feed_line([None, 2400.0, "refused", 4], started),
+                         "14:40  refused  \u00d74")
+        # Until the log has been read to its end the run's start is not
+        # known: the line is drawn without a time, not with a wrong one.
+        self.assertEqual(ui.feed_line([None, 2400.0, "model loaded", 1],
+                                      None), "model loaded")
+        # A run that is over keeps the times its lines were given.
+        self.assertEqual(ui.feed_line(["09:15", None, "server stopping", 1],
+                                      started), "09:15  server stopping")
+        from test_serverlog import MTP_ON, STARTUP, later
+        self.serve_log(STARTUP + MTP_ON)
+        watch = ui.Watch(ui.SERVER_LOG, ui.USAGE_FILE)
+        while watch.step()[3]:
+            pass
+        first, timed = watch.feed()
+        self.assertTrue(timed)
+        # The server starts again: the first run's lines keep theirs.
+        self.serve_log(later(STARTUP, 0))
+        while watch.step()[3]:
+            pass
+        again, _ = watch.feed()
+        self.assertEqual(again[:len(first)], first)
+        self.assertEqual(len(again), 2 * len(first))
+        self.assertEqual([e[1] for e in list(watch.clean)[:len(first)]],
+                         [None] * len(first))
+
+    def test_the_speed_line_says_what_its_bars_are(self):
+        text = self.tui_app.spark_text
+        self.assertEqual(text([152.4]), "\u2588  152 t/s \u00b7 last reply")
+        self.assertEqual(text([152.4, 249.3]),
+                         "\u2585\u2588  152\u2013249 t/s \u00b7 last 2 replies")
+        recent = [170 + 22.5 * i for i in range(20)]
+        whole = text(recent)
+        self.assertTrue(whole.endswith("  170\u2013598 t/s \u00b7 last 20 replies"))
+        self.assertEqual(len(whole.split()[0]), 20)
+        # Short of room it shows fewer replies, and says how many, down
+        # to SPARK_MIN; then all it can without the count.
+        fewer = text(recent, len(whole) - 3)
+        self.assertLessEqual(len(fewer), len(whole) - 3)
+        self.assertRegex(fewer, r"last 1\d replies$")
+        self.assertEqual(len(fewer.split()[0]),
+                         int(fewer.split()[-2]))
+        tight = text(recent, 30)
+        self.assertLessEqual(len(tight), 30)
+        self.assertNotIn("last", tight)
+        self.assertRegex(tight, r" t/s$")
+
+    def test_agents_are_counted_once_conversations_share_the_server(self):
+        from test_serverlog import STARTUP, TURNS
+        self.serve_log(STARTUP + TURNS)
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 3))
+            await pilot.pause(0.1)
+            text = self.stats_text(app)
+            self.assertIn("Agents   2 switches, 1.9 s \u00b7 2 waited", text)
+            self.assertIn("Cache    100% of prompt tokens reused", text)
+        self.drive(go, FakeControl(canned_status("ready")), size=(120, 50))
+        parts = self.tui_app.agents_parts
+        # A log that does not say how its slot was chosen; one
+        # conversation; one new conversation begun.
+        self.assertEqual(parts(None), [])
+        self.assertEqual(parts({"of": 9, "waited": 0, "switches": 0,
+                                "switch_s": 0.0}), [])
+        self.assertEqual(parts({"of": 9, "waited": 0, "switches": 1,
+                                "switch_s": 0.4}), [])
+        self.assertEqual(parts({"of": 9, "waited": 1, "switches": 0,
+                                "switch_s": 0.0}), ["1 waited"])
+        self.assertEqual(parts({"of": 223, "waited": 69, "switches": 76,
+                                "switch_s": 57.3}),
+                         ["76 switches, 57 s", "69 waited"])
+
     def test_help_names_the_dashboard_keys(self):
         text = self.tui_app.help_text(())
         self.assertIn("  a        while a model serves", text)
         self.assertIn("  v        the dashboard's server log", text)
+        self.assertIn("  e        explain every line of Run statistics", text)
 
     def test_all_time_is_saved_on_quitting_and_counted_once(self):
         from test_serverlog import MTP_OFF, MTP_ON, STARTUP
@@ -2123,55 +2323,71 @@ class App(unittest.TestCase):
         # A served model whose draft model is no MTP head: its name.
         self.assertEqual(
             [t.plain for t in self.tui_app.stats_view(
-                snap, self.GPU, 233472, now=now, draft="DFlash")][3],
-            "DFlash accepted 41%  (avg len 2.2)")
+                snap, self.GPU, 233472, now=now, draft="DFlash")][4],
+            "DFlash   41% kept · avg 2.2 tokens")
+        # Each line says first what it is of, in a column, as the Server
+        # and This machine panels do. The Speed line's bars were once
+        # followed by "last 2 replies" alone, which a user called
+        # nonsense: now the figures say they are speeds.
         self.assertEqual(lines, [
-            "IDLE   last reply 152 t/s",
-            "█▅  last 2 replies",
-            "prompt 1.1k t/s · first token 0.9 s",
-            "MTP accepted 41%  (avg len 2.2)",
-            "─" * 30,
-            "SESSION   up 1 h 12 m",
-            "requests 2 · in 4.3k · out 2.3k",
-            "CONTEXT ███░░░░░░░░░  61k / 233k",
-            "GPU 97% · VRAM 28.7/32 GB · 412 W · 64°C",
-            "all time requests 1.2k · in 48M · out 3.1M",
+            "Now      idle · last reply 152 t/s",
+            "Speed    █▅  152–249 t/s · last 2 replies",
+            "Prompt   1.1k t/s · first token 0.9 s",
+            "Cache    94% of prompt tokens reused",
+            "MTP      41% kept · avg 2.2 tokens",
+            "Session  2 requests · up 1 h 12 m",
+            "Tokens   4.3k in · 2.3k out",
+            "Context  ███░░░░░░░░░  61k of 233k",
+            "GPU      97% · 28.7/32 GB · 412 W · 64°C",
+            "All time 1.2k requests · 48M in · 3.1M out",
         ])
-        # Every line fits the pane at its narrowest, with four-character
-        # numbers at their widest. The pane is half of Activity, which
-        # splits from NARROW columns up: less Activity's margin and
-        # border (4), then the pane's own padding and border (3).
-        pane = (self.tui_app.NARROW - 4) // 2 - 3
+        # Every line fits the panel at its narrowest, with its numbers at
+        # their widest. From NARROW columns up the bottom row is two
+        # panels: less their margins (3), half each, then the panel's
+        # own border and padding (4).
+        pane = (self.tui_app.NARROW - 3) // 2 - 4
+        self.assertEqual(pane, 44)
         self.assertLessEqual(max(len(x) for x in lines), pane)
-        self.assertLessEqual(len("all time requests 999k · in 999G · out 9.9M"),
-                             pane)
-        self.assertLessEqual(
-            len("GPU 100% · VRAM 141.0/143 GB · 1000 W · 100°C"), pane)
+        wide = dict(snap, alltime={"requests": 999400, "errors": 0,
+                                   "prompt_tokens": 999e9,
+                                   "gen_tokens": 9940000})
+        wide["session"] = dict(
+            snap["session"], requests=999400, errors=1200,
+            recent=[999.4] * 20, ctx_used=983040,
+            turns={"of": 5000, "waited": 1200, "switches": 1200,
+                   "switch_s": 45000.0})
+        full = [t.plain for t in self.tui_app.stats_view(
+            wide, {"util": 100.0, "used_mib": 144384.0, "total_mib": 146432.0,
+                   "watts": 1000.0, "temp": 100.0}, 983040, now=now)]
+        fitted = [t.plain for t in self.tui_app.stats_view(
+            wide, {"util": 100.0, "used_mib": 144384.0, "total_mib": 146432.0,
+                   "watts": 1000.0, "temp": 100.0}, 983040, now=now,
+            width=pane)]
+        self.assertGreater(max(len(x) for x in full), pane)
+        self.assertLessEqual(max(len(x) for x in fitted), pane, fitted)
+        # What is left out is what matters least: the last of a line.
+        self.assertIn("Session  999k requests · 1.2k failed", fitted)
+        self.assertIn("Agents   1.2k switches, 12 h 30 m", fitted)
+        self.assertIn("GPU      100% · 141.0/143 GB · 1000 W", fitted)
+        self.assertIn("All time 999k requests · 999G in · 9.9M out", fitted)
+        self.assertEqual(self.tui_app.joined(["a", "", "b"]), "a · b")
+        self.assertEqual(self.tui_app.joined(["one", "two"], 3), "one")
         for n, text in ((999, "999"), (1000, "1.0k"), (9949, "9.9k"),
                         (9950, "10k"), (999499, "999k"), (999500, "1.0M"),
                         (999500000, "1.0G")):
             self.assertEqual(self.tui_app.compact(n), text)
-        # A short Activity keeps the speeds: the rule goes first, then
-        # the all-time line, then the GPU's. At 120x40 the pane has 7
-        # rows.
+        # A short panel keeps the speeds: the all-time line goes first,
+        # then the GPU's, then the draft model's and the cache's. At
+        # 120x40 the panel has 7 rows.
         def short(rows, gpu=self.GPU, s=snap):
             return [t.plain for t in self.tui_app.stats_view(
                 s, gpu, 233472, now=now, rows=rows)]
-        self.assertEqual(short(9), [x for x in lines if x != "─" * 30])
-        self.assertEqual(short(8), lines[:4] + lines[5:9])
-        self.assertEqual(short(7), [
-            "IDLE   last reply 152 t/s",
-            "█▅  last 2 replies",
-            "prompt 1.1k t/s · first token 0.9 s",
-            "MTP accepted 41%  (avg len 2.2)",
-            "SESSION   up 1 h 12 m",
-            "requests 2 · in 4.3k · out 2.3k",
-            "CONTEXT ███░░░░░░░░░  61k / 233k",
-        ])
-        # Without MTP there is room for the GPU; without a GPU line, for
-        # MTP. All time goes either way.
-        no_mtp = dict(snap, session=dict(snap["session"], draft=None))
-        self.assertEqual(short(7, s=no_mtp), lines[:3] + lines[5:9])
+        self.assertEqual(short(10), lines)
+        self.assertEqual(short(9), lines[:9])
+        self.assertEqual(short(8), lines[:8])
+        self.assertEqual(short(7), lines[:4] + lines[5:8])
+        self.assertEqual(short(6), lines[:3] + lines[5:8])
+        # Without a GPU line there is room for one more of the others.
         self.assertEqual(short(7, gpu=None), lines[:4] + lines[5:8])
         # Narrow and short: what the server is doing, and the session.
         self.assertEqual(short(4), [lines[0]] + lines[5:8])
@@ -2183,12 +2399,12 @@ class App(unittest.TestCase):
                           tps=162.01))
         snap["session"] = s.view()
         self.assertEqual(self.tui_app.stats_view(snap, now=now)[0].plain,
-                         "GENERATING   ▶ 162 t/s")
+                         "Now      writing a reply  ▶ 162 t/s")
         self.assertEqual(self.tui_app.live_text(snap, now=now),
                          "    writing  935 tok  162 t/s")
         stale = now + self.tui_app.LIVE_STALE
         self.assertEqual(self.tui_app.stats_view(snap, now=stale)[0].plain,
-                         "IDLE   last reply 152 t/s")
+                         "Now      idle · last reply 152 t/s")
         self.assertEqual(self.tui_app.live_text(snap, now=stale), "")
         # A prompt read slowly says how far it has got only once a batch:
         # at 100 t/s that is every 41 s, and it is still being read.
@@ -2214,12 +2430,12 @@ class App(unittest.TestCase):
         # Catching up on a long log says how far it has got.
         snap.update(caught_up=False, read=0.4)
         self.assertEqual(self.tui_app.stats_view(snap, now=now)[0].plain,
-                         "READING server.log  40%")
+                         "Log      reading server.log  40%")
         # No GPU figures, no GPU line; a card without util or power.
-        self.assertEqual(self.tui_app.gpu_text(None), "")
-        self.assertEqual(self.tui_app.gpu_text({"used_mib": 1024.0,
-                                                "temp": 50.0}),
-                         "GPU  VRAM 1.0 GB · 50°C")
+        self.assertEqual(self.tui_app.gpu_parts(None), [])
+        self.assertEqual(self.tui_app.gpu_parts({"used_mib": 1024.0,
+                                                 "temp": 50.0}),
+                         ["1.0 GB", "50°C"])
 
 
 if __name__ == "__main__":

@@ -10,7 +10,10 @@ ones, and every line of a request that went well. What a request cost
 is in the usage events, which the dashboard's numbers are made from,
 and the log beside them does not say it a second time. The readable
 log is what happened to the server: it started, loaded, is listening,
-refused a key, failed a request or had one cancelled.
+refused a key, failed a request or had one cancelled. A readable line
+names no request: a line that says the same thing as the one before it
+is the same line again, which the dashboard counts rather than repeats
+(clock() gives it the time to show).
 
 THE LINES (llama.cpp b13019, the default verbosity)
 ---------------------------------------------------
@@ -34,6 +37,35 @@ the client gave up on (Cursor's stop button, an agent cancelling): its
 slot is released as it stands, so what it cost is taken from its last
 n_gen and prompt processing lines. Nothing at this verbosity names the
 HTTP request itself, and no line here holds prompt or reply text.
+
+SEVERAL CONVERSATIONS, ONE SLOT
+-------------------------------
+kiln starts the server with one slot, so an agent and its subagents, or
+two clients, take turns on it. Before each launch_slot_ line the server
+says how it chose the slot (b13494; older builds log it from
+get_availabl and without n_tokens):
+
+    I slot select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.992 (> 0.100 thold), f_keep = 1.000
+    I slot select: id  0 | task -1 | selected slot by LRU, n_tokens = 57796, t_last = 46199235004
+
+f_keep is the share of what the slot held that the new prompt keeps,
+and n_tokens what it held. Under half kept, or a slot taken by LRU that
+held something, means the request belongs to another conversation than
+the last one: the server puts the old one's state away in memory and
+brings this one's back if it has it, which is the time between this
+line and launch_slot_ (a millisecond when nothing is swapped, 0.2 to
+2 s when something is). A request that was waiting for the slot is
+chosen within a millisecond of the release before it, where one that
+found the server idle comes 100 ms or more after. Neither is said
+outright at this verbosity (the "defer task" lines are debug), and
+nothing says which client or subagent a request is from, so these are
+counted as what they are: requests that waited, and switches between
+conversations.
+
+How much of a prompt the server already had is not printed either, but
+follows from what is: the prompt was release's n_tokens less the tokens
+written plus one, and "prompt eval time ... / N tokens" counts only
+those it had to read.
 
 READING A LOG ANOTHER PROGRAM WRITES
 ------------------------------------
@@ -76,7 +108,12 @@ CHUNK = 1 << 20
 HEAD = 256
 
 STAMP = re.compile(r"(\d+)\.(\d\d)\.(\d{3})\.(\d{3}) ([A-Z]) ")
-LAUNCH = re.compile(r"launch_slot_: id +\d+ \| task (\d+) \| processing task")
+LAUNCH = re.compile(r"launch_slot_: id +(\d+) \| task (\d+) \| processing task")
+# How the slot was chosen, on the line before its launch. Not by the
+# function it is logged from, which has changed between builds.
+SELECT = re.compile(r": id +(\d+) \| task -?\d+ \| selected slot by (LRU|LCP)")
+KEPT = re.compile(r"f_keep = *([\d.]+)")
+HELD = re.compile(r"n_tokens = *(\d+)")
 GEN_LIVE = re.compile(r"\| task (\d+) \| n_gen = *(\d+), tg = *([\d.]+) t/s, "
                       r"tg_3s = *([\d.]+) t/s")
 PROMPT_LIVE = re.compile(r"\| task (\d+) \| prompt processing, n_tokens = *(\d+), "
@@ -106,6 +143,13 @@ LISTENING = re.compile(r"listening on (https?://[0-9A-Za-z.\-\[\]:]+)")
 # one whose release line never comes must not be kept for ever.
 OPEN_MAX = 64
 
+# A slot chosen this soon after the last release was chosen for a
+# request that had been waiting for it (see SEVERAL CONVERSATIONS).
+QUEUED = 0.005
+# A slot taken by LRU whose line does not say what it held (older
+# builds): this long from the choice to the launch is a swap.
+SWAP = 0.05
+
 # How far behind the last file's clock a new file's has to be for it to
 # be another run's (see A NEW RUN). Lines written at the same moment can
 # be out of order by most of a second.
@@ -114,6 +158,16 @@ BEHIND = 2.0
 
 def tokens(n):
     return "{:,}".format(n)
+
+
+def clock(text):
+    """Seconds since the server started, by the clock a log line begins
+    with, or None for a line that has none (the rest of another line)."""
+    m = STAMP.match(text)
+    if not m:
+        return None
+    mins, secs, ms, us = (int(x) for x in m.groups()[:4])
+    return mins * 60 + secs + ms / 1e3 + us / 1e6
 
 
 def rate(text):
@@ -270,10 +324,13 @@ class Parser:
         self.elapsed = None     # seconds since the server started
         self.before = None      # where the last file's clock had got to
         self.first = False      # this file's first timed line is to come
+        self.chosen = {}        # slot: how it was last chosen (_select)
+        self.released = None    # the clock at the last release
 
     def new_file(self):
         # A request half-read in the old file never ends in this one.
         self.tasks = {}
+        self.chosen, self.released = {}, None
         self.before, self.first = self.elapsed, True
 
     def feed(self, text, at):
@@ -281,9 +338,8 @@ class Parser:
         level, body = "", text
         run = False
         if m:
-            mins, secs, ms, us, level = m.groups()
-            elapsed = (int(mins) * 60 + int(secs) + int(ms) / 1e3
-                       + int(us) / 1e6)
+            level = m.group(5)
+            elapsed = clock(text)
             # See A NEW RUN above. The first file read has no clock
             # before it, and no session before it to end either.
             if self.first:
@@ -295,6 +351,7 @@ class Parser:
         events, clean = self._line(level, body, at)
         if run and "run" not in [e["kind"] for e in events]:
             self.tasks = {}
+            self.chosen, self.released = {}, None
             events = [usage.event("run", at)] + events
             clean = "server starting" if clean is None else clean
         return events, clean
@@ -307,32 +364,43 @@ class Parser:
             m = SEND_ERROR.search(body)
             if m:
                 return self._error(m.group(1), m.group(2), at)
+            # llama.cpp's own word for it: fitting a model to the card
+            # tries contexts that fail (a DFlash drafter's, every start).
+            if "this warning is normal" in body:
+                return [], None
             return [], "an error: v shows the raw log"
         if level == "W":
             m = CANCEL.search(body)
             if m:
                 if m.group(1) in self.failed:
                     return [], None     # said already, by its error
-                return [], "request %s cancelled" % m.group(1)
+                return [], "a request was cancelled by its client"
             if "unauthorized" in body and "API Key" in body:
-                return [], "refused a request: wrong or missing API key"
+                return [], "refused a request: wrong or no API key"
             return [], None
         if level != "I":
             return [], None
         if "print_timing" in body:
             return self._timing(body, at)
+        m = SELECT.search(body)
+        if m:
+            self._select(m.group(1), m.group(2), body)
+            return [], None
         m = LAUNCH.search(body)
         if m:
-            task = m.group(1)
+            task = m.group(2)
             self.tasks[task] = {}
             while len(self.tasks) > OPEN_MAX:
                 self.tasks.pop(next(iter(self.tasks)))
-            return [usage.event("start", at, task=task)], None
+            return [usage.event("start", at, task=task,
+                                **self._chosen(m.group(1)))], None
         m = RELEASE.search(body)
         if m:
+            self.released = self.elapsed
             return self._release(m.group(1), int(m.group(2)), at)
         if "llama_server: initializing" in body:
             self.tasks = {}
+            self.chosen, self.released = {}, None
             return [usage.event("run", at)], "server starting"
         m = SLOT_CTX.search(body)
         if m:
@@ -357,6 +425,31 @@ class Parser:
         if "cleaning up before exit" in body:
             return [], "server stopping"
         return [], None
+
+    def _select(self, slot, how, body):
+        """Keep how a slot was chosen until the launch that follows."""
+        kept, held = KEPT.search(body), HELD.search(body)
+        self.chosen[slot] = {
+            "at": self.elapsed,
+            "waited": (self.released is not None and self.elapsed is not None
+                       and self.elapsed - self.released <= QUEUED),
+            # None: the line does not say, and the time to launch will.
+            "switched": (float(kept.group(1)) < 0.5 if how == "LCP" and kept
+                         else int(held.group(1)) > 0 if how == "LRU" and held
+                         else None if how == "LRU" else False)}
+
+    def _chosen(self, slot):
+        """What a start event says of the wait for its slot: waited,
+        switched (to another conversation than the slot's last) and
+        switch_s, the seconds that took. None each where the log does
+        not say how the slot was chosen."""
+        c = self.chosen.pop(slot, None)
+        if c is None or c["at"] is None or self.elapsed is None:
+            return {"waited": None, "switched": None, "switch_s": None}
+        took = max(0.0, self.elapsed - c["at"])
+        switched = took >= SWAP if c["switched"] is None else c["switched"]
+        return {"waited": c["waited"], "switched": switched,
+                "switch_s": took if switched else 0.0}
 
     def _timing(self, body, at):
         m = GEN_LIVE.search(body)
@@ -414,8 +507,14 @@ class Parser:
             t["gen_tokens"], t["gen_tps"] = n, tps or None
             t["gen_ms"] = n * 1000.0 / tps if tps > 0 else 0.0
         if t and ("gen_tokens" in t or "prompt_tokens" in t):
+            # What the server already had of the prompt (see SEVERAL
+            # CONVERSATIONS): only where the log gave every figure.
+            cached = None
+            if (not cut_short and "gen_tokens" in t and "prompt_tokens" in t):
+                cached = max(0, n_tokens - t["gen_tokens"] + 1
+                             - t["prompt_tokens"])
             events.append(usage.event(
-                "reply", at, task=task,
+                "reply", at, task=task, prompt_cached=cached,
                 prompt_tokens=t.get("prompt_tokens", 0),
                 prompt_ms=t.get("prompt_ms", 0.0),
                 gen_tokens=t.get("gen_tokens", 0),
@@ -434,11 +533,11 @@ class Parser:
         m = TOO_LONG.search(message)
         too_long = int(m.group(1)) if m else None
         if m:
-            text = "request %s failed: the prompt is %s tokens, the window %s" % (
-                task, tokens(too_long), tokens(int(m.group(2))))
+            text = "a request failed: its prompt is %s tokens, the window %s" % (
+                tokens(too_long), tokens(int(m.group(2))))
         else:
             # Other errors can quote what was sent; v shows them.
-            text = "request %s failed: v shows the raw log" % task
+            text = "a request failed: v shows the raw log"
         return [usage.event("error", at, task=task, too_long=too_long)], text
 
 

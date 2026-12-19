@@ -64,6 +64,48 @@ MTP_ON = """\
 311.52.971.297 I slot      release: id  0 | task 460045 | stop processing: n_tokens = 61154, truncated = 0
 """
 
+# Two conversations taking turns on the one slot, from a b13494 log (a
+# 5090 serving Muse Glimmer 1.5, an agent and its subagent): a long one
+# of 207,748 tokens and a short one of 47,727. Tasks 25481 and 26263
+# were each waiting when the request before let go, and each is the
+# other conversation's; 26300 came 0.4 s after, and is the same one's.
+# The two lines between are the prompt cache making room, which is
+# routine and is not said.
+TURNS = """\
+34.11.162.116 I slot      release: id  0 | task 25330 | stop processing: n_tokens = 47635, truncated = 0
+34.11.162.181 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 47635, t_last = 47675008089
+34.11.629.841 I slot launch_slot_: id  0 | task 25481 | processing task, is_child = 0
+34.12.523.989 I slot print_timing: id  0 | task 25481 | prompt eval time =     200.22 ms /   123 tokens (    1.63 ms per token,   614.33 tokens per second)
+34.12.524.011 I slot print_timing: id  0 | task 25481 |        eval time =     693.72 ms /   135 tokens (    5.18 ms per token,   193.16 tokens per second)
+34.12.524.012 I slot print_timing: id  0 | task 25481 |       total time =     893.94 ms /   258 tokens
+34.12.528.007 I slot      release: id  0 | task 25481 | stop processing: n_tokens = 207748, truncated = 0
+34.12.528.050 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 207748, t_last = 47676373980
+34.12.534.615 W srv         alloc:  - making room for prompt cache entry, removing oldest entry (size = 80.616 MiB)
+34.12.534.692 W srv         alloc:  - making room for prompt cache entry, removing oldest entry (size = 1882.848 MiB)
+34.14.008.370 I slot launch_slot_: id  0 | task 26263 | processing task, is_child = 0
+34.14.377.886 I slot print_timing: id  0 | task 26263 | prompt eval time =     180.54 ms /    30 tokens (    6.02 ms per token,   166.17 tokens per second)
+34.14.377.914 I slot print_timing: id  0 | task 26263 |        eval time =     188.83 ms /    63 tokens (    3.05 ms per token,   328.34 tokens per second)
+34.14.377.915 I slot print_timing: id  0 | task 26263 |       total time =     369.37 ms /    93 tokens
+34.14.379.990 I slot      release: id  0 | task 26263 | stop processing: n_tokens = 47727, truncated = 0
+34.14.786.534 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.999 (> 0.100 thold), f_keep = 1.000
+34.14.787.797 I slot launch_slot_: id  0 | task 26300 | processing task, is_child = 0
+34.15.193.849 I slot print_timing: id  0 | task 26300 | prompt eval time =     114.95 ms /    33 tokens (    3.48 ms per token,   287.07 tokens per second)
+34.15.193.873 I slot print_timing: id  0 | task 26300 |        eval time =     290.98 ms /    95 tokens (    3.10 ms per token,   323.05 tokens per second)
+34.15.193.874 I slot print_timing: id  0 | task 26300 |       total time =     405.93 ms /   128 tokens
+34.15.195.255 I slot      release: id  0 | task 26300 | stop processing: n_tokens = 47854, truncated = 0
+"""
+
+# The server's first request on b13494: the slot held nothing.
+FIRST_REQUEST = """\
+0.53.069.957 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+0.53.070.421 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+"""
+
+# What b13494 logs once while it sizes a DFlash model's memory.
+FITTING = ("0.00.726.538 E llama_init_from_model: failed to initialize the "
+           "context: dflash requires ctx_other to be set (this warning is "
+           "normal during memory fitting)")
+
 # Task 110, its draft acceptance line taken out (see the docstring).
 MTP_OFF = """\
 0.25.713.925 I slot launch_slot_: id  0 | task 110 | processing task, is_child = 0
@@ -234,7 +276,7 @@ class Lines(unittest.TestCase):
         self.assertEqual(kinds(events), ["start", "error", "done"])
         self.assertEqual(events[1]["too_long"], 457963)
         self.assertEqual(clean, [      # once: its cancel is not repeated
-            "request 125043 failed: the prompt is 457,963 tokens, "
+            "a request failed: its prompt is 457,963 tokens, "
             "the window 233,472"])
         s = usage.Session()
         for e in events:
@@ -257,7 +299,10 @@ class Lines(unittest.TestCase):
                          (8192, 900, 150.0, 17300, True))
         self.assertAlmostEqual(r["prompt_ms"], 4100.0)
         self.assertAlmostEqual(r["gen_ms"], 6000.0)
-        self.assertEqual(clean, ["request 300 cancelled"])
+        self.assertEqual(clean, ["a request was cancelled by its client"])
+        # What it had of the prompt cannot be worked out from a request
+        # that never printed its timings.
+        self.assertIsNone(r["prompt_cached"])
         s = usage.Session()
         for e in feed(MTP_ON)[0] + events:
             s.add(e)
@@ -316,10 +361,100 @@ class Lines(unittest.TestCase):
                 "Failed to parse input: {\"secret prompt\"}")
         events, clean = feed(line)
         self.assertEqual(kinds(events), ["error"])
-        self.assertEqual(clean, ["request 7 failed: v shows the raw log"])
+        self.assertEqual(clean, ["a request failed: v shows the raw log"])
         events, clean = feed("9.00.000.002 E srv  something: secret prompt")
         self.assertEqual(clean, ["an error: v shows the raw log"])
         self.assertNotIn("secret", "".join(clean))
+
+    def test_the_readable_log_names_no_request_by_its_number(self):
+        # llama-server's task ids are not a count of requests (one
+        # request takes hundreds), so "request 125043" told nobody
+        # anything, and made every such line different from the last.
+        for text in (TOO_LONG, CANCELLED):
+            for line in feed(text)[1]:
+                self.assertIsNone(re.search(r"\d{3}", line.split(":")[0]),
+                                  line)
+        self.assertEqual(feed(CANCELLED)[1], feed(later(CANCELLED))[1])
+
+    def test_an_error_llama_cpp_calls_normal_is_not_reported(self):
+        # Every start of a DFlash model logged "an error: v shows the
+        # raw log" for a line that says of itself it is normal.
+        self.assertEqual(feed(FITTING), ([], []))
+
+    def test_conversations_taking_turns_are_counted(self):
+        events, clean = feed(TURNS)
+        self.assertEqual(clean, [])     # the cache making room is routine
+        first, second, third = [e for e in events if e["kind"] == "start"]
+        # Chosen 0.065 ms after the release before it: it was waiting.
+        # The slot held 47,635 tokens of another conversation, and
+        # bringing this one's back took 0.47 s.
+        self.assertEqual((first["waited"], first["switched"]), (True, True))
+        self.assertAlmostEqual(first["switch_s"], 0.46766, places=5)
+        self.assertEqual((second["waited"], second["switched"]), (True, True))
+        self.assertAlmostEqual(second["switch_s"], 1.48032, places=5)
+        # 0.4 s after the release, and all of what the slot held kept.
+        self.assertEqual((third["waited"], third["switched"],
+                          third["switch_s"]), (False, False, 0.0))
+        s = usage.Session()
+        for e in events:
+            s.add(e)
+        v = s.view()
+        self.assertEqual((v["turns"]["of"], v["turns"]["waited"],
+                          v["turns"]["switches"]), (3, 2, 2))
+        self.assertAlmostEqual(v["turns"]["switch_s"], 1.94798, places=5)
+
+    def test_what_the_server_already_had_of_a_prompt_is_worked_out(self):
+        # release's n_tokens is the prompt and the reply less the last
+        # token, and "prompt eval" counts only what had to be read.
+        replies = [e for e in feed(TURNS)[0] if e["kind"] == "reply"]
+        self.assertEqual([(e["prompt_tokens"], e["prompt_cached"])
+                          for e in replies],
+                         [(123, 207491), (30, 47635), (33, 47727)])
+        self.assertEqual(feed(MTP_ON)[0][-2]["prompt_cached"],
+                         61154 - 1256 + 1 - 1046)
+        s = usage.Session()
+        for e in feed(TURNS)[0]:
+            s.add(e)
+        self.assertAlmostEqual(s.view()["cache"],
+                               302853.0 / (302853 + 186), places=6)
+
+    def test_a_slot_that_held_nothing_is_not_another_conversations(self):
+        start, = feed(FIRST_REQUEST)[0]
+        self.assertEqual((start["waited"], start["switched"],
+                          start["switch_s"]), (False, False, 0.0))
+
+    def test_part_of_what_the_slot_held_kept_is_a_switch_or_not(self):
+        # MTP_ON's request keeps 0.409 of what the slot held: another
+        # conversation's. Most of it kept is the same one going on.
+        self.assertTrue(feed(MTP_ON)[0][0]["switched"])
+        same = MTP_ON.replace("f_keep = 0.409", "f_keep = 0.874")
+        self.assertFalse(feed(same)[0][0]["switched"])
+
+    def test_a_build_that_does_not_say_what_the_slot_held_goes_by_the_time(self):
+        # Before b13494 the LRU line had no n_tokens: a swap shows as
+        # the time between the choice and the launch.
+        old = re.sub(r"select: (id .*LRU), n_tokens = \d+", r"get_availabl: \1",
+                     TURNS)
+        self.assertIn("get_availabl: id  0 | task -1 | selected slot by LRU, "
+                      "t_last", old)
+        first, second, _ = [e for e in feed(old)[0] if e["kind"] == "start"]
+        self.assertEqual((first["switched"], second["switched"]), (True, True))
+        quick = old.replace("34.11.629.841", "34.11.162.900")
+        self.assertFalse([e for e in feed(quick)[0]
+                          if e["kind"] == "start"][0]["switched"])
+
+    def test_a_log_that_does_not_say_how_the_slot_was_chosen(self):
+        # Then nothing is claimed: the dashboard leaves the line out.
+        events, _ = feed(MTP_OFF)
+        self.assertEqual((events[0]["waited"], events[0]["switched"],
+                          events[0]["switch_s"]), (None, None, None))
+        s = usage.Session()
+        for e in events:
+            s.add(e)
+        self.assertIsNone(s.view()["turns"])
+        # With the figures to work it out, the cache is still known.
+        self.assertAlmostEqual(s.view()["cache"],
+                               (8896 - 1042 + 1 - 3233) / (8896 - 1042 + 1.0))
 
     def test_a_long_prompt_reports_its_progress(self):
         events, clean = feed(PROMPT_LIVE)
@@ -331,13 +466,17 @@ class Lines(unittest.TestCase):
     def test_refusals_and_the_server_stopping_are_said(self):
         events, clean = feed(REFUSED + STOPPING)
         self.assertEqual(events, [])
-        self.assertEqual(clean, ["refused a request: wrong or missing API key",
+        self.assertEqual(clean, ["refused a request: wrong or no API key",
                                  "server stopping"])
 
     def test_the_clock_is_read_from_each_line(self):
         p = serverlog.Parser()
         p.feed(MTP_ON.splitlines()[-1], 0)
         self.assertAlmostEqual(p.elapsed, 311 * 60 + 52.971297, places=5)
+        # And by the dashboard, to say when a line was written.
+        self.assertAlmostEqual(serverlog.clock(MTP_ON.splitlines()[-1]),
+                               311 * 60 + 52.971297, places=5)
+        self.assertIsNone(serverlog.clock("no stamp on this line"))
 
 
 class Files(unittest.TestCase):
@@ -414,6 +553,29 @@ class Files(unittest.TestCase):
         self.assertEqual(s.view()["requests"], 1)
         self.assertEqual(s.view()["gen_tokens"], 1042)
         self.assertNotEqual(r.tail.source(), first)
+
+    def test_a_restart_forgets_whose_turn_it_was(self):
+        # Run statistics says "since the server started": the turns and
+        # the cache's share are the new run's alone, and a request the
+        # new server takes first did not wait for the old one's last.
+        self.write(STARTUP + later(TURNS, 0))
+        r = serverlog.Reader(self.path)
+        s = usage.Session()
+        for e in drain(r)[0]:
+            s.add(e)
+        self.assertEqual(s.view()["turns"]["switches"], 2)
+        self.assertGreater(s.view()["cache"], 0.99)
+        self.write(STARTUP.replace("0.00.273.851", "0.00.301.112") + MTP_OFF)
+        for e in drain(r)[0]:
+            s.add(e)
+        self.assertIsNone(s.view()["turns"])
+        self.assertAlmostEqual(s.view()["cache"],
+                               (8896 - 1042 + 1 - 3233) / (8896 - 1042 + 1.0))
+        self.write(STARTUP.replace("0.00.273.851", "0.00.311.112")
+                   + FIRST_REQUEST.replace("0.53.", "0.07."))
+        events = drain(r)[0]
+        start, = [e for e in events if e["kind"] == "start"]
+        self.assertEqual((start["waited"], start["switched"]), (False, False))
 
     def test_a_build_that_does_not_say_it_is_starting_starts_a_new_session(self):
         # kiln update changes the build, and b11669's log has no

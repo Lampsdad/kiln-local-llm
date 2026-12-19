@@ -1124,9 +1124,12 @@ DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
 # How capable each model is, for listing the smartest first (kiln tui's
 # Models; control.ranked). One published scale for all of them, read
 # and not estimated: the Artificial Analysis Progress Index v1, each
-# model at the highest reasoning setting its row gives, from the table
-# at https://artificialanalysis.ai/models/open-source/small on
-# 2026-12-18. It is the one index found that rates eight of these on
+# model at its highest-scoring effort level, from the table at
+# https://artificialanalysis.ai/models/open-source/small, read on
+# 2026-12-18 and again, all eleven figures here, on 2026-12-19. The
+# index fixes its scale by two models: o3-mini (high) is 220 and
+# GPT-5.5 (xhigh) is 320 (kiln tui says so: tui_app.EXPLAIN, which has
+# the date too). It is the one index found that rates eight of these on
 # one scale; Artificial Analysis's Intelligence Index (v5.1), which it
 # calls its main measure, had scored only three of them that day (Muse
 # Glimmer 1.5 31, Qwen4-35B-A3B 24, Inkling 2 Mini 19: the same order).

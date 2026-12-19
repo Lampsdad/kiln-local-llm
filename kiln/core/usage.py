@@ -12,7 +12,11 @@ past its line), so a reader can tell what it has already counted.
 
     run       a new server run began: the session starts again
     context   ctx: the context window the server opened, in tokens
-    start     task: a request began
+    start     task: a request began. waited (it had been waiting for
+              the server to finish another), switched (it belongs to
+              another conversation than the one the server had last)
+              and switch_s (the seconds changing over took): None
+              each where the engine does not say
     progress  task, phase "prompt" (done: 0..1, tokens, tps) or
               "gen" (tokens, tps over the last few seconds)
     reply     task, prompt_tokens, prompt_ms, gen_tokens, gen_ms,
@@ -20,7 +24,10 @@ past its line), so a reader can tell what it has already counted.
               None: rate() works them out), draft_accepted,
               draft_generated, draft_len (all three None without a
               draft model), ctx_used (None if unknown), cut_short (the
-              client gave up on it: the figures are as far as it got)
+              client gave up on it: the figures are as far as it got),
+              prompt_cached (tokens of the prompt the engine already
+              had and did not read again, so the prompt was
+              prompt_tokens + prompt_cached long; None if unknown)
     error     task, too_long (the prompt's tokens when it did not fit
               the window, else None)
     done      task, ctx_used: the request let go of the server
@@ -125,6 +132,18 @@ class Session:
         self.last = None          # the last reply
         self.last_draft = None    # the last reply with draft figures
         self.live = None          # the request running now, if any
+        # Several conversations taking turns. Of the requests whose
+        # start said so (turns), how many had waited and how many were
+        # another conversation's, and the time the changes took; of the
+        # prompts whose reply said so, the tokens there were and the
+        # tokens the engine already had. For this run only: all time
+        # (COUNTED) does not keep them.
+        self.turns = 0
+        self.waited = 0
+        self.switches = 0
+        self.switch_s = 0.0
+        self.prompt_seen = 0
+        self.prompt_cached = 0
 
     def add(self, e):
         kind = e["kind"]
@@ -135,12 +154,20 @@ class Session:
         elif kind == "start":
             self.live = {"task": e["task"], "phase": "prompt", "done": 0.0,
                          "tokens": 0, "tps": 0.0}
+            if e.get("waited") is not None:
+                self.turns += 1
+                self.waited += bool(e["waited"])
+                self.switches += bool(e.get("switched"))
+                self.switch_s += e.get("switch_s") or 0.0
         elif kind == "progress":
             self.live = {k: v for k, v in e.items() if k not in ("kind", "at")}
         elif kind == "reply":
             self.requests += 1
             self.prompt_tokens += e["prompt_tokens"]
             self.gen_tokens += e["gen_tokens"]
+            if e.get("prompt_cached") is not None:
+                self.prompt_seen += e["prompt_tokens"] + e["prompt_cached"]
+                self.prompt_cached += e["prompt_cached"]
             # Counted, but not the last reply: one cut short has no
             # first-token time, and its speeds are its last live line's.
             if e.get("cut_short"):
@@ -168,7 +195,15 @@ class Session:
                "ctx_max": self.ctx_max, "ctx_used": self.ctx_used,
                "recent": list(self.recent),
                "live": dict(self.live) if self.live else None,
-               "last": None, "draft": None}
+               "last": None, "draft": None,
+               # None where the engine's record does not say (turns).
+               "turns": None, "cache": None}
+        if self.turns:
+            out["turns"] = {"of": self.turns, "waited": self.waited,
+                            "switches": self.switches,
+                            "switch_s": self.switch_s}
+        if self.prompt_seen:
+            out["cache"] = self.prompt_cached * 1.0 / self.prompt_seen
         if last:
             out["last"] = {
                 "gen_tps": gen_tps(last),

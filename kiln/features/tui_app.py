@@ -110,6 +110,9 @@ LIVE_STALE = 15.0
 PROMPT_STEP = 4096
 PROMPT_QUIET = 120.0
 PROMPT_QUIET_MOST = 300.0
+# Under Run statistics, beside Activity: what the numbers are of, and
+# the key that says what each means.
+STATS_NOTE = "since the server started  ·  e explains"
 # The views of Activity while a model serves, and what a hint calls them.
 DASH_VIEWS = ("dash", "stats", "srvlog")
 VIEW_NAMES = {"dash": "dashboard", "stats": "stats", "srvlog": "server log",
@@ -275,26 +278,57 @@ def speed_view(m, s):
     return title, "Not measured: it needs a newer llama.cpp first.", ""
 
 
-class Activity(Vertical):
-    """The Activity panel. Textual resizes it, after layout, when a
-    panel above it changes height: the moment to size the Models list
-    again. A terminal resize that leaves it at its min-height does not,
-    so the app's resize handler asks too (RESIZE_SETTLE)."""
+class Bottom(Horizontal):
+    """The row under the Models list: Activity and, while a model
+    serves, Run statistics beside it. Textual resizes it, after layout,
+    when a panel above it changes height: the moment to size the Models
+    list again. A terminal resize that leaves it at its min-height does
+    not, so the app's resize handler asks too (RESIZE_SETTLE)."""
 
     def on_resize(self, event):
         self.app.fit_models()
         self.app.show_stats()       # as many of its lines as now fit
 
 
-MODEL_COLUMNS = ("", "Model", "On disk", "Context", "Score", "Notes")
+# The Models list's columns. The last is the notes again, without those
+# a mark or the label already makes (model_columns).
+MODEL_COLUMNS = ("", "Model", "On disk", "Context", "Intelligence", "Notes",
+                 "Notes")
+
+# Under the Models list: what its order is and whose the Intelligence
+# column's numbers are (hardware.INTELLIGENCE has the source and the day
+# it was read; EXPLAIN says it in the app).
+MODELS_SCORED = "Intelligence: Artificial Analysis Progress Index"
+MODELS_EXPLAIN = "e explains"
+
+
+def models_note(fitted, scored, room):
+    """The Models list's subtitle, in room cells: the most of the order
+    ("what this machine runs, smartest first"; without a card to fit
+    them to, "smartest first"), what the Intelligence column is, where
+    it is drawn, and the key that explains both."""
+    order = ["what this machine runs, smartest first"] if fitted else []
+    order.append("smartest first")
+    whose = [MODELS_SCORED] if scored else []
+    for first in order:
+        for parts in ([first] + whose + [MODELS_EXPLAIN],
+                      [first] + whose, [first, MODELS_EXPLAIN]):
+            text = "  \u00b7  ".join(parts)
+            if len(text) <= room:
+                return text
+    return order[-1]
 
 
 def model_columns(rows, width, narrow):
     """Which of the Models list's columns to draw in a terminal `width`
-    cells wide, as indexes into MODEL_COLUMNS. All six where they fit.
-    Where they do not, Score goes: the order already says it, and the
-    notes say what nothing else does. On a narrow terminal, the first
-    four, as before there was a Score."""
+    cells wide, as indexes into MODEL_COLUMNS. The first six where they
+    fit. Where they do not, the notes lose what the row says anyway
+    (column 6: "best fit" has its star, "your default" its diamond,
+    "abliterated" is in the label) before Intelligence gives way: it is
+    what the list is in order of. Where even those do not fit,
+    Intelligence goes and the notes stay whole: the order still says
+    it, and they say what nothing else does. On a narrow terminal, the
+    first four, as before there was an Intelligence column."""
     if narrow:
         return [0, 1, 2, 3]
 
@@ -304,8 +338,10 @@ def model_columns(rows, width, narrow):
                    + 2 for i in cols)
     # The panel's margin and border, and the scrollbar a long list has.
     room = width - 6
-    return ([0, 1, 2, 3, 4, 5] if need(range(6)) <= room
-            else [0, 1, 2, 3, 5])
+    for cols in ([0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 6]):
+        if need(cols) <= room:
+            return cols
+    return [0, 1, 2, 3, 5]
 
 
 class ModelTable(DataTable):
@@ -435,14 +471,17 @@ def uptime(seconds):
     return "%d s" % s
 
 
-def gpu_text(g):
-    """The GPU line from hardware.gpu_now's dict, with only what the
-    card reported; "" when there is nothing."""
+def gpu_parts(g):
+    """What the GPU line says, from hardware.gpu_now's dict, with only
+    what the card reported: its load, the memory in use (of how much),
+    its power and its temperature. [] when there is nothing."""
     if not g:
-        return ""
+        return []
     parts = []
+    if "util" in g:
+        parts.append("%.0f%%" % g["util"])
     if "used_mib" in g:
-        vram = "VRAM %.1f" % (g["used_mib"] / 1024)
+        vram = "%.1f" % (g["used_mib"] / 1024)
         if "total_mib" in g:
             vram += "/%.0f" % (g["total_mib"] / 1024)
         parts.append(vram + " GB")
@@ -450,9 +489,53 @@ def gpu_text(g):
         parts.append("%.0f W" % g["watts"])
     if "temp" in g:
         parts.append("%.0f°C" % g["temp"])
-    if "util" in g:
-        return " · ".join(["GPU %.0f%%" % g["util"]] + parts)
-    return "GPU  " + " · ".join(parts) if parts else ""
+    return parts
+
+
+def joined(parts, room=None):
+    """parts with " · " between them. In room cells, where a room is
+    given: the last of them are left out until the rest fit, so a line
+    says what matters most first."""
+    parts = [p for p in parts if p]
+    while room is not None and len(parts) > 1 \
+            and len(" · ".join(parts)) > room:
+        parts.pop()
+    return " · ".join(parts)
+
+
+def seconds(s):
+    """"0.5 s" and "9.9 s", then as uptime says it: "57 s", "2 m"."""
+    return "%.1f s" % s if s < 9.95 else uptime(s)
+
+
+def count(n, what):
+    """"1 request", "41 requests", "1.2k requests"."""
+    return "%s %s%s" % (compact(n), what, "" if n == 1 else "s")
+
+
+def spark_text(recent, room=None):
+    """What the Speed line says: a bar for each of the last replies,
+    oldest first, then the slowest and the fastest of them and how many
+    they are, in room cells where a room is given. The bars alone were
+    read as noise: the figures are what say they are speeds, and the
+    count that each is a reply. Short of room it shows fewer replies
+    before it drops the count, and drops the count before it shows
+    fewer than SPARK_MIN."""
+    def text(values, counted):
+        low, high = speed(min(values)), speed(max(values))
+        out = "%s  %s t/s" % (sparkline(values),
+                              low if low == high else low + "–" + high)
+        if counted:
+            out += " · last %s" % ("reply" if len(values) == 1
+                                   else "%d replies" % len(values))
+        return out
+    if room is None or len(text(recent, True)) <= room:
+        return text(recent, True)
+    for counted, least in ((True, SPARK_MIN), (False, 1)):
+        for n in range(len(recent), least - 1, -1):
+            if len(text(recent[-n:], counted)) <= room:
+                return text(recent[-n:], counted)
+    return text(recent[-1:], False)
 
 
 def live_now(snap, now):
@@ -485,84 +568,115 @@ def live_text(snap, now=None):
     return text
 
 
-# What gives way first when Activity is too short for every line of the
-# numbers: the lowest of these. The rule, which holds no number, goes
-# first, then the all-time line and then the GPU's, so the speeds stay.
-# What the server is doing now, and the session's counts and context,
-# go last.
-KEEP = {"reading": 12, "now": 11, "requests": 10, "context": 9,
-        "session": 8, "spark": 7, "prompt": 6, "mtp": 5, "gpu": 4,
-        "alltime": 3, "rule": 1}
+# Run statistics' label column: its longest label and a space.
+LABEL = len("All time") + 1
+# The fewest replies the Speed line shows before it gives up saying how
+# many they are (spark_text).
+SPARK_MIN = 8
+
+# What gives way first when Run statistics is too short for every line:
+# the lowest of these. The all-time line goes first, then the GPU's, so
+# the speeds stay. What the server is doing now, and the session's
+# counts and context, go last.
+KEEP = {"reading": 14, "now": 13, "session": 12, "context": 11,
+        "tokens": 10, "spark": 9, "prompt": 8, "agents": 7, "cache": 6,
+        "mtp": 5, "gpu": 4, "alltime": 3}
 
 
-def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP"):
-    """The dashboard's numbers, as lines of text, at most rows of them
-    (see KEEP). Numbers only: nothing from a prompt or a reply, so the
-    screen can be shared. ctx_max is the window the Server panel shows;
-    the log's own figure stands in when the server has not said. draft
-    is what the served model's draft model is called."""
+def agents_parts(turns):
+    """What the Agents line says, from the session's turns. [] until
+    two conversations have shared the server: one switch is a new
+    conversation begun, and says nothing of sharing. A second is one
+    coming back, and a request that waited had another in its way."""
+    if not turns or not (turns["switches"] > 1 or turns["waited"]):
+        return []
+    said = []
+    if turns["switches"]:
+        said.append("%s %s, %s" % (
+            compact(turns["switches"]),
+            "switch" if turns["switches"] == 1 else "switches",
+            seconds(turns["switch_s"])))
+    if turns["waited"]:
+        said.append("%s waited" % compact(turns["waited"]))
+    return said
+
+
+def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
+               width=None):
+    """Run statistics, as lines of text: what each line is of, then
+    what it says, as the side panels lay out theirs. At most rows of
+    them (see KEEP), each fitted to width cells where a width is given
+    (joined, spark_text): the panel is as narrow as 42. Numbers only:
+    nothing from a prompt or a reply, so the screen can be shared.
+    ctx_max is the window the Server panel shows; the log's own figure
+    stands in when the server has not said. draft is what the served
+    model's draft model is called. EXPLAIN says what each line means,
+    in the app (e)."""
     now = time.time() if now is None else now
     s = snap["session"]
     lines = []
+    room = None if width is None else width - LABEL
 
-    def line(what, *parts):
+    def line(what, label, *parts):
         t = Text(no_wrap=True, overflow="ellipsis")
+        t.append(label.ljust(LABEL))
         for text, style in parts:
             t.append(text, style)
         lines.append((KEEP[what], t))
 
     if not snap["caught_up"]:
-        line("reading", ("READING server.log", "bold"),
-             ("  %.0f%%" % (100 * snap["read"]), ""))
+        line("reading", "Log", ("reading server.log  %.0f%%"
+                                % (100 * snap["read"]), "bold"))
     live, last = live_now(snap, now), s["last"]
     if live and live["phase"] == "gen":
-        line("now", ("GENERATING", "bold"),
-             ("   ▶ %s t/s" % speed(live["tps"]), "bold"))
+        line("now", "Now", ("writing a reply  ▶ %s t/s"
+                            % speed(live["tps"]), "bold"))
     elif live:
         pct = "  %.0f%%" % (100 * live["done"]) if live.get("done") else ""
-        line("now", ("READING THE PROMPT" + pct, "bold"))
+        line("now", "Now", ("reading the prompt" + pct, "bold"))
     elif last:
-        line("now", ("IDLE", "bold"),
-             ("   last reply %s t/s" % speed(last["gen_tps"]), ""))
+        line("now", "Now", ("idle", "bold"),
+             (" · last reply %s t/s" % speed(last["gen_tps"]), ""))
     else:
-        line("now", ("WAITING FOR A REQUEST", "bold"))
+        line("now", "Now", ("waiting for a request", "bold"))
     if s["recent"]:
-        n = len(s["recent"])
-        line("spark", (sparkline(s["recent"]), ""),
-             ("  last %d %s" % (n, "reply" if n == 1 else "replies"), "dim"))
+        line("spark", "Speed", (spark_text(s["recent"], room), ""))
     if last:
-        line("prompt", ("prompt %s t/s · first token %.1f s"
-                        % (compact(last["prompt_tps"]),
-                           last["first_token_s"]), ""))
+        line("prompt", "Prompt", (joined(
+            ["%s t/s" % compact(last["prompt_tps"]),
+             "first token %.1f s" % last["first_token_s"]], room), ""))
+    if s.get("cache") is not None:
+        line("cache", "Cache", ("%.0f%% of prompt tokens reused"
+                                % (100 * s["cache"]), ""))
     if s["draft"]:
-        line("mtp", ("%s accepted %.0f%%  (avg len %.1f)"
-                     % (draft, 100 * s["draft"]["accepted"],
-                        s["draft"]["mean_len"]), ""))
-    line("rule", ("─" * 30, "dim"))
-    head = [("SESSION", "bold")]
-    if snap["started"]:
-        head.append(("   up " + uptime(now - snap["started"]), ""))
-    if s["errors"]:
-        # Here rather than on the requests line, which is full.
-        head.append(("   %s failed" % compact(s["errors"]), ""))
-    line("session", *head)
-    line("requests", ("requests %s · in %s · out %s" % (
-        compact(s["requests"]), compact(s["prompt_tokens"]),
-        compact(s["gen_tokens"])), ""))
+        line("mtp", draft, (joined(
+            ["%.0f%% kept" % (100 * s["draft"]["accepted"]),
+             "avg %.1f tokens" % s["draft"]["mean_len"]], room), ""))
+    agents = agents_parts(s.get("turns"))
+    if agents:
+        line("agents", "Agents", (joined(agents, room), ""))
+    # The time it has been up goes first when the line is too long.
+    line("session", "Session", (joined(
+        [count(s["requests"], "request"),
+         "%s failed" % compact(s["errors"]) if s["errors"] else "",
+         "up " + uptime(now - snap["started"]) if snap["started"] else ""],
+        room), ""))
+    line("tokens", "Tokens", ("%s in · %s out" % (
+        compact(s["prompt_tokens"]), compact(s["gen_tokens"])), ""))
     top = ctx_max or s["ctx_max"]
     if top:
-        line("context", ("CONTEXT ", "bold"), (meter(s["ctx_used"], top), ""),
-             ("  %s / %s" % (compact(s["ctx_used"]), compact(top)), ""))
+        line("context", "Context", (meter(s["ctx_used"], top), ""),
+             ("  %s of %s" % (compact(s["ctx_used"]), compact(top)), ""))
     elif s["ctx_used"]:
-        line("context", ("CONTEXT ", "bold"),
-             ("%s used" % compact(s["ctx_used"]), ""))
-    g = gpu_text(gpu)
+        line("context", "Context", ("%s used" % compact(s["ctx_used"]), ""))
+    g = gpu_parts(gpu)
     if g:
-        line("gpu", (g, ""))
+        line("gpu", "GPU", (joined(g, room), ""))
     a = snap["alltime"]
-    line("alltime", ("all time requests %s · in %s · out %s"
-                     % (compact(a["requests"]), compact(a["prompt_tokens"]),
-                        compact(a["gen_tokens"])), "dim"))
+    line("alltime", "All time", (joined(
+        [count(a["requests"], "request"),
+         "%s in" % compact(a["prompt_tokens"]),
+         "%s out" % compact(a["gen_tokens"])], room), "dim"))
     if rows is not None and len(lines) > rows:
         cut = sorted(range(len(lines)), key=lambda i: lines[i][0])
         gone = set(cut[:len(lines) - max(rows, 0)])
@@ -570,11 +684,35 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP"):
     return [t for _, t in lines]
 
 
+def feed_line(entry, started):
+    """One line of the readable log: when it happened, what happened
+    and, for a thing that happened several times running, how many.
+    entry is Watch's (stamp, seconds into the run, text, count)."""
+    stamp, elapsed, text, count = entry
+    if count > 1:
+        text += "  ×%d" % count
+    if stamp is None and started is not None and elapsed is not None:
+        stamp = clock_time(started + elapsed)
+    return "%s  %s" % (stamp, text) if stamp else text
+
+
+def clock_time(when):
+    return time.strftime("%H:%M", time.localtime(when))
+
+
 class Watch:
     """The dashboard's reading of server.log: the llama.cpp reader, the
     session and all-time totals it adds up, and the last LOG_TAIL lines
     of the log, readable and raw. step() runs in a worker thread; the
-    lock keeps quitting's stop() from landing in the middle of one."""
+    lock keeps quitting's stop() from landing in the middle of one.
+
+    A readable line is kept as [stamp, seconds into the run, text,
+    count] (feed_line draws it). The same text again is the same line
+    once more, counted: a client with the wrong key asks every few
+    seconds, and its refusals are one line, not a screenful. The time
+    of day is worked out when the line is drawn, from when the run
+    began, which is only known once the log has been read to its end;
+    a run that is over keeps the times it was given (stamp)."""
 
     def __init__(self, log_path, usage_path):
         self.reader = serverlog.Reader(log_path)
@@ -588,26 +726,43 @@ class Watch:
         self.offset = self.size = 0
 
     def step(self):
-        """Read one chunk: (new readable lines, new raw lines, more)."""
+        """Read one chunk: (readable lines added, whether one already
+        kept was counted again, new raw lines, more)."""
         with self.lock:
             if self.stopped:
-                return [], [], False
+                return 0, False, [], False
+            before = self.reader.started
             b = self.reader.read()
             for e in b.events:
                 self.session.add(e)
                 self.alltime.add(b.source, e)
-            clean, raw = [], []
+            if any(e["kind"] == "run" for e in b.events):
+                # The lines above are another run's: their clock is not
+                # this one's, so they keep the times they had.
+                for entry in self.clean:
+                    if entry[0] is None and entry[1] is not None:
+                        entry[0] = (clock_time(before + entry[1])
+                                    if before is not None else "")
+                    entry[1] = None
+            added, again, raw = 0, False, []
             for line, readable in b.lines:
                 raw.append(line)
-                if readable is not None:
-                    clean.append(readable)
+                if readable is None:
+                    continue
+                at = serverlog.clock(line)
+                last = self.clean[-1] if self.clean else None
+                if last and last[2] == readable and last[1] is not None:
+                    last[1], last[3] = at, last[3] + 1
+                    again = again or not added
+                else:
+                    self.clean.append([None, at, readable, 1])
+                    added += 1
             self.raw.extend(raw)
-            self.clean.extend(clean)
             self.caught_up = not b.more
             self.offset, self.size = b.offset, b.size
             if self.alltime.due():
                 self.alltime.save()
-            return clean, raw, b.more
+            return added, again, raw, b.more
 
     def snapshot(self):
         with self.lock:
@@ -618,9 +773,18 @@ class Watch:
                     "caught_up": self.caught_up,
                     "read": self.offset * 1.0 / self.size if self.size else 1.0}
 
-    def lines(self, raw):
+    def lines(self):
+        """The log's tail as llama-server wrote it."""
         with self.lock:
-            return list(self.raw if raw else self.clean)
+            return list(self.raw)
+
+    def feed(self):
+        """The log's tail, readable, and whether this run's lines have
+        their time of day yet."""
+        with self.lock:
+            started = self.reader.started
+            return ([feed_line(entry, started) for entry in self.clean],
+                    started is not None)
 
     def notes(self):
         """What the front end should say once: the file could not be
@@ -717,6 +881,8 @@ On the main screen
              dashboard (its log or its numbers on a narrow
              terminal), or the last job's output
   v        the dashboard's server log as written, or cleaned up
+  e        explain every line of Run statistics, and the Models
+             list's Intelligence column
   q        quit -- a running model keeps serving
 
 In the Models list
@@ -732,6 +898,75 @@ On the benchmark screen
   p        copy the results as a markdown table
   escape   back
 """
+
+
+# What the Models list and Run statistics say, line by line (e). %s is
+# what the served model's draft model is called: its line is labelled
+# with it.
+EXPLAIN = """\
+Run statistics
+  Counted from llama.cpp's own log since the server started.
+  Numbers only: nothing from a prompt or a reply is shown.
+
+  Now       what the server is doing: reading a prompt, writing
+              a reply (and how fast so far), or idle
+  Speed     one bar for each of the last replies, oldest on the
+              left, as tall as its speed beside the fastest.
+              Then the slowest and the fastest of them, in
+              tokens a second
+  Prompt    the last request: how fast its prompt was read, in
+              tokens a second, and how long before the reply's
+              first token
+  Cache     how much of every prompt the server still had from
+              the request before and did not read again. Low
+              means conversations keep pushing each other out
+  %-8s  how many of the draft model's guessed tokens the
+              model kept, and how many it kept at a time. More
+              kept is faster; the reply is the same either way
+  Agents    kiln runs one conversation at a time, so an agent
+              and its subagents, or two apps, take turns.
+              switches: requests from another conversation than
+              the one before, and the time changing over took
+              in all. waited: requests that arrived while
+              another was running. The log does not say which
+              app or subagent a request is from, so this is all
+              that can be counted. Subagents do not make a local
+              model faster: they keep the main conversation
+              short. Shown once two conversations have shared
+              the server
+  Session   requests answered since the server started, any
+              that failed, and how long it has been up
+  Tokens    read (in) and written (out) since the server started
+  Context   the conversation the server holds now, against the
+              model's window
+  GPU       the card now: load, memory in use, power,
+              temperature
+  All time  every run on this machine
+
+Models
+  \u25cf  being served    \u25c6  your default
+  \u2605  kiln's pick for this card
+  On disk   the quant that is downloaded, or "no"
+  Context   the window this machine can give the model
+  Intelligence
+            the model's score on the Artificial Analysis Progress
+              Index v1 (artificialanalysis.ai, read 2026-12-19):
+              one estimate of general capability from many
+              evaluations, on a scale where o3-mini (high) is
+              220 and GPT-5.5 (xhigh) is 320. Higher is smarter.
+              It is the full model at its best-scoring setting:
+              a smaller quant loses a little that the number
+              does not show. An abliterated build shows its base
+              model's score. "unrated": not on their list.
+              It is not their 0-100 Intelligence Index, which
+              has rated only three of these models.
+              The list is in this order, among the models this
+              machine runs
+"""
+
+
+def explain_text(draft="MTP"):
+    return EXPLAIN % draft
 
 
 # The main screen's entries for each feature's keys (features.py
@@ -766,16 +1001,21 @@ class Help(ModalScreen):
     #help {
         width: 72; max-width: 95%; height: auto; max-height: 90%;
         border: thick $primary; background: $surface; padding: 1 2;
+        scrollbar-size-vertical: 1;
     }
+    #help-text { height: auto; }
     """
-    BINDINGS = [Binding("escape,q,question_mark", "close", "Close")]
+    BINDINGS = [Binding("escape,q,question_mark,e", "close", "Close")]
 
     def __init__(self, text=HELP):
         super().__init__()
         self.text = text
 
     def compose(self) -> ComposeResult:
-        yield Static(plain(self.text), id="help")
+        # It scrolls (arrows, page up and down, the wheel): on a short
+        # terminal the text is longer than the screen.
+        with VerticalScroll(id="help"):
+            yield Static(plain(self.text), id="help-text")
 
     def action_close(self):
         self.dismiss(None)
@@ -1315,8 +1555,10 @@ class KilnApp(App):
     VERTICAL_BREAKPOINTS = [(0, "-short"), (34, "-tall")]
     CSS = """
     /* The panels' frame. First, so that a rule below can change it. */
-    #server, #machine, #models, #speed, #activity, #bench-pick, #bench-out,
-    #bench-log { border: round $secondary; border-title-color: $primary; }
+    #server, #machine, #models, #speed, #activity, #stats, #bench-pick,
+    #bench-out, #bench-log {
+        border: round $secondary; border-title-color: $primary;
+    }
     Screen { background: $background; }
     #next {
         height: auto; margin: 1 1 0 1; padding: 0 1;
@@ -1336,38 +1578,40 @@ class KilnApp(App):
     }
     #models:focus { border: round $primary; }
     #speed { height: auto; padding: 0 1; margin: 1 1 0 1; }
-    #activity {
-        height: 1fr; min-height: 6; margin: 1 1 0 1;
-    }
+    #bottom { height: 1fr; min-height: 6; }
+    #activity { width: 1fr; height: 1fr; margin: 1 1 0 1; }
     #log { height: 1fr; background: $surface; overflow-x: hidden; }
     #live { height: 1; color: $text-muted; }
-    /* The dashboard, while a model serves: the server log on the left,
-       the numbers on the right; on a narrow terminal, one of the two. */
-    #dash { display: none; height: 1fr; }
-    #activity.-dash #dash { display: block; }
-    #activity.-dash #log, #activity.-dash #live { display: none; }
-    #srv { width: 1fr; height: 1fr; }
+    /* The dashboard, while a model serves: Activity holds the server's
+       log and Run statistics, a panel of its own beside it, the
+       numbers; on a narrow terminal, one of the two. Half each. The log
+       says what happened to the server and the numbers say what its
+       requests cost, neither repeating the other. */
+    #srv { display: none; height: 1fr; }
     #srvlog { height: 1fr; background: $surface; overflow-x: hidden; }
     #srvlive { height: 1; color: $text-muted; }
-    /* Half each. The log says what happened to the server and the
-       numbers say what its requests cost, neither repeating the other. */
     #stats {
-        width: 1fr; height: 1fr; padding: 0 1;
-        border-left: solid $secondary;
+        display: none; width: 1fr; height: 1fr; padding: 0 1;
+        margin: 1 1 0 0;
     }
-    #activity.-stats #srv { display: none; }
-    #activity.-stats #stats { width: 1fr; border-left: none; }
-    #activity.-srvlog #stats { display: none; }
+    #bottom.-dash #srv, #bottom.-dash #stats { display: block; }
+    #bottom.-dash #log, #bottom.-dash #live { display: none; }
+    #bottom.-stats #activity { display: none; }
+    /* Whole margins only: margin-left alone zeroes the other sides. */
+    #bottom.-stats #stats { margin: 1 1 0 1; }
+    #bottom.-srvlog #stats { display: none; }
     Screen.-narrow #machine { display: none; }
     Screen.-narrow #server { margin: 1 1 0 1; }
     /* 24 rows has no room for gaps between panels. */
     Screen.-short #next, Screen.-short #machine, Screen.-short #models,
     Screen.-short #activity, Screen.-short #bench-pick,
-    Screen.-short #bench-out, Screen.-short #bench-log { margin: 0 1; }
+    Screen.-short #bench-out, Screen.-short #bench-log,
+    Screen.-short #bottom.-stats #stats { margin: 0 1; }
+    Screen.-short #stats { margin: 0 1 0 0; }
     Screen.-short #server { margin: 0 0 0 1; }
     Screen.-short.-narrow #server { margin: 0 1; }
     Screen.-short #step, Screen.-short #progress { margin: 0 2; }
-    Screen.-short #activity { min-height: 4; }
+    Screen.-short #bottom { min-height: 4; }
 
     #bench { height: 1fr; scrollbar-size-vertical: 1; }
     #bench-intro { margin: 1 2 0 2; color: $text-muted; }
@@ -1427,6 +1671,7 @@ class KilnApp(App):
         # While a model serves; Activity's bottom edge names them.
         Binding("a", "activity_view", "Activity view", show=False),
         Binding("v", "raw_log", "Raw log", show=False),
+        Binding("e", "explain", "Explain", show=False),
         Binding("question_mark", "help", "Help"),
         Binding("q", "quit", "Quit"),
     ]
@@ -1479,6 +1724,7 @@ class KilnApp(App):
         self._reading = False
         self._gpu_busy = False
         self._usage_said = set()
+        self._feed_timed = False    # the readable log has its times
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -1488,14 +1734,14 @@ class KilnApp(App):
             yield Static(id="machine")
         yield ModelTable(id="models", cursor_type="row")
         yield Static(id="speed")
-        with Activity(id="activity"):
-            yield log_view(id="log", max_lines=5000)
-            yield Static(id="live")
-            with Horizontal(id="dash"):
+        with Bottom(id="bottom"):
+            with Vertical(id="activity"):
+                yield log_view(id="log", max_lines=5000)
+                yield Static(id="live")
                 with Vertical(id="srv"):
                     yield log_view(id="srvlog", max_lines=LOG_TAIL)
                     yield Static(id="srvlive")
-                yield Static(id="stats")
+            yield Static(id="stats")
         yield Footer()
 
     def on_mount(self):
@@ -1507,6 +1753,7 @@ class KilnApp(App):
             "Models  \u00b7  f makes one your default")
         self.query_one("#speed").border_title = "Estimated speed"
         self.query_one("#activity").border_title = "Activity"
+        self.query_one("#stats").border_title = "Run statistics"
         self.term_width = self.size.width
         self.narrow = self.term_width < NARROW
         self.query_one("#models", DataTable).focus()
@@ -1681,14 +1928,19 @@ class KilnApp(App):
                 else:
                     ctx = ("does not fit" if s["machine"]["vram_mib"]
                            else "-")
-            notes = []
+            # notes, and those of them the row says in no other way.
+            notes, only = [], []
             if m["uncensored"]:
                 notes.append("abliterated")
+                if "abliterated" not in m["label"].lower():
+                    only.append("abliterated")
             if m["third_party"]:
                 # Its label says distill; the Score column has to fit.
                 notes.append("third-party")
+                only.append("third-party")
             if not m["vision"]:
                 notes.append("text only")
+                only.append("text only")
             # "unrated" is why a model sits under ones it may well be
             # better than: nobody has scored it.
             score = m.get("intelligence")
@@ -1696,21 +1948,22 @@ class KilnApp(App):
             # top row, and this install cannot start it as it is.
             if (m["quant"] or m["get"]) and control.too_old(s["llama"], m):
                 notes.append("needs llama.cpp b%d+" % m["min_build"])
+                only.append(notes[-1])
             if not m["quant"] and m["get"]:
                 if m["get"].get("below_min"):
                     notes.append("short window")
+                    only.append("short window")
                 if m["get"].get("below_quality"):
                     notes.append("low-bit quant")
+                    only.append("low-bit quant")
             if m["recommended"]:
-                notes.append("best fit")
+                notes.append("best fit")        # its star says so
             if own == m["id"]:
-                notes.append("your default")
+                notes.append("your default")    # and its diamond
             cells = (" ".join(marks), m["label"], disk, ctx,
                      "unrated" if score is None else str(score),
-                     ", ".join(notes))
+                     ", ".join(notes), ", ".join(only))
             rows.append((m["id"], cells))
-        # The score and the notes give way first: the order, the label
-        # and the marks carry most of what they say.
         cols = model_columns([c for _, c in rows], self.term_width,
                              self.narrow)
         rows = [(mid, tuple(c[i] for i in cols)) for mid, c in rows]
@@ -1724,13 +1977,9 @@ class KilnApp(App):
             and table.cursor_row < len(self.row_ids)) else None
         table.clear(columns=True)
         table.add_columns(*[MODEL_COLUMNS[i] for i in cols])
-        # Says what the order is and, beside a Score column, whose the
-        # score: hardware.py has the source and the day it was read.
-        table.border_subtitle = (
-            "smartest first" if not s["machine"]["vram_mib"]
-            else "what this machine runs, smartest first" + (
-                "  ·  score: Artificial Analysis Progress Index"
-                if 4 in cols else ""))
+        # The border's corners and a cell each side of the text.
+        table.border_subtitle = models_note(
+            bool(s["machine"]["vram_mib"]), 4 in cols, self.term_width - 8)
         self.row_ids = []
         for mid, cells in rows:
             table.add_row(*[cell(c) for c in cells], key=mid)
@@ -1754,7 +2003,7 @@ class KilnApp(App):
         answer is the same, so it settles in one step."""
         try:
             table = self.query_one("#models", DataTable)
-            act = self.query_one("#activity")
+            act = self.query_one("#bottom")
         except NoMatches:   # quitting
             return
         if not act.outer_size.height:
@@ -2018,11 +2267,11 @@ class KilnApp(App):
         return views
 
     def show_activity(self):
-        """Lay Activity out for the view asked for, or the nearest one
-        there is: the job's log, the split dashboard, or on a narrow
-        terminal its numbers or its log."""
+        """Lay the bottom row out for the view asked for, or the nearest
+        one there is: the job's log, the dashboard's two panels, or on a
+        narrow terminal its numbers or its log."""
         try:
-            box = self.query_one("#activity")
+            box = self.query_one("#bottom")
         except NoMatches:
             return
         views = self.activity_views()
@@ -2047,9 +2296,12 @@ class KilnApp(App):
 
     def label_activity(self):
         """Activity's edges: what it shows on top, its state and the
-        keys that change it underneath."""
+        keys that change it underneath. Run statistics has the same
+        underneath when it is shown alone, and beside Activity says
+        what its numbers are of."""
         try:
             box = self.query_one("#activity")
+            stats = self.query_one("#stats")
         except NoMatches:
             return
         views = self.activity_views()
@@ -2066,8 +2318,9 @@ class KilnApp(App):
             box.border_title = Text("Activity  ·  " + self.job_title
                                     if self.job_title else "Activity")
             state = self.job_state
-        box.border_subtitle = Text("  ·  ".join([x for x in [state] + hints
-                                                 if x]))
+        under = Text("  ·  ".join([x for x in [state] + hints if x]))
+        box.border_subtitle = under
+        stats.border_subtitle = under if self.shown == "stats" else STATS_NOTE
 
     def serving_label(self):
         """What serves, for Activity's title: "Qwen4-35B-A3B Q4_K", or
@@ -2092,17 +2345,20 @@ class KilnApp(App):
         try:
             more = True
             while more and not self.watch.stopped:
-                got = {"clean": deque(maxlen=LOG_TAIL), "n_clean": 0,
+                got = {"added": 0, "again": False,
                        "raw": deque(maxlen=LOG_TAIL), "n_raw": 0}
                 for _ in range(CHUNKS_PER_UPDATE):
-                    clean, raw, more = self.watch.step()
-                    got["clean"].extend(clean)
+                    added, again, raw, more = self.watch.step()
+                    # A line counted again is one on screen only if it
+                    # was there before this update began.
+                    got["again"] = got["again"] or (again and not got["added"])
+                    got["added"] += added
                     got["raw"].extend(raw)
-                    got["n_clean"] += len(clean)
                     got["n_raw"] += len(raw)
                     if not more:
                         break
                 got["snap"] = self.watch.snapshot()
+                got["feed"], got["timed"] = self.watch.feed()
                 got["notes"] = self.watch.notes()
                 try:
                     self.call_from_thread(self.show_usage, got)
@@ -2117,10 +2373,21 @@ class KilnApp(App):
         except NoMatches:
             return      # quitting
         self.usage = got["snap"]
-        mode = "raw" if self.raw_log else "clean"
-        new = got[mode]
-        if got["n_" + mode] > len(new):
-            log.clear()     # more than the log keeps: the last of it
+        if self.raw_log:
+            new = got["raw"]
+            if got["n_raw"] > len(new):
+                log.clear()     # more than the log keeps: the last of it
+        else:
+            # The readable log is written again from its first line when
+            # one already on screen has changed: counted once more, or
+            # given its time of day now that the run's start is known.
+            feed, timed = got["feed"], got["timed"]
+            new = feed[len(feed) - got["added"]:] if got["added"] else []
+            if (got["again"] or got["added"] > len(feed)
+                    or (timed and not self._feed_timed and feed)):
+                log.clear()
+                new = feed
+            self._feed_timed = timed
         key = server.read_key() if new else ""
         for line in new:
             say(log, redact(line, key))
@@ -2140,15 +2407,13 @@ class KilnApp(App):
         except NoMatches:
             return
         srv = (self.status or {}).get("server") or {}
-        # Before its first layout it has no height: show every line.
+        # Before its first layout it has no size: show every line, whole.
         rows = stats.content_size.height or None
-        # The served model's name for its draft model, by its alias.
-        draft = next((m.get("draft", "MTP")
-                      for m in (self.status or {}).get("models") or []
-                      if m["alias"] == srv.get("alias")), "MTP")
+        width = stats.content_size.width or None
         stats.update(Group(*stats_view(self.usage, self.gpu,
                                        srv.get("ctx") or 0, rows=rows,
-                                       draft=draft)))
+                                       draft=self.draft_name(),
+                                       width=width)))
         # The running request's line belongs to the log shown alone, on
         # a narrow terminal. Beside the numbers it would say what their
         # first line says.
@@ -2202,7 +2467,11 @@ class KilnApp(App):
         log = self.query_one("#srvlog", RichLog)
         log.clear()
         key = server.read_key()
-        for line in self.watch.lines(self.raw_log):
+        if self.raw_log:
+            lines = self.watch.lines()
+        else:
+            lines, self._feed_timed = self.watch.feed()
+        for line in lines:
             say(log, redact(line, key))
         self.label_activity()
 
@@ -2213,7 +2482,7 @@ class KilnApp(App):
     MAIN_ONLY = {"next_step", "start", "set_default", "stop", "download",
                  "delete_model", "benchmark", "copy", "toggle_mtp",
                  "toggle_local", "simple", "cancel_job", "refresh",
-                 "activity_view", "raw_log"}
+                 "activity_view", "raw_log", "explain"}
 
     def check_action(self, action, parameters):
         if action in self.MAIN_ONLY and len(self.screen_stack) > 1:
@@ -2582,6 +2851,17 @@ class KilnApp(App):
     def action_help(self):
         hidden = (self.status or {}).get("hidden_keys", ())
         self.push_screen(Help(help_text(hidden)))
+
+    def draft_name(self):
+        """What the served model's draft model is called, by its
+        alias; MTP when nothing serves."""
+        s = self.status or {}
+        alias = (s.get("server") or {}).get("alias")
+        return next((m.get("draft", "MTP") for m in s.get("models") or []
+                     if m["alias"] == alias), "MTP")
+
+    def action_explain(self):
+        self.push_screen(Help(explain_text(self.draft_name())))
 
     async def action_quit(self):
         # Anywhere in the stack: ctrl+q still quits from the help

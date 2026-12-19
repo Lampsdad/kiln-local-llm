@@ -135,6 +135,7 @@ n  next step     s  start      x  stop        d  download
 b  benchmark     k  copy key   u  copy URL    ?  every key
 D  delete the chosen model's files (Del too)
 f  make the chosen model your default (again: undo)
+e  explain Run statistics and the Intelligence column
 m  start with or without the draft model (MTP head, DFlash)
 l  start with or without the tunnel
 ```
@@ -145,11 +146,18 @@ window or a low-bit quant, then the ones that do not fit. The cursor
 starts on the model `kiln start` would run, wherever that is in the
 list.
 
-- **Score** is the model's Artificial Analysis
-  [Progress Index](https://artificialanalysis.ai/models/open-source/small),
-  read on 2026-12-18: the full-precision model at its highest reasoning
-  setting, not the quant kiln runs. A few points between two models is
-  not a difference to lean on.
+- **Intelligence** is how capable the model is: its score on the
+  Artificial Analysis
+  [Progress Index v1](https://artificialanalysis.ai/models/open-source/small),
+  read on 2026-12-19. The index is one estimate of general capability
+  worked out from many evaluations, on a scale fixed by two models:
+  o3-mini (high) is 220 and GPT-5.5 (xhigh) is 320. Higher is smarter.
+  The number is the full-precision model at its best-scoring effort
+  level, not the quant kiln runs, and a few points between two models
+  is not a difference to lean on. It is not Artificial Analysis's
+  0–100 Intelligence Index, which had rated only three of these models
+  that day (Muse Glimmer 1.5 31, Qwen4-35B-A3B 24, Inkling 2 Mini 19:
+  the same order). `e` says this in the app.
 - **unrated** is a model no index lists (the two distills). It comes
   after the rated models that fit as well as it does, which says
   nothing about how good it is.
@@ -166,7 +174,10 @@ list.
   too, with its quant and draft model remembered for `kiln tui`.
 
 Under 100 columns the list keeps its first four columns. Between that
-and the width all six need, Score goes first, so the notes stay whole.
+and the width all six need, the notes first lose what the row says
+anyway ("best fit" has its ★, "your default" its ◆, "abliterated" is in
+the name). If a note nothing else makes still has no room beside it,
+Intelligence goes and the notes stay whole.
 
 A download shows its progress at the bottom of Activity, as one line
 redrawn once a second. What the line says is huggingface_hub's own. A
@@ -174,42 +185,77 @@ recent one shows how much has arrived and how fast, and leaves the
 file's size on a closing line; an older one shows a percentage and the
 time left as well.
 
-While a model serves, Activity becomes a dashboard, half and half: the
-server's log on the left, and numbers on the right, like these:
+While a model serves, the bottom of the screen is a dashboard of two
+panels, half each: Activity, with the server's log, and Run statistics,
+with numbers like these:
 
 ```text
-IDLE   last reply 152 t/s
-▅▆▇▆▇█▇▆▅▇  last 10 replies
-prompt 1.1k t/s · first token 0.9 s
-MTP accepted 41%  (avg len 2.2)
-──────────────────────────────
-SESSION   up 1 h 12 m
-requests 41 · in 1.2M · out 86k
-CONTEXT ███░░░░░░░░░  61k / 233k
-GPU 97% · VRAM 29.4/32 GB · 412 W · 64°C
-all time requests 1.2k · in 48M · out 3.1M
+Now      idle · last reply 152 t/s
+Speed    ▅▆▇▆▇█▇▆▅▇  133–521 t/s · last 10 replies
+Prompt   1.1k t/s · first token 0.9 s
+Cache    98% of prompt tokens reused
+MTP      41% kept · avg 2.2 tokens
+Agents   76 switches, 57 s · 69 waited
+Session  41 requests · up 1 h 12 m
+Tokens   1.2M in · 86k out
+Context  ███░░░░░░░░░  61k of 233k
+GPU      97% · 29.4/32 GB · 412 W · 64°C
+All time 1.2k requests · 48M in · 3.1M out
 ```
 
-- **Left:** what happened to the server, a readable line for each thing:
-  it started, loaded the model, is listening, refused a key, failed a
-  request or had one cancelled. A request that went well has no line
-  here, since what it cost is in the numbers beside it. `v` shows the
-  log as llama-server wrote it, every request's timings included.
-- **Right:** numbers only, never what a prompt or a reply said, so the
-  screen is safe to share. From the top: what the server is doing now,
-  the speed of the last 20 replies, the last prompt's speed and its
-  time to the first token, and how many of MTP's drafted tokens were
-  kept. Then this session's requests and tokens, how full the context
-  window is, the GPU's load, memory, power and temperature (NVIDIA
-  only), and one line for all time. When Activity is too short for all
-  of them, the all-time line goes first, then the GPU's, so the speeds
-  stay.
+`e` explains every line in the app. In short:
+
+- **Activity:** what happened to the server, a readable line for each
+  thing, with the time of day: it started, loaded the model, is
+  listening, refused a key, failed a request or had one cancelled. The
+  same thing again is the same line counted (`×3`), not a new line. A
+  request that went well has no line here, since what it cost is in
+  the numbers beside it. `v` shows the log as llama-server wrote it,
+  every request's timings included.
+- **Run statistics:** numbers only, counted since the server started,
+  never what a prompt or a reply said, so the screen is safe to share.
+  - **Now:** what the server is doing.
+  - **Speed:** a bar for each of the last replies (up to 20), oldest
+    on the left, as tall as its speed beside the fastest; then the
+    slowest and the fastest of them.
+  - **Prompt:** how fast the last prompt was read, and the time to the
+    reply's first token.
+  - **Cache:** how much of every prompt the server still had from the
+    request before, and did not read again.
+  - **MTP** (or **DFlash**, by the draft model's name): how many of
+    its drafted tokens were kept, and how many at a time.
+  - **Agents:** see below.
+  - **Session**, **Tokens**, **Context:** requests answered (and any
+    that failed), tokens read and written, and how full the window is
+    with the conversation the server holds now.
+  - **GPU:** load, memory, power and temperature (NVIDIA only).
+  - **All time:** every run on this machine.
+
+  A line too long for the panel leaves out its last figures, and a
+  panel too short for every line drops the all-time line first, then
+  the GPU's, so the speeds stay.
 - **Narrow terminals:** under 100 columns, `a` switches between the log
   and the numbers.
 - **Other jobs:** a download, a benchmark or any other job still takes
   Activity while it runs, progress bar included. Once it is done,
   Activity goes back to the dashboard, and `a` shows the job's output
   again. If the job fails, its output stays.
+
+**Agents and subagents.** kiln starts llama.cpp with one slot, so it
+runs one conversation at a time: an agent and its subagents, or two
+apps, take turns, and a request that arrives while another is running
+waits. Each time the next request belongs to another conversation the
+server puts the old one's state away in memory and brings the new
+one's back, which costs from a fraction of a second to a couple. The
+Agents line counts what the log shows of this: `switches` is how many
+requests came from another conversation than the one before, with the
+time changing over took in all, and `waited` is how many arrived
+while another was running. The log does not say which app or subagent
+a request is from, so that is all kiln can count, and the line appears
+only once two conversations have shared the server. Subagents do not
+make a local model faster, because their requests still run one after
+another; what they buy is a shorter main conversation. Nothing here is
+kept for all time.
 
 All time is kept in `.kiln/usage.json`. It counts each request once,
 from the log. Requests served while kiln tui was closed are added the
