@@ -461,6 +461,10 @@ usage() {
                      --remove to undo, --url URL to pin the address)
    pi                the same for pi (the same --print, --remove and
                      --url)
+   judge [test|start|stop]
+                     a local allow / ask / deny check on each tool
+                     call, for OpenCode's auto-approve; off until
+                     kiln enable judge. test scores the model served
    self-update       update kiln itself to the newest release
                      (--main to follow every change on main,
                      --release to go back to releases,
@@ -658,6 +662,12 @@ case "$CMD" in
         . "$UNIX/lib_api_key.sh"
         shift
         exec "$PY" "$ROOT/kiln/__main__.py" pi_agent "$@"
+        ;;
+    judge)
+        need_py "to run the judge."
+        need_feature judge
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" judge "$@"
         ;;
     self-update)
         need_py "to update itself. Or by hand: git pull"

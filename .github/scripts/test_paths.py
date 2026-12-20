@@ -136,6 +136,7 @@ class Entry(unittest.TestCase):
         "opencode": (["--help"], {}, 0, "usage: kiln opencode"),
         "pi_agent": (["--help"], {}, 0, "usage: kiln pi"),
         "cursor": (["--help"], {}, 0, "usage: kiln cursor"),
+        "judge": (["--help"], {}, 0, "usage: kiln judge"),
         "selfupdate": (["--help"], {}, 0, "usage: kiln self-update"),
         # argv[0] is the module's own file, as when it was run directly.
         "bench": (["--help"], {}, 0, "usage: bench.py"),
@@ -191,9 +192,10 @@ class Forwarders(unittest.TestCase):
 
     # sweep came after the move, and fidelity and gguf (v1.4.2) were
     # merged in after it, so nothing on this branch names scripts/ for
-    # them: bench and kiln tui import them from kiln/.
+    # them: bench and kiln tui import them from kiln/. The judge is
+    # newer than the move too.
     NAMES = sorted(n for n in entry.MODULES
-                   if n not in ("sweep", "fidelity", "gguf"))
+                   if n not in ("sweep", "fidelity", "gguf", "judge"))
 
     def test_each_old_path_is_still_there(self):
         for name in self.NAMES:

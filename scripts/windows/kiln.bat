@@ -37,6 +37,7 @@ call "%~dp0lib_ui.bat"
 ::    kiln cursor          point Cursor at the model, and keep it there
 ::    kiln opencode        list the local models in OpenCode
 ::    kiln pi              list the local models in pi
+::    kiln judge           allow / ask / deny check on tool calls
 ::    kiln self-update     update kiln itself from GitHub
 ::    kiln tui             full-screen app, with a benchmark
 ::    kiln bench | quality | clean | help
@@ -76,6 +77,7 @@ if /I "%CMD%"=="hw"       goto :cmd_hardware
 if /I "%CMD%"=="cursor"   goto :cmd_cursor
 if /I "%CMD%"=="opencode" goto :cmd_opencode
 if /I "%CMD%"=="pi"       goto :cmd_pi
+if /I "%CMD%"=="judge"    goto :cmd_judge
 if /I "%CMD%"=="self-update" goto :cmd_self_update
 if /I "%CMD%"=="tui"      goto :cmd_tui
 if /I "%CMD%"=="bench"    goto :cmd_bench
@@ -736,6 +738,16 @@ if errorlevel 1 exit /b 1
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" pi_agent %2 %3 %4 %5
 exit /b %errorlevel%
 
+:: The judge: off until kiln enable judge. kiln\features\judge.py.
+:cmd_judge
+call :need_python "to run the judge."
+if errorlevel 1 exit /b 1
+call :need_feature JUDGE judge
+if errorlevel 1 exit /b 1
+:: Raw positional args, as in :cmd_opencode above.
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" judge %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %errorlevel%
+
 :cmd_self_update
 call :need_python "to update itself." "Install Python 3.8+ from https://python.org, or update by hand: git pull"
 if errorlevel 1 exit /b 1
@@ -848,6 +860,9 @@ echo                           %C_AC%--print%C_0% to preview, %C_AC%--remove%C_0
 echo                           %C_AC%--url URL%C_0% to pin the server address
 echo   %C_AC%pi%C_0%                      the same for pi
 echo                           ^(the same %C_AC%--print%C_0%, %C_AC%--remove%C_0% and %C_AC%--url%C_0%^)
+echo   %C_AC%judge%C_0% [test^|start^|stop] a local allow / ask / deny check on each tool
+echo                           call, for OpenCode's auto-approve; off until
+echo                           %C_AC%kiln enable judge%C_0%. %C_AC%test%C_0% scores the model served
 echo   %C_AC%self-update%C_0%             update kiln itself to the newest release
 echo                           %C_AC%--main%C_0% to follow every change on main,
 echo                           %C_AC%--release%C_0% to go back to releases,

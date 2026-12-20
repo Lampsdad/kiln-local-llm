@@ -65,6 +65,7 @@ TABLE = (
     ("clients", "kiln.features.clients"),
     ("tunnel", "kiln.features.tunnel"),
     ("cursor", "kiln.features.cursor"),
+    ("judge", "kiln.features.judge"),
     ("selfupdate", "kiln.features.selfupdate"),
     ("bench", "kiln.features.bench"),
     ("tui", "kiln.features.tui"),
@@ -112,12 +113,14 @@ class Feature:
                  is on.
     off          function(): what `kiln disable` undoes as it turns the
                  feature off, since its verbs cannot be run afterwards.
+    on_note      lines `kiln enable` adds once it has turned the feature
+                 on: what it takes for the feature to do anything.
     """
 
     def __init__(self, name, summary, verbs=(), requires=(), default_on=True,
                  hooks=(), board_rows=None, slow_facts=None, client=False,
                  next_hint=None, tui_actions=None, tui_keys=(), shared=False,
-                 off=None):
+                 off=None, on_note=()):
         if name not in MODULES:
             raise ValueError("%s is not in features.TABLE" % name)
         for event, order, fn in hooks:
@@ -138,6 +141,7 @@ class Feature:
         self.tui_keys = tuple(tui_keys)
         self.shared = shared
         self.off = off
+        self.on_note = tuple(on_note)
 
     def __repr__(self):
         return "Feature(%r)" % self.name
@@ -337,7 +341,7 @@ def set_on(name, on, settings=None):
             return 0, ["%s is already off." % name]
     config.set_enabled(name, on)
     if on:
-        return 0, ["%s is on." % name]
+        return 0, ["%s is on." % name] + list(feat.on_note)
     return 0, ["%s is off. kiln enable %s turns it back on." % (name, name)]
 
 

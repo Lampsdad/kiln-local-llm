@@ -30,6 +30,7 @@ MODULES = {
     "pi_agent": "kiln.features.pi_agent",
     "clients": "kiln.features.clients",
     "cursor": "kiln.features.cursor",
+    "judge": "kiln.features.judge",
     "selfupdate": "kiln.features.selfupdate",
     "bench": "kiln.features.bench",
     "fidelity": "kiln.features.fidelity",

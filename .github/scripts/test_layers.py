@@ -50,6 +50,7 @@ OWNED_BY = {
     "tui_app": "tui",
     "sweep": "bench",
     "fidelity": "bench",
+    "judge_core": "judge",
 }
 
 # The shell layer: the front doors and every script under scripts/unix

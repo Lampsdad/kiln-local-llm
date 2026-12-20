@@ -23,6 +23,15 @@ sys.dont_write_bytecode = True
 from kiln.core import config, features  # noqa: E402
 
 NAMES = [name for name, _ in features.TABLE]
+# A feature that starts off, until kiln enable NAME.
+OPT_IN = ["judge"]
+# What the shells read with nothing switched: FEATURE_NAME=1, or =0.
+DEFAULT_KV = ["FEATURE_%s=%d" % (n.upper(), n not in OPT_IN) for n in NAMES]
+
+
+def defaults(state):
+    """Whether state is every feature at its own default."""
+    return state == dict((n, n not in OPT_IN) for n in NAMES)
 
 
 class Temp(unittest.TestCase):
@@ -104,7 +113,10 @@ class Config(Temp):
                 got, _, err = self.quiet(config.load)
                 self.assertEqual(got, {"features": {}})
                 self.assertEqual(err, "")
-        self.assertTrue(all(features.state(config.load()).values()))
+        self.assertTrue(defaults(features.state(config.load())))
+        self.assertEqual(
+            [f.name for f in features.known() if not f.default_on],
+            OPT_IN)
 
     def test_a_corrupt_file_warns_once_and_runs_on_defaults(self):
         for text, why in (("{ not json", "not valid JSON"),
@@ -120,7 +132,7 @@ class Config(Temp):
                 # Read again in the same process: no second warning.
                 state, _, again = self.quiet(features.state)
                 self.assertEqual(again, "")
-                self.assertTrue(all(state.values()), state)
+                self.assertTrue(defaults(state), state)
 
     def test_a_newer_kiln_s_keys_are_kept_and_odd_values_skipped(self):
         self.put(json.dumps({"features": {"cursor": "no", "tunnel": False,
@@ -304,8 +316,7 @@ class Switches(Temp):
         self.assertIn("benchmark", features.hidden_keys())
 
     def test_kv_lines_name_every_feature(self):
-        want = ["FEATURE_%s=1" % n.upper() for n in NAMES]
-        self.assertEqual(features.kv_lines(), want)
+        self.assertEqual(features.kv_lines(), DEFAULT_KV)
         config.set_enabled("tunnel", False)
         self.assertIn("FEATURE_TUNNEL=0", features.kv_lines())
         code, out, _ = self.run_main("features", "--kv")
@@ -570,8 +581,7 @@ class Entry(unittest.TestCase):
     def test_the_verbs(self):
         r = self.run_entry("features", "--kv")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.split(),
-                         ["FEATURE_%s=1" % n.upper() for n in NAMES])
+        self.assertEqual(r.stdout.split(), DEFAULT_KV)
         r = self.run_entry("disable", "tunnel")
         self.assertEqual((r.returncode, r.stdout),
                          (0, "tunnel is off. kiln enable tunnel turns it "
@@ -600,8 +610,7 @@ class Entry(unittest.TestCase):
             fh.write("{ cursor: off }")
         r = self.run_entry("features", "--kv")
         self.assertEqual(r.returncode, 0)
-        self.assertTrue(all(line.endswith("=1")
-                            for line in r.stdout.split()), r.stdout)
+        self.assertEqual(r.stdout.split(), DEFAULT_KV, r.stdout)
         self.assertEqual(r.stderr.count("cannot be used"), 1, r.stderr)
 
 

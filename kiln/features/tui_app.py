@@ -151,6 +151,23 @@ def facts(rows):
     return grid
 
 
+def judge_line(srv):
+    """The Server panel's Judge row: "" while the judge feature is off,
+    so there is no row."""
+    judge = srv.get("judge")
+    if judge is None:
+        return ""
+    if judge.get("up"):
+        text = "on  ·  %d allowed, %d asked, %d denied" % (
+            judge.get("allow", 0), judge.get("ask", 0), judge.get("deny", 0))
+        if judge.get("error"):
+            text += "  ·  %d with no answer" % judge["error"]
+        return text
+    if srv["state"] == "stopped":
+        return "starts with the server"
+    return "not running  ·  kiln judge start"
+
+
 def offered():
     """The models kiln tui has already offered to benchmark."""
     try:
@@ -2075,8 +2092,11 @@ class KilnApp(App):
                 ("URL", srv["local_url"], "u copy"),
                 ("Tunnel", tunnel, "t copy" if srv["tunnel"] else ""),
                 ("Key", key, "k copy" if s["key"]["present"] else ""),
+                ("Judge", judge_line(srv), ""),
                 ("Start", start, "m/l" if has_tunnel else "m")):
             if name == "Tunnel" and not has_tunnel:
+                continue
+            if name == "Judge" and not value:
                 continue
             value = Text(value)
             if hint:

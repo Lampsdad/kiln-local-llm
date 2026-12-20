@@ -46,6 +46,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not say which app or subagent a request is from, so the line counts
   conversations and not agents by name.
 
+- **A local judge for OpenCode's tool calls, opt-in.** With a hosted
+  model a coding tool can have a second model decide which tool calls
+  need you. With a local model nothing did. `kiln enable judge` adds
+  that: the next `kiln start` runs a small service on `127.0.0.1:8081`
+  and puts a plugin in OpenCode's plugins folder, and each tool call
+  that could change something is then allowed, asked about (OpenCode's
+  usual prompt, with the reason) or denied. The judge is the model
+  kiln already serves, asked one short question, so there is nothing
+  more to download. On 224 labelled tool calls kept out of tuning,
+  Muse Glimmer 30B gave the right answer on 99.1% and Qwen4-35B-A3B on
+  97.3%; both blocked all 38 dangerous ones, and Qwen4 let one deletion
+  of build output run that should have asked. `kiln judge test` scores
+  whatever model you serve. It fails closed: no judge, a slow judge or
+  an unreadable answer becomes the prompt. Sessions on another
+  provider are left alone. `kiln judge` shows its state and
+  `kiln disable judge` stops it and removes the plugin. See
+  [clients.md](clients.md#auto-approve-with-a-local-judge).
+
 - **Your own default model.** `kiln default VARIANT` makes a model
   the one a bare `kiln start` goes to: the model that starts on macOS
   and Linux, and what Enter picks in the Windows picker. In `kiln tui`,

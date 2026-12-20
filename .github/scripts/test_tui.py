@@ -552,6 +552,23 @@ class App(unittest.TestCase):
             self.assertNotIn("pi", line)          # not on this machine
         self.drive(go, FakeControl(st))
 
+    def test_the_judge_row_is_there_only_while_the_feature_is_on(self):
+        line = self.tui_app.judge_line
+        # Off: the status has no judge row, so the panel has none.
+        self.assertEqual(line({"state": "ready"}), "")
+        self.assertEqual(line({"state": "ready", "judge": None}), "")
+        up = {"up": True, "port": 8081, "allow": 12, "ask": 3, "deny": 1,
+              "error": 0}
+        self.assertEqual(line({"state": "ready", "judge": up}),
+                         "on  ·  12 allowed, 3 asked, 1 denied")
+        self.assertEqual(
+            line({"state": "ready", "judge": dict(up, error=2)}),
+            "on  ·  12 allowed, 3 asked, 1 denied  ·  2 with no answer")
+        self.assertEqual(line({"state": "stopped", "judge": {"up": False}}),
+                         "starts with the server")
+        self.assertEqual(line({"state": "ready", "judge": {"up": False}}),
+                         "not running  ·  kiln judge start")
+
     def test_the_key_is_masked_in_activity(self):
         key = "sk-" + "a" * 40 + "WXYZ"
         out = self.tui_app.redact("    %s" % key, key)

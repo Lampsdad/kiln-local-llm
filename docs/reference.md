@@ -91,7 +91,8 @@ projector where it has them, behind the generated API key.
 Everything past serving a model is a feature, and each can be turned
 off. `kiln features` lists them, `kiln disable NAME` turns one off and
 `kiln enable NAME` turns it back on. The switches are kept in
-`.kiln/config.json`; with no file, every feature is on.
+`.kiln/config.json`; with no file, every feature is on except `judge`,
+which waits for `kiln enable judge`.
 
 | Feature | Off means |
 |---|---|
@@ -102,6 +103,7 @@ off. `kiln features` lists them, `kiln disable NAME` turns one off and
 | `selfupdate` | No daily check for a newer kiln, so no notice on the board and no `U` key. `kiln self-update` still runs when you type it. |
 | `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its fidelity check (`v`) or bandwidth estimate either. `tui` needs it. |
 | `tui` | No `kiln tui`; `kiln` with no command prints the status board. |
+| `judge` | Off unless you turn it on. On, `kiln start` runs a small service on `127.0.0.1:8081` beside the model and puts a plugin in OpenCode's plugins folder, so each tool call that could change something is allowed, asked about or denied. Turning it off stops the service and removes the plugin. See [clients.md](clients.md#auto-approve-with-a-local-judge). |
 
 Serving a model is never a feature: `kiln setup`, `kiln update`,
 `kiln get`, `kiln start`, `kiln stop` and the status board always run.
@@ -444,7 +446,13 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 |---|---|
 | `KILN_MIN_CTX` | The context bar kiln sizes for, in tokens: 96K unless set. Lower favours quant quality, higher favours the window. See [models.md](models.md#trading-context-against-quality). |
 | `KILN_NO_TUNNEL=1` | `kiln start` opens no tunnel: no public URL, though the server still listens on your LAN, behind the key. Cursor cannot reach it then. `l` in the app does the same. For good: `kiln disable tunnel`. |
-| `KILN_NO_CLIENTS=1` | `kiln start` leaves OpenCode and pi on the model they were on. The benchmark sets it. |
+| `KILN_NO_CLIENTS=1` | `kiln start` leaves OpenCode and pi on the model they were on, and the judge's plugin where it is. The benchmark sets it. |
+| `KILN_NO_JUDGE=1` | `kiln start` starts no judge, with the `judge` feature on. |
+| `KILN_JUDGE_PORT` | The port the judge listens on, on `127.0.0.1`: 8081 unless set. Give OpenCode the same address as `KILN_JUDGE_URL`. |
+| `KILN_JUDGE_URL` | Read by the plugin inside OpenCode: where the judge is. `http://127.0.0.1:8081` unless set. |
+| `KILN_JUDGE_TIMEOUT_MS` | Read by the plugin: how long it waits for an answer before it asks you instead. 30000 unless set. |
+| `KILN_JUDGE_PROVIDERS` | Read by the plugin: the OpenCode providers whose sessions are judged, separated by commas. `kiln` unless set; `*` judges every session. |
+| `KILN_JUDGE_LIFT_ASK=1` | Read by the plugin: a judge's allow also clears a prompt that one of your own OpenCode `ask` rules would have shown. Without it, your rules still ask. |
 | `KILN_BACKEND` | `cuda` sizes every model for CUDA, and any other value for another backend. It overrides what kiln reads from the build in `llama-bin/`. |
 | `KILN_NO_UPDATE_CHECK=1` | The status board stops asking GitHub once a day whether there is a newer release. |
 | `NO_COLOR` | Turns off colour on the Windows status board and CLI. |

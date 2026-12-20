@@ -6,6 +6,7 @@ llama-bin/
 
 # Runtime logs
 *.log
+*.log.1
 
 # Claude Code project settings
 .claude/

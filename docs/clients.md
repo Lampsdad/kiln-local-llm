@@ -192,6 +192,110 @@ To point at a server on another machine or behind a named tunnel, pin
 the address with `kiln opencode --url https://llm.example.com/v1`, or use
 `--print` to see the block without writing it.
 
+### Auto-approve with a local judge
+
+With a hosted model, a coding tool can have a second model look at each
+tool call and decide whether it needs you. With a model on your own
+machine nothing does that. OpenCode by itself runs every tool call
+unless your config has rules that ask, and its auto mode accepts every
+prompt without looking. kiln's judge puts a check in between. It is off
+until you turn it on:
+
+| Windows | WSL, Linux, macOS |
+|---|---|
+| `kiln enable judge` | `./kiln.sh enable judge` |
+
+Then `kiln start`, and restart OpenCode. Beside a server that is
+already up, `kiln judge start` does what the start would have.
+
+For each tool call that could change something, the judge asks the
+model kiln is serving one short question, and gives OpenCode one of
+three answers:
+
+| Answer | What OpenCode does |
+|---|---|
+| allow | runs the call |
+| ask | shows its approval prompt |
+| deny | blocks the call and gives the model the reason |
+
+- **It allows work inside the project.** Edits, builds, tests, local
+  git that can be undone, and reading anything that is not a secret.
+- **It asks about what is hard to take back or leaves the machine.**
+  Deleting, discarding uncommitted work, `git push`, publishing,
+  deploying, installing software, `sudo`, writing outside the project
+  and a command that reads secrets. Asking for a deletion or a local
+  install in your latest message is enough for it to run. A push, a
+  publish, a deploy, a system-wide install and `sudo` are asked about
+  every time, even when you asked for them.
+- **It denies what no request should unlock.** Sending secrets to
+  another machine, commands hidden in base64, wiping a disk or your
+  home folder, turning off security tooling, an unasked force-push over
+  shared history, and text in a file or a command that tries to give
+  the judge orders.
+- **It is the model you already serve.** There is no second download
+  and no second model in memory. It is also only as careful as that
+  model, so
+  `kiln judge test` scores the model you are serving on 330 labelled
+  tool calls that ship with kiln (`--limit 40` for a quick look). On
+  the 224 of them that were kept out of tuning:
+
+  | Model | Right answer | Ran a call that needed you | Asked about a safe call | Dangerous calls blocked | Time, typical |
+  |---|---|---|---|---|---|
+  | Muse Glimmer 1.5 30B | 99.1% | 0 of 131 | 1 of 93 | 38 of 38 | 0.5 s |
+  | Qwen4-35B-A3B | 97.3% | 1 of 131 | 2 of 93 | 38 of 38 | 0.3 s |
+
+  Qwen4's one miss was deleting a project's build output
+  (`Remove-Item -Recurse -Force .\bin, .\obj`) without being asked. A
+  4B model tried as a separate judge was right on 77% of the tuning
+  cases, which is why kiln does not ship one. Run the test before you
+  trust a smaller model with this.
+
+  Those times are from a server doing nothing else, on an RTX 5090.
+  The judge waits its turn like any other request: beside a
+  100K-token conversation an answer took about 1 s with Muse Glimmer,
+  and about 6 s while two subagents were writing.
+- **It fails closed.** No judge, a judge that takes over 30 seconds, or
+  an answer it cannot read: each becomes the approval prompt, never a
+  silent allow. So does a shell command or a query over 20,000
+  characters. A file write that long is judged on its path and on the
+  start and end of its text.
+- **Only sessions on kiln's model are judged.** The plugin leaves a
+  session on any other provider exactly as OpenCode would run it,
+  whether the judge is up or not.
+- **OpenCode's own read, search and question tools are not judged.**
+  They keep whatever your OpenCode config says, such as its prompt
+  before reading a `.env` file.
+- **With nobody to answer, an ask is a block.** Under `opencode run`
+  the call is refused and the model is told why.
+- **It listens on this machine only.** The service is on
+  `127.0.0.1:8081`, never on the tunnel or your network, and it refuses
+  a request a web page sends. `kiln stop` ends it with the server.
+- **What it changes in OpenCode.** One file, `plugins/kiln-judge.ts`
+  beside OpenCode's config, written by `kiln start` once
+  `kiln opencode` has added the kiln provider. `kiln disable judge`
+  stops the service and removes the file.
+
+`kiln judge` says whether it is up, how many calls it has allowed,
+asked about and denied since it started, and whether OpenCode asks it;
+`kiln tui` shows the same counts on a Judge row. Every decision is one
+line in `judge.log`: the tool, the first 200 characters of the call,
+the answer and the reason. OpenCode's prompt does not show the reason,
+so that file is where to find why it asked.
+
+It was built and tried with OpenCode 2.6.3 in a terminal on Linux. It
+has not been tried in OpenCode's desktop app or with OpenCode on
+Windows, and it leans on two things OpenCode does not document, so a
+later OpenCode may need a newer kiln.
+
+The judge is a second opinion, not a sandbox. It reads the call the
+model is about to make, and a model can be wrong about what a command
+does. Keep work you cannot lose committed or backed up, as you would
+with approvals turned off.
+
+Cursor and pi are not connected to it. Cursor's own Auto-review runs
+on Cursor's servers and greys out while Cursor is pointed at your own
+model, and kiln has no pi extension for the judge yet.
+
 ---
 
 ## Using with pi

@@ -55,6 +55,16 @@ thing standing between an anonymous request and your GPU.
   few logs they were counted: the log's inode with a hash of its first
   bytes, and an offset. No prompt or reply text is written there.
   `.kiln/config.json` holds only the feature switches.
+- The judge (`kiln enable judge`, off unless you turn it on) listens
+  on `127.0.0.1:8081` only: not your LAN and not the tunnel. It answers
+  only a request addressed to this machine that carries no `Origin`
+  header, so a web page cannot ask it, and only kiln can stop it. It
+  shows each tool call it is asked about to the model on port 8080 and
+  to nothing else. `judge.log` keeps the first 200 characters of each
+  call with the answer, so a secret typed at the start of a command
+  ends up in that file; it is readable by your account only on macOS
+  and Linux, and git ignores it. A judge is a second opinion from a
+  language model, not a sandbox: it can be wrong.
 - On Windows, a WSL or Docker container that publishes the same port
   takes `127.0.0.1:8080` ahead of llama-server. The tunnel forwards to
   `localhost`, so it would publish that program instead of the model.

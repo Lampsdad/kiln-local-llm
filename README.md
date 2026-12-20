@@ -206,6 +206,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Put kiln on PATH, or take it off | `kiln path`, `kiln path --remove` | `./kiln.sh path`, `./kiln.sh path --remove` |
 | List the features, and which are on | `kiln features` | `./kiln.sh features` |
 | Turn a feature off, or back on | `kiln disable tunnel`, `kiln enable tunnel` | `./kiln.sh disable tunnel`, `./kiln.sh enable tunnel` |
+| Have a local judge approve OpenCode's tool calls | `kiln enable judge`, then `kiln judge` | `./kiln.sh enable judge`, then `./kiln.sh judge` |
 | Every command and model | `kiln help` | `./kiln.sh help` |
 
 With no model named, `kiln start` on Windows opens a picker that
@@ -245,7 +246,10 @@ template takes only `low`, `medium`, `high` and `xhigh`.
 global config, lists every model you have downloaded at the context
 window it would get, and makes the one being served the default. The
 API key is referenced from `api_key.txt`, not copied. Restart OpenCode
-afterwards. `kiln opencode --remove` undoes it.
+afterwards. `kiln opencode --remove` undoes it. `kiln enable judge`
+adds a local check on each tool call, so OpenCode can run the safe ones
+and stop for the rest:
+[the judge](docs/clients.md#auto-approve-with-a-local-judge).
 
 **pi.** `kiln pi` does the same for [pi](https://pi.dev)'s
 `models.json`; a running pi picks it up the next time `/model` opens.

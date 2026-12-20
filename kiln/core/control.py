@@ -508,10 +508,13 @@ def server_facts(plat, port, key):
         out["quant"] = hardware.served_quant(out["alias"],
                                              info.get("model_file", ""))
     # The tunnel feature's address and why there is none, while it is on.
-    tunnel = features.board_rows({"state": state, "running": cf_up},
-                                 clients=False).get("tunnel") or {}
+    rows = features.board_rows({"state": state, "running": cf_up},
+                               clients=False)
+    tunnel = rows.get("tunnel") or {}
     out["tunnel"] = tunnel.get("url", "")
     out["tunnel_error"] = tunnel.get("error", "")
+    # The judge feature's row: None while it is off.
+    out["judge"] = rows.get("judge")
     return out
 
 

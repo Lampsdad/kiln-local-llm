@@ -28,7 +28,7 @@ sys.dont_write_bytecode = True
 # hardware.py sizes Inkling by backend, picked at import from nvidia-smi
 # on PATH. Pin it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
-from kiln.core import control  # noqa: E402
+from kiln.core import control, features  # noqa: E402
 from kiln.features import cursor  # noqa: E402
 
 # The client features, in the registry's order (kiln/core/features.py).
@@ -794,9 +794,13 @@ class Clients(unittest.TestCase):
         for k in ("clients", "next", "server", "models", "llama",
                   "switches", "hidden_keys"):
             self.assertIn(k, s)
-        # No .kiln/config.json in a checkout: every feature is on.
+        # No .kiln/config.json in a checkout: every feature is as it
+        # starts, which is on for all but the judge.
         self.assertEqual(list(s["clients"]), list(CLIENTS))
-        self.assertTrue(all(s["switches"].values()), s["switches"])
+        self.assertEqual(
+            s["switches"],
+            dict((f.name, f.default_on) for f in features.known()))
+        self.assertIs(s["switches"]["judge"], False)
         self.assertEqual(s["hidden_keys"], [])
 
     def test_status_says_the_users_default_model(self):

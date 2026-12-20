@@ -10,5 +10,10 @@
 *.cmd     text eol=crlf
 *.ps1     text eol=crlf
 
+# The judge's OpenCode plugin is copied into OpenCode's folder byte for
+# byte, and its cases are read a line at a time.
+*.ts      text eol=lf
+*.jsonl   text eol=lf
+
 *.gguf    binary
 *.dat     binary
