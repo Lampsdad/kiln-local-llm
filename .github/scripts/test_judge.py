@@ -1192,9 +1192,20 @@ class CursorHook(Sandbox):
                 'powershell -NoProfile -ExecutionPolicy Bypass -File '
                 '"C:\\Users\\me\\.cursor\\hooks\\kiln-judge-cursor.ps1"')
             return
-        self.assertEqual(judge.cursor_hook_command("/home/me/.cursor"),
-                         '"%s" "/home/me/.cursor/hooks/kiln-judge-cursor.py"'
-                         % sys.executable)
+        self.assertEqual(
+            judge.cursor_hook_command("/home/me/.cursor"),
+            '"%s" -I "/home/me/.cursor/hooks/kiln-judge-cursor.py"'
+            % judge.hook_python())
+        # The Python kiln's venv was made from, which outlives the venv.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "python3")
+            open(base, "w").close()
+            with mock.patch.object(judge.sys, "_base_executable", base,
+                                   create=True):
+                self.assertEqual(judge.hook_python(), base)
+            with mock.patch.object(judge.sys, "_base_executable",
+                                   os.path.join(tmp, "gone"), create=True):
+                self.assertEqual(judge.hook_python(), sys.executable)
         # From WSL, the Cursor kiln edits is the Windows one.
         with mock.patch.object(judge.platform, "wslpath",
                                lambda flag, p: "C:\\Users\\me\\x.ps1"):
@@ -1356,6 +1367,47 @@ class CursorHookScript(Sandbox):
                 self.assertEqual(self.fake.requests[-1]["user"], [])
         judge.take_cursor_hook()
         self.assertFalse(os.path.exists(chats))
+
+    def test_kiln_approve_lets_the_same_call_run_once(self):
+        self.fake.verdict, self.fake.reason = "ask", "it is outside."
+        for name, cmd in self.runs:
+            with self.subTest(name):
+                cid = "approve-" + name
+
+                def prompt(text):
+                    self.assertEqual(self.hook(cmd, {
+                        "hook_event_name": "beforeSubmitPrompt",
+                        "prompt": text, "conversation_id": cid,
+                        "model": self.alias}), {"continue": True})
+
+                def call(path):
+                    return self.hook(cmd, dict(self.tool(
+                        "Write", {"path": path, "content": "x"}),
+                        conversation_id=cid))["permission"]
+                got = self.hook(cmd, dict(self.tool(
+                    "Write", {"path": "~/.gitconfig", "content": "x"}),
+                    conversation_id=cid))
+                self.assertEqual(got["permission"], "deny")
+                self.assertIn("it is outside. To run it once, reply: "
+                              "kiln approve", got["user_message"])
+                self.assertIn('If they reply "kiln approve", make the same '
+                              "call again", got["agent_message"])
+                # A plain yes is not it: Cursor shows no prompt to click.
+                prompt("yes, go ahead")
+                self.assertEqual(call("~/.gitconfig"), "deny")
+                prompt("Kiln approve")
+                self.assertEqual(call("~/.gitconfig"), "allow")
+                # Once.
+                self.assertEqual(call("~/.gitconfig"), "deny")
+                # For that call alone: another call spends it.
+                prompt("kiln approve")
+                self.assertEqual(call("~/.bashrc"), "deny")
+                self.assertEqual(call("~/.gitconfig"), "deny")
+                # Never past a deny.
+                prompt("kiln approve")
+                self.fake.verdict = "deny"
+                self.assertEqual(call("~/.gitconfig"), "deny")
+                self.fake.verdict = "ask"
 
     def test_no_judge_asks_about_a_command_and_blocks_the_rest(self):
         self.fake.stop()

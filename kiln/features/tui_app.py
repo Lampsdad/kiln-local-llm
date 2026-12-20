@@ -3135,9 +3135,9 @@ class KilnApp(App):
             "then ask a local judge about each tool call that could "
             "change something: it runs it, asks you, or blocks it. It "
             "asks the model you serve. kiln start opens two slots while "
-            "it is on, so a tool call need not wait behind a reply. A "
-            "model serving now gets the judge at once, on the slots it "
-            "already has."),
+            "it is on, so a tool call need not wait behind a reply, and "
+            "tells OpenCode and pi a window 32K smaller. A model serving "
+            "now gets the judge at once, on the slots it already has."),
         ("judge", False): (
             "Turn the judge off?",
             "It stops, and kiln takes its plugin and hooks out of "

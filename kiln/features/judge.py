@@ -410,11 +410,21 @@ def _cursor_windows(folder):
     return os.name == "nt" or folder.startswith("/mnt/")
 
 
+def hook_python():
+    """The Python Cursor's hook runs with: the one kiln's venv was made
+    from, which outlives a rebuilt or removed venv, as the hook needs
+    only the standard library and a hook that cannot start blocks
+    Cursor's tool calls (failClosed). The venv's own when there is no
+    other."""
+    base = getattr(sys, "_base_executable", "") or ""
+    return base if os.path.isfile(base) else sys.executable
+
+
 def cursor_hook_command(folder):
     """The command hooks.json runs: Windows PowerShell on Windows, which
     Cursor runs it through anyway, with no profile and the execution
-    policy that every Windows allows for one script; elsewhere the Python
-    running kiln."""
+    policy that every Windows allows for one script; elsewhere Python
+    (hook_python), isolated from the project's environment."""
     script = os.path.join(folder, "hooks", CURSOR_HOOK)
     if _cursor_windows(folder):
         path = script + ".ps1"
@@ -422,7 +432,7 @@ def cursor_hook_command(folder):
             path = platform.wslpath("-w", path)
         return ('powershell -NoProfile -ExecutionPolicy Bypass -File "%s"'
                 % path)
-    return '"%s" "%s.py"' % (sys.executable, script)
+    return '"%s" -I "%s.py"' % (hook_python(), script)
 
 
 def _hooks_doc(path):
@@ -566,7 +576,7 @@ def wire_clients():
 def _wrote(what, app, put):
     try:
         dest = put()
-    except (OSError, ValueError) as e:
+    except Exception as e:  # noqa: BLE001 -- never fails the start
         print("kiln: the judge's %s was not written: %s" % (what, e),
               file=sys.stderr)
         return

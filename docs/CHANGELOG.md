@@ -121,7 +121,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   something is then allowed, asked about (the tool's usual prompt, with
   the reason) or denied. Cursor lets a hook ask only about terminal
   commands, so there an ask on a file write, a delete or an MCP tool
-  blocks the call and tells the agent to ask you. While it is on,
+  blocks the call and tells the agent to ask you; reply
+  `kiln approve` and that same call runs once. While it is on,
   `kiln start` opens two slots where the window has room for a second:
   beside a 2,048-token reply Muse Glimmer answered the judge in 24 s on
   one slot and in 1 s on two. The judge is the model

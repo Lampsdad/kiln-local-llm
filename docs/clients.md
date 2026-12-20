@@ -259,7 +259,8 @@ three answers:
   opens two slots where the window has room for a second (128K or more
   with one), so its question need not wait behind a reply: beside a
   2,048-token reply Muse Glimmer answered it in 24 s on one slot and
-  in 1 s on two. Subagents add to the wait. On one slot, with two
+  in 1 s on two. OpenCode and pi are then told a window 32K smaller,
+  as the second slot keeps that much. Subagents add to the wait. On one slot, with two
   subagents writing short replies an answer took about 6 s. With two
   writing replies of 2,048 tokens it took about 36 s, which is past
   the 30 seconds the plugin waits, so those calls came back to you as
@@ -332,7 +333,7 @@ alone.
 Cursor's own Auto-review runs on Cursor's servers and greys out while
 Cursor is pointed at your own model. Once `kiln cursor` has connected
 Cursor, the judge stands in for it through Cursor's hooks: a small
-script in `~/.cursor/hooks/`, and two entries in `~/.cursor/hooks.json`,
+script in `~/.cursor/hooks/`, and three entries in `~/.cursor/hooks.json`,
 beside any of your own, which kiln leaves alone. From WSL these are the
 Windows Cursor's, as that is the Cursor you run; its hook reaches the
 judge in WSL through WSL's localhost forwarding. On Windows the script
@@ -344,6 +345,12 @@ is PowerShell, elsewhere Python. Restart Cursor to load it.
 - **File writes, deletes and MCP tools** (`preToolUse`) get two. Cursor
   does not let a hook ask about these, so an ask blocks the call, shows
   you why, and tells the agent to ask you before it tries again.
+- **`kiln approve` lets one blocked call run.** Reply `kiln approve`,
+  and the agent's next try at that same call, unchanged, runs once
+  within 15 minutes. A plain "yes" is not enough for these: posting
+  outside your machine, or deleting or writing outside the project, is
+  asked about every time, even when you asked for it. A judge that
+  could not be reached offers the same way through.
 - **It hears what you asked.** Cursor gives a tool call's hook none of
   the chat, so the hook also runs when you send a message
   (`beforeSubmitPrompt`) and keeps that chat's last three in
@@ -354,13 +361,23 @@ is PowerShell, elsewhere Python. Restart Cursor to load it.
   hook answers allow at once and keeps nothing, which leaves Cursor's
   own settings in charge.
 - **It fails closed.** No judge, or an answer it cannot read, asks
-  about a command and blocks anything else. kiln marks both entries
-  `failClosed`, so a hook that crashes or runs out of time blocks the
-  call too, where Cursor would otherwise let it through.
+  about a command and blocks anything else. kiln marks the two
+  tool-call entries `failClosed`, so a hook that crashes or runs out of
+  time blocks the call too, where Cursor would otherwise let it
+  through. That includes the hook's Python going missing, so run
+  `kiln disable judge` before you remove kiln.
 
-Set Cursor to run tool calls without asking, and the judge is what
-stops the risky ones. `kiln disable judge` takes the script and both
-entries out again, and `hooks.json` with them if kiln made it.
+`kiln disable judge` takes the script and the three entries out
+again, and `hooks.json` with them if kiln made it.
+
+The hook has been run on the input Cursor's documentation describes,
+on Linux and on Windows against the judge in WSL, but not yet inside
+Cursor. Three things rest on that documentation: that a chat's
+`model` field holds the model's name as Cursor's model list shows it,
+that writes, deletes and MCP calls arrive as `Write`, `Delete` and
+`MCP:` tools, and that an allow from the hook leaves Cursor's own
+approval settings in charge. So if Cursor is set to ask before a tool
+call, it may still ask after the judge allows.
 
 ---
 

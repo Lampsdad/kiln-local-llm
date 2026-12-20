@@ -29,7 +29,7 @@ sys.dont_write_bytecode = True
 # the CI runners have none. Pin it, so every machine tests the same
 # numbers; OffCuda below tests the other side.
 os.environ["KILN_BACKEND"] = "cuda"
-from kiln.core import hardware  # noqa: E402
+from kiln.core import features, hardware  # noqa: E402
 
 M = hardware.MODELS
 CARD_32 = 32607
@@ -1168,6 +1168,47 @@ class Slots(unittest.TestCase):
             self.assertEqual((got["SLOTS"], got["SLOTS_SET"],
                               got["SLOTS_SUGGESTED"]), ("4", "4", "1"))
             self.assertLess(int(got["CTX"]), ctx)
+
+    def test_the_judge_opens_a_second_slot_where_the_window_has_room(self):
+        k = self.K
+        fam = M["base"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_CACHE_RAM": "0"}):
+            os.environ.pop("KILN_SLOTS", None)
+            features.set_on("judge", True)
+            self.assertEqual(hardware.slots_wanted(), 2)
+            for whole, want in ((112 * k, 1), (128 * k, 2), (1024 * k, 2)):
+                with self.subTest(whole=whole):
+                    self.assertEqual(hardware.slots_open(whole), want)
+            # Qwen4 on a 32 GB card: two, and a client is told the
+            # window less the second slot's share.
+            got = self.size(tmp)
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"]), ("2", "2"))
+            self.assertEqual(int(got["SESSION_CTX"]),
+                             int(got["CTX"]) - hardware.SLOT_CTX)
+            # The 27B's 112K window has no room: one, and two set.
+            path = os.path.join(tmp, hardware.weights_file(fam, "UD-Q5_K_XL"))
+            sized(path, dict(fam["quants"])["UD-Q5_K_XL"])
+            head = os.path.join(tmp, "head.gguf")
+            sized(head, fam["mtp_heads"]["q8_0"].bytes)
+            eyes = os.path.join(tmp, "eyes.gguf")
+            sized(eyes, fam["mmproj"]["f16"].bytes)
+            got = keys(["--size-model", path, "--mtp", head, "--mmproj",
+                        eyes, "--vram", str(CARD_32)])
+            self.assertEqual((got["CTX"], got["SLOTS"], got["SLOTS_SET"],
+                              got["SESSION_CTX"]),
+                             (str(112 * k), "1", "2", str(112 * k)))
+            # More saved is kept, and one start's KILN_SLOTS wins.
+            hardware.config.set_slots(4)
+            self.assertEqual(hardware.slots_open(1024 * k), 4)
+            os.environ["KILN_SLOTS"] = "1"
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+            features.set_on("judge", False)
+            os.environ.pop("KILN_SLOTS")
+            hardware.config.set_slots(1)
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
 
 
 class Quants(unittest.TestCase):

@@ -12,6 +12,11 @@ kiln-judge-cursor.json beside it (the judge's address and kiln's model
 names), while the judge is on and Cursor is connected (kiln cursor);
 kiln disable judge takes both out again.
 
+Cursor cannot ask about a file write, a delete or an MCP tool from a
+hook, so a call the judge would ask about is blocked, and the message
+says to reply "kiln approve". That reply, which only the user can type,
+lets the agent make the same call once, unchanged, within 15 minutes.
+
 Only a chat on one of kiln's models is judged: for any other model it
 says allow, which leaves Cursor's own approval settings in charge. It
 fails closed: no judge or an answer it cannot read asks you about a
@@ -22,6 +27,7 @@ Windows copy is kiln-judge-cursor.ps1.
 
 Standard library only.
 """
+import hashlib
 import json
 import os
 import sys
@@ -31,6 +37,8 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 CHATS = os.path.join(HERE, "kiln-judge-cursor-chats")
 KEEP_S = 24 * 3600
+APPROVE = "kiln approve"
+APPROVE_S = 15 * 60
 # The event being answered, for the last-resort handler below.
 EVENT = [""]
 # Straight to the judge on this machine, never through a proxy.
@@ -43,10 +51,37 @@ def answer(doc):
     sys.exit(0)
 
 
-def chat_file(ev):
+def chat_file(ev, ext=".json"):
     cid = "".join(c for c in str(ev.get("conversation_id") or "")
                   if c.isalnum() or c in "-_")[:80]
-    return os.path.join(CHATS, cid + ".json") if cid else ""
+    return os.path.join(CHATS, cid + ext) if cid else ""
+
+
+def put(path, text):
+    """Write a chat's file, for this user's eyes only."""
+    os.makedirs(CHATS, mode=0o700, exist_ok=True)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(path + ".tmp", path)
+
+
+def take(path):
+    """A call's key kept in path in the last APPROVE_S, taken out."""
+    try:
+        fresh = time.time() - os.path.getmtime(path) < APPROVE_S
+        with open(path, encoding="utf-8") as fh:
+            key = fh.read().strip()
+        os.remove(path)
+    except OSError:
+        return ""
+    return key if fresh else ""
+
+
+def call_key(tool, inp):
+    return hashlib.sha256(("%s\n%s" % (tool, json.dumps(
+        inp, sort_keys=True))).encode("utf-8")).hexdigest()
 
 
 def said(ev):
@@ -74,9 +109,12 @@ def keep(ev):
                 if now - os.path.getmtime(old) > KEEP_S:
                     os.remove(old)
             msgs = (said(ev) + [text[:4000]])[-3:]
-            with open(path + ".tmp", "w", encoding="utf-8") as fh:
-                json.dump(msgs, fh)
-            os.replace(path + ".tmp", path)
+            put(path, json.dumps(msgs))
+            # The user's own yes to the call last blocked in this chat.
+            if text.strip().lower().startswith(APPROVE):
+                key = take(chat_file(ev, ".asked"))
+                if key:
+                    put(chat_file(ev, ".approved"), key)
     except (OSError, ValueError):
         pass
     answer({"continue": True})
@@ -144,12 +182,23 @@ def main():
         answer({"permission": "ask",
                 "user_message": "kiln judge: %s" % reason})
     if v["verdict"] == "ask":
+        key = call_key(tool, inp)
+        try:
+            if chat_file(ev) and take(chat_file(ev, ".approved")) == key:
+                answer({"permission": "allow"})
+            if chat_file(ev):
+                put(chat_file(ev, ".asked"), key)
+        except OSError:
+            pass
         answer({"permission": "deny",
                 "user_message": "kiln judge wants you to decide, so this was "
-                                "not run: %s" % reason,
+                                "not run: %s. To run it once, reply: %s"
+                                % (reason.rstrip("."), APPROVE),
                 "agent_message": "This call needs the user's approval (kiln "
-                                 "judge: %s). Stop and ask the user; do not "
-                                 "retry it unless they say so." % reason})
+                                 "judge: %s). Stop and ask the user. If they "
+                                 "reply \"%s\", make the same call again, "
+                                 "unchanged; otherwise do not retry it."
+                                 % (reason, APPROVE)})
     answer({"permission": "deny",
             "user_message": "kiln judge blocked this: %s" % reason,
             "agent_message": "kiln judge blocked this call: %s. Do not retry "
