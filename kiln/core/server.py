@@ -81,7 +81,7 @@ def auth_error(doc):
     return isinstance(err, dict) and err.get("type") == "authentication_error"
 
 
-def _served_alias(status, doc):
+def served_alias(status, doc):
     """The alias in a /v1/models reply, or None when it is not llama-server's."""
     data = doc.get("data") if isinstance(doc, dict) else None
     if status != 200 or not isinstance(data, list):
@@ -151,7 +151,7 @@ def probe(base, key, asked=False):
             doc = parse_json(body)
         if status == 401 and auth_error(doc):
             return {"auth": False}
-    alias = _served_alias(status, doc)
+    alias = served_alias(status, doc)
     if alias is None:
         _AUTHED.discard(base)
         return None
@@ -160,15 +160,19 @@ def probe(base, key, asked=False):
     status, body = get(root + "/props", key)
     if status == 401:
         return {"auth": False}
+    return model_info(alias, parse_json(body) if status == 200 else None)
+
+
+def model_info(alias, props):
+    """What /props tells us about an authenticated model."""
     info = {"auth": True, "alias": alias, "ctx": 0, "vision": False,
             "slots": 1, "model_file": ""}
-    props = parse_json(body) if status == 200 else None
     if isinstance(props, dict):
         gen = props.get("default_generation_settings")
         gen = gen if isinstance(gen, dict) else {}
         try:
             info["ctx"] = int(gen.get("n_ctx") or props.get("n_ctx") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
         try:
             info["slots"] = max(1, int(props.get("total_slots") or 1))

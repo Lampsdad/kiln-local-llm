@@ -113,8 +113,9 @@ measured; how it works in Cursor, where it has not been tried
 
 Run `kiln hardware` (`./kiln.sh hardware`). It reads your GPU, picks the
 model, quant, MTP head and context window that fit, and prints exactly
-what `kiln get` would download. Run ahead of time for common NVIDIA
-cards:
+what `kiln get` would download. Under that it shows the speeds other
+people measured on the same GPU, once someone has posted theirs with
+`kiln share`. Run ahead of time for common NVIDIA cards:
 
 **What each card is recommended**
 
@@ -185,14 +186,18 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 |---|---|---|
 | Open the app | `kiln` | `./kiln.sh` |
 | Print the status board | `kiln status` | `./kiln.sh status` |
+| Check the setup and test a model reply | `kiln doctor` | `./kiln.sh doctor` |
+| Show working context windows | `kiln optimize` | `./kiln.sh optimize` |
 | Install llama.cpp and cloudflared, and put kiln on PATH | `kiln setup` | `./kiln.sh setup` |
 | What this GPU can run | `kiln hardware` | `./kiln.sh hardware` |
+| Prepare your measured speeds to post for others | `kiln share` | `./kiln.sh share` |
 | Download what kiln recommends | `kiln get` | `./kiln.sh get` |
 | Download a named model | `kiln get base` | `./kiln.sh get base` |
 | Download both Qwen3.8-27B builds | `kiln get both` | `./kiln.sh get both` |
 | Delete a model's files | `kiln rm gemma-12b` | `./kiln.sh rm gemma-12b` |
 | Serve a model | `kiln start` | `./kiln.sh start` |
 | Serve a named model | `kiln start ablit` | `./kiln.sh start ablit` |
+| Change the serving model, same address and tunnel | `kiln switch 9b` | `./kiln.sh switch 9b` |
 | Make a model your default for `kiln start` | `kiln default ablit` | `./kiln.sh default ablit` |
 | Let subagents run at once, not in turn | `kiln slots 4` | `./kiln.sh slots 4` |
 | Trade the MTP head for a larger window | `kiln start --no-mtp` | `./kiln.sh start --no-mtp` |
@@ -315,9 +320,26 @@ build than the one you have, and asks first at a terminal.
 
 ## Troubleshooting
 
-**Out of memory at load.** kiln's estimate is not exact. Start without
-the MTP head (`kiln start --no-mtp`), or download a smaller quant or
-model with `kiln get`.
+Run **`kiln doctor`** (`./kiln.sh doctor` on macOS and Linux), or press
+`h` in the app. It checks the installation, model files and client
+settings. With a supported model serving locally, it also asks for a
+short reply and a tool call. It never runs the tool. The last line
+suggests what to fix first.
+
+Use `kiln doctor --no-inference` to leave a busy model alone, or
+`kiln doctor --json` for a [report you can share](docs/reference.md#kiln-doctor).
+
+**Out of memory at load.** On NVIDIA, kiln checks how much memory
+other apps are using before it starts the model. If the server exits
+with an allocation error, kiln tries up to two smaller windows and
+remembers the one that worked. Run [`kiln optimize`](docs/reference.md#kiln-optimize)
+to see them. If the model still fails to load, close other GPU apps,
+start without the MTP head (`kiln start --no-mtp`), or get a smaller
+quant with `kiln get`.
+
+**Trouble after a llama.cpp update.** With the server stopped,
+`kiln optimize --restore` brings back the most recent older build
+that started successfully and still has a local backup.
 
 **Requests to Qwen4 fail with a 400 error.** The client sent
 `reasoning_effort` as `medium`, `minimal` or `max`. Send `low`, `high`,

@@ -5,6 +5,8 @@ page, [models.md](models.md), and so do clients,
 [clients.md](clients.md).
 
 - [Commands in detail](#commands-in-detail)
+- [kiln doctor](#kiln-doctor)
+- [kiln optimize](#kiln-optimize)
 - [The full-screen app](#the-full-screen-app)
 - [Finding the right setup for your GPU](#finding-the-right-setup-for-your-gpu)
 - [Keeping kiln up to date](#keeping-kiln-up-to-date)
@@ -101,6 +103,168 @@ Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
 `kiln/core/hardware.py` sizes the context window on all of them.
 
+### kiln doctor
+
+Run `kiln doctor` in the checkout you start the server from, or press
+`h` in the app. The report stays under Activity. While a model serves,
+`a` switches back to the dashboard.
+
+| Command | What it checks |
+|---|---|
+| `kiln doctor` | Local setup, server, clients, chat and tool calling |
+| `kiln doctor --no-inference` | The same checks without generating replies |
+| `kiln doctor --json` | The same report as JSON, also works with `--no-inference` |
+
+**Setup.** The report includes the platform, Python, the local kiln
+revision when available, GPU memory,
+system RAM, disk space and installed llama.cpp build. On NVIDIA it
+also looks for the driver version and free VRAM. With the server
+stopped, the memory estimate uses the model kiln would start. Without
+a complete model it checks space for a fresh recommended download.
+
+**Files.** Doctor checks the serving model when it recognizes it, or
+the default model on disk. It reads the GGUF headers of the weights,
+including split parts, and any selected draft model and projector. It
+compares the combined weight size to the catalog. A difference is a
+warning because local conversions can differ. It does no full-file
+checksum.
+
+**Local server.** Doctor checks the loopback port, the model list
+with this checkout's key, and the running context and slots when the
+server reports them. With a recognized model it sends two small fixed
+requests, each with a 30-second socket timeout. The first needs an
+assistant reply. The second needs a single call to a made-up
+`kiln_echo` function with the requested argument. Nothing executes.
+These requests can queue behind other work, affect the prompt cache
+and appear in server statistics. Use `--no-inference` to skip both.
+
+**Clients.** Doctor reads the local OpenCode and pi provider settings
+on the side where you run it. It checks the address, key reference
+and listed model without running client commands. For Cursor it checks
+pending changes and compares the saved override with kiln's record.
+The tunnel check looks at the local process and its log. Doctor never
+contacts a client URL or tests the public route, Cursor's encrypted key
+or a running editor. A custom endpoint can explain a warning.
+
+**Sharing the report.** Both formats omit the API key, client URLs,
+local paths, log lines and generated text. Review the hardware and
+model details before posting. Doctor starts or stops no services,
+writes no settings and uploads nothing. A stopped or loading server
+counts as a failed check. Exit code 1 means a check failed, 0 means
+none failed, and 2 means the arguments were invalid. Warnings and
+skipped checks alone leave the exit code at 0.
+
+### kiln optimize
+
+`kiln start` automatically adjusts the context window. On NVIDIA it
+checks memory use after the previous server exits. Desktop and driver
+usage up to the usual 1,536 MiB reserve is already in the estimate.
+If other applications use more, kiln sizes the window with the
+remaining VRAM. `kiln hardware` still describes the card's capacity.
+
+When the server exits before it is ready and the current log shows
+an allocation failure, kiln tries a smaller window up to twice. Each
+step takes three quarters of the last window, rounded down to a 4K
+block, with an 8K minimum for retries. For example, a 128K window
+can fall to 96K, then 72K. These retries work on every platform
+when Python and an explicit window are available. With `--fit on`,
+llama.cpp still handles sizing.
+
+The model, quant, draft head and vision projector stay as chosen.
+Fewer slots may fit in a smaller window. A forced `KILN_SLOTS` still
+wins. Clients and the tunnel wait for the successful attempt. A
+running server is never restarted by the optimizer.
+
+| Command | What it does |
+|---|---|
+| `kiln optimize` | List working windows and slot counts, most recent first. |
+| `kiln optimize --reset` | Forget launch history so the next start tries the full estimate again. |
+| `kiln optimize --restore` | With the server stopped, restore the most recent successful older llama.cpp build available on this platform. |
+
+Once the server is ready, kiln keeps up to 32 successful settings in
+`.kiln/optimize.json`. A recovered window applies only to a matching
+platform, GPU, backend, build, model files, slot settings and memory
+budget. When other apps release memory and a larger window fits, kiln
+tries the larger estimate again. Unknown hardware or build numbers skip
+saving. To skip optimization for one start, set `KILN_NO_OPTIMIZE=1`.
+The TUI benchmark does this for every trial.
+
+Restoring requires a saved success and a matching `llama-bin-bNNNNN`
+backup from `kiln update`. Kiln checks the build number and keeps the
+current build under its own number. It refuses to overwrite an existing
+backup. Run `kiln start` after restoring. Resetting the history also
+clears the record used for restore, leaving the folders on disk.
+
+The TUI warns when VRAM is at least 97% full and three substantial
+replies in a row each generate at less than a quarter of the earlier
+median speed. It needs at least five earlier replies in this run.
+This can indicate spilling into system memory. Close other GPU apps
+and check whether throughput recovers.
+
+### kiln switch
+
+`kiln switch 9b` replaces the model that is serving and keeps the
+address, the key and, when one is open, the public tunnel URL. Clients
+need no change. The steps:
+
+1. **Checks first.** While the current model still serves, kiln checks
+   that the new model's files are complete and readable, every split
+   part and any draft head and projector. It also checks that the
+   installed llama.cpp is new enough and that the model's window fits
+   this GPU. If a check fails, nothing changes.
+2. **Waits for replies.** Requests that are being answered finish
+   first, for up to 120 seconds (`--wait SECONDS`). `--force` stops
+   them. kiln reads only whether each slot is busy, never what it
+   holds.
+3. **Restarts.** The old server stops and the new one starts through
+   the same launcher as `kiln start`, with the same flags, port and
+   key, and the same [automatic recovery](#kiln-optimize). One GPU
+   runs one model, so the API pauses while the new model loads. On an
+   RTX 5090 the whole switch took about a minute from Muse Glimmer to
+   Qwen4 read from disk, and 36 s back to Glimmer, which was still in
+   memory. A public tunnel stays open at the same URL.
+   With `KILN_NO_TUNNEL=1` or the tunnel turned off, it closes.
+4. **Verifies, then tells the clients.** Only when the new server
+   answers with this checkout's key, and serves the model and quant
+   that were asked for, does kiln point OpenCode, pi, Cursor and the
+   judge at it.
+5. **Restores on failure.** If the new model does not load, kiln starts
+   the previous model again, once.
+
+| Command | What it does |
+|---|---|
+| `kiln switch` | List the installed models and quants, and the previous setup. |
+| `kiln switch 9b` | Switch to 9b, using the best quant on disk. |
+| `kiln switch 9b --quant Q8_0` | Switch to a named quant that is installed. |
+| `kiln switch base --no-mtp` | Switch without the draft head, for a larger window. |
+| `kiln switch --back` | Go back to the previous model, quant and draft setting. |
+| `kiln switch --cancel` | Stop a switch that is in progress. `c` in the app does the same. |
+
+**Cancelling.** If the old model has not stopped yet, it keeps serving.
+After that, kiln stops the load and leaves nothing running, as
+`kiln stop` does, and says which `kiln start` brings the old model
+back. Running `kiln stop` during a switch cancels it the same way.
+
+**What it refuses.** kiln switches only a server it started and can
+verify with its key. It refuses while a model is still loading, when
+another program answers on the port, or when the running model or its
+weights are not on disk, because then nothing could restore it. One
+switch runs at a time in each checkout.
+
+**With nothing serving**, `kiln switch 9b` checks the files the same way
+and then runs `kiln start 9b`, with the quant and draft setting asked
+for. The tunnel and the clients are set up as a start sets them up.
+
+`.kiln/switch.json` keeps the current and previous setups. A normal
+`kiln start` updates it, and a benchmark run does not. Your default
+model (`kiln default`) is unchanged. In the app, `s` on another model
+while one serves asks to switch instead of starting. Quitting the app
+lets a switch finish, as it does a start.
+
+What this is not: clients cannot pick a model and have kiln load it,
+and an idle model is not unloaded to free the GPU. A switch is
+something you run.
+
 ### Turning features off
 
 Everything past serving a model is a feature, and each can be turned
@@ -116,6 +280,10 @@ which waits for `kiln enable judge`.
 | `tunnel` | `kiln start` opens no tunnel, as `KILN_NO_TUNNEL=1` does, and the board and TUI drop the tunnel's rows and the `l` and `t` keys. A tunnel that is up is closed as you turn it off, and Cursor's override goes off with it, as on `kiln stop`. `cursor_tunnel.sh` opens none either. |
 | `cursor` | No `kiln cursor`, no hint or `C` key, and starts and stops leave Cursor alone. Turning it off first gives Cursor its own settings back, as `kiln cursor --off` does (with Cursor open, the moment it closes). With nothing left that needs a public URL, a start from the TUI opens no tunnel unless you press `l`. |
 | `selfupdate` | No daily check for a newer kiln, so no notice on the board and no `U` key. `kiln self-update` still runs when you type it. |
+| `doctor` | No `kiln doctor` command or `h` key in the TUI. |
+| `optimize` | Starts use the original hardware estimate. No automatic retries, saved settings, slowdown warning or `kiln optimize` command. |
+| `switch` | No `kiln switch` or `kiln switch --cancel`. In `kiln tui`, starting another model while one serves goes back to stopping the first and starting the second, as before kiln switch. |
+| `community` | No `kiln share`, and `kiln hardware` and the TUI's Estimated speed panel stop showing what others measured. |
 | `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its fidelity check (`v`) or bandwidth estimate either. `tui` needs it. |
 | `tui` | No `kiln tui`; `kiln` with no command prints the status board. |
 | `judge` | Off unless you turn it on. On, `kiln start` runs a small service on `127.0.0.1:8081` beside the model and puts a plugin in OpenCode's plugins folder, so each tool call that could change something is allowed, asked about or denied. Turning it off stops the service and removes the plugin. See [clients.md](clients.md#auto-approve-with-a-local-judge). |
@@ -247,6 +415,7 @@ command and shows its output as it happens:
 ```text
 n  next step     s  start      x  stop        d  download
 b  benchmark     k  copy key   u  copy URL    ?  every key
+h  run kiln doctor and leave the report under Activity
 D  delete the chosen model's files (Del too)
 f  make the chosen model your default (again: undo)
 e  explain Run statistics and the Intelligence column
@@ -451,6 +620,8 @@ off while it measures, and the server is stopped when it finishes.
 
 `p` copies the results as a markdown table, ready to paste into a
 [hardware report](https://github.com/Lampsdad/kiln-local-llm/issues/new?template=hardware_report.yml).
+`kiln share` makes a [community report](#sharing-your-speeds) of the same
+results, which `kiln hardware` shows to others with your GPU.
 The results are saved in `kiln-benchmark.json`, which also keeps each
 setup's latest speed across runs for Estimated speed. The same
 benchmark runs without the app:
@@ -508,6 +679,49 @@ traffic, CPU offload and compute costs can substantially change actual
 performance. Unknown GPU configurations get the raw tokens per second.
 [Measurement details](NOTES.md#qwen4-fidelity-reference)
 
+### Sharing your speeds
+
+`kiln share` (`./kiln.sh share`) turns what the benchmark measured into a
+report for other people with the same GPU. It reads
+`kiln-benchmark.json`, saves the report as `kiln-community-report.json`,
+prints it, and prints a link. The link opens a new GitHub issue with the
+report already in the form. kiln sends nothing: you read the report and
+press Submit yourself, or you don't. If the report is too long for a
+link, kiln prints the plain form link and asks you to paste the file.
+`kiln share --json` prints only the report.
+
+A report holds the GPU's name and memory, the platform (Linux, WSL,
+Windows or macOS), the kiln release and llama.cpp build, and for each
+model, quant and draft setting: the generation and prefill speeds, the
+draft acceptance, the window that loaded and the day it was measured.
+A setup that failed to load says only that. There are no file paths,
+host or user names, keys, addresses or error messages. It also holds a
+random id that kiln keeps in `.kiln/community.json`, so a newer report
+from the same machine replaces its older one instead of counting twice.
+
+Reports a maintainer accepts go into `kiln/core/community.json`, which
+ships with kiln. `kiln hardware` then shows a "Reported for the RTX
+5090 32 GB" section under its recommendation: each model's median
+speed, the range across machines, how many machines it comes from, the
+windows that loaded and how many machines it failed to load on. One
+machine never shows a range. A card is its name and its memory to the
+GB, so an 8 GB and a 16 GB RTX 4060 Ti are two cards. On AMD, kiln
+reads no model name ("AMD GPU (ROCm)"), so AMD cards of the same size
+share a row. `kiln tui`'s Estimated
+speed panel shows the same for a model it has not measured here yet.
+Once the benchmark has measured it, this machine's own figures replace
+them. Turn both off with `kiln disable community`.
+
+Maintainers: copy an issue's body to a file, or pipe it in, and run
+`python .github/scripts/community_table.py add FILE` (`-` reads stdin).
+It checks the report and keeps only the fields kiln reads, refusing a
+model or quant kiln does not list and a number outside plain bounds.
+Then it appends the report to `.github/community/reports.jsonl`, keeping
+the same report only once. `python .github/scripts/community_table.py
+build` then rewrites `kiln/core/community.json`. A test fails when the
+shipped table and the reports disagree. Nothing in this reaches the
+network.
+
 
 ---
 
@@ -553,6 +767,7 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | Variable | What it does |
 |---|---|
 | `KILN_MIN_CTX` | The context bar kiln sizes for, in tokens: 96K unless set. Lower favours quant quality, higher favours the window. See [models.md](models.md#trading-context-against-quality). |
+| `KILN_NO_OPTIMIZE=1` | Skip [automatic sizing adjustments and recovery](#kiln-optimize) for this launch. |
 | `KILN_NO_TUNNEL=1` | `kiln start` opens no tunnel: no public URL, though the server still listens on your LAN, behind the key. Cursor cannot reach it then. `l` in the app does the same. For good: `kiln disable tunnel`. |
 | `KILN_SLOTS` | The slots this one start opens, 1 to 8, whatever `kiln slots` saved and whatever the window has room for. The benchmark sets it to 1. |
 | `KILN_CACHE_RAM` | What `kiln start` passes as `--cache-ram`, in MiB. `0` leaves llama.cpp's own 8 GiB. Unset, kiln sizes it from system RAM. |
@@ -661,6 +876,7 @@ release, so old paths keep working.
 | `core/control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `core/server.py` | The API key, what answers on kiln's port, and the URL a client on this machine should use. |
 | `core/plan.py` | What kiln would serve from this checkout: the files on disk for each model, the window `kiln start` would open, and the models a client config lists. |
+| `core/community.py` | The community table: what a `kiln share` report may hold and the checks a posted one passes, the table built from accepted reports (`community.json`), and the lines `kiln hardware` and `kiln tui` show from it. |
 | `core/platform.py` | Windows, WSL, Linux or macOS, and from WSL the Windows side: each side's home folder, environment and paths. |
 | `core/paths.py` / `core/util.py` | Where the checkout and its files are; small helpers the features share. |
 | `core/features.py` / `core/config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, its TUI keys and the features it needs. The same file holds the default model (`kiln default`). |
@@ -673,6 +889,10 @@ release, so old paths keep working.
 | `features/client_config.py` | What `opencode.py` and `pi_agent.py` share: reading and writing a client's JSON config safely, on each side of WSL. |
 | `features/clients.py` | A ready hook (see `core/features.py`): once the server answers, moves every OpenCode and pi config kiln set up onto the model served. |
 | `features/tunnel.py` | The tunnel as a feature, and its facts for the TUI: whether `cloudflared` is installed, the tunnel's URL, why the last start had none. |
+| `features/doctor.py` | Setup checks, local model requests and the shareable `kiln doctor` report. |
+| `features/optimize.py` | Live memory budget, startup retries, working settings and llama.cpp build restoration. |
+| `features/switch.py` | `kiln switch`: checks the new model while the old one serves, waits for replies in progress, restarts through the launcher on the same port and key, verifies, then moves the clients; restores the previous model once if the load fails. |
+| `features/community.py` | `kiln share`: turns `kiln-benchmark.json` into a report and a prefilled GitHub issue link. Sends nothing. |
 | `features/selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
 | `features/bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
 | `features/fidelity.py` | The benchmark's fidelity check (`bench --fidelity`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
@@ -726,12 +946,15 @@ projector. On Windows, `kiln get` checks free space before it starts.
 
 ## Troubleshooting
 
+Start with [`kiln doctor`](#kiln-doctor). Follow the suggested fix and
+run it again to check the result.
+
 **Model loads but generation is slow.** Check that MTP actually engaged —
 `server.log` should mention the draft model. If `--spec-type draft-mtp`
 was rejected, your llama.cpp predates b9180. Run `kiln update`.
 
-**Out of memory at load.** The launcher sizes context to your card, but
-its estimate is not exact. Start without the MTP head (`kiln start
+**Out of memory at load.** If [automatic retries](#kiln-optimize) run
+out, close other GPU apps. Start without the MTP head (`kiln start
 --no-mtp`), or use the next quant down. kiln loads the best quant on
 disk, so on Windows download the smaller one with `kiln get` and move
 the larger file out of `models\`. On macOS and Linux, for the 27B,

@@ -35,6 +35,30 @@ def check_url(url):
     return url
 
 
+def check_provider(ctx, command, url, key, expected_key, models, default):
+    """Check the local provider without contacting its URL or evaluating
+    its key reference. A pinned remote URL can be intentional."""
+    fix = "kiln " + command
+    if key != expected_key:
+        return ("warn", "Key reference differs from this checkout",
+                "To use this checkout, run " + fix)
+    if not isinstance(url, str) or not url:
+        return "warn", "Missing provider URL", fix
+    local = ("http://127.0.0.1:%d/v1" % ctx["port"],
+             "http://localhost:%d/v1" % ctx["port"])
+    if url.rstrip("/") not in local:
+        return ("warn", "Provider uses a different endpoint, untested",
+                "If you want this local server, run " + fix)
+    alias = ctx["alias"]
+    if not models or (alias and alias not in models):
+        return "warn", "Model missing from the provider", fix
+    if (alias and isinstance(default, str) and default.startswith("kiln/")
+            and default != "kiln/" + alias):
+        return "warn", "Default is a different kiln model", fix
+    return "ok", "Local provider and key reference match" + (
+        ", served model listed" if alias else ""), ""
+
+
 # ---------------------------------------------------------------
 #  The config file
 # ---------------------------------------------------------------

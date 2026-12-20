@@ -249,6 +249,23 @@ def board_row(ctx):
             "starts_on": doc.get("model") or ""}
 
 
+def diagnose(ctx):
+    doc, _ = load_config(config_path(None))
+    providers = doc.get(KEY) or {}
+    if PROVIDER_ID not in providers:
+        return ("skip", "No kiln provider", "") if shutil.which(COMMAND) else None
+    notes = []
+    check_enabled(doc, notes)
+    if notes:
+        return "warn", "Provider hidden", "Check enabled_providers and disabled_providers"
+    block = providers[PROVIDER_ID]
+    options = block.get("options") or {}
+    models = block.get("models")
+    return client_config.check_provider(
+        ctx, COMMAND, options.get("baseURL"), options.get("apiKey"),
+        key_reference(), models if isinstance(models, dict) else {}, doc.get("model"))
+
+
 def board_config(front):
     """The config the status board looks in, found as kiln.sh and kiln.bat
     found it: the first of three names that exists."""
@@ -273,7 +290,7 @@ FEATURE = features.Feature(
     "kiln opencode: list the local models in OpenCode; each start moves it "
     "to the model served",
     verbs=("opencode",), requires=("client_config",),
-    board_rows=board_row, next_hint=next_hint, client=True,
+    board_rows=board_row, next_hint=next_hint, client=True, diagnose=diagnose,
     tui_actions={"opencode": (["opencode"], "Set up OpenCode")},
     tui_keys=("simple:opencode",))
 

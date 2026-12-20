@@ -67,6 +67,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 sys.dont_write_bytecode = True
@@ -913,6 +914,36 @@ def board_row(ctx):
             "waiting": waiting(), "needs_tunnel": True}
 
 
+def diagnose(ctx):
+    if waiting():
+        return "warn", "Connection pending", "Quit Cursor and reopen it"
+    rec = load_record()
+    if not rec:
+        if os.path.exists(RECORD):
+            return "warn", "Unreadable Cursor record", "Check .kiln/cursor.json"
+        return None
+    if not ctx["alias"]:
+        return "skip", "No local model to check against", ""
+    url = rec.get("url")
+    if not url:
+        return "warn", "No active connection", "Check kiln cursor --status"
+    if host_of(url).endswith(".trycloudflare.com"):
+        if url != (ctx["tunnel"] or {}).get("url"):
+            return "warn", "Quick tunnel missing or changed", "Check kiln cursor --status"
+    # Inspect the saved settings, never the encrypted key or a public URL.
+    db = Path(local_path(rec["db"])).absolute().as_uri()
+    con = sqlite3.connect(db + "?mode=ro", uri=True, timeout=2)
+    try:
+        data = json.loads(_text(_settings_row(con)[0]))
+    finally:
+        con.close()
+    if not data.get("useOpenAIKey") or data.get("openAIBaseUrl") != url:
+        return "warn", "Override differs from kiln's settings", "kiln cursor"
+    if rec.get("key") and rec["key"] != key_tag(server.read_key()):
+        return "warn", "Local key changed", "Paste the current key in Cursor's Models settings"
+    return "ok", "Saved override matches, public route and Cursor key untested", ""
+
+
 def next_hint(ctx):
     """The status board's last hint, once OpenCode and pi have had theirs.
     kiln.sh also says when Cursor is set up, and when it has no tunnel."""
@@ -944,7 +975,7 @@ FEATURE = features.Feature(
     "kiln cursor: point Cursor at the model, and keep it on each new tunnel",
     verbs=("cursor",),
     hooks=(("ready", 30, on_tunnel), ("stop", 30, on_stop)),
-    board_rows=board_row, slow_facts=slow_facts, client=True,
+    board_rows=board_row, slow_facts=slow_facts, client=True, diagnose=diagnose,
     next_hint=next_hint,
     tui_actions={
         # Never waits: with Cursor open, the change is made once it closes.

@@ -508,7 +508,7 @@ def server_facts(plat, port, key):
     out = {"state": state, "port": port, "local_url": root + "/v1",
            "alias": "", "quant": "", "ctx": 0, "vision": False,
            "slots": 1, "slots_suggested": 1, "auth": True, "tunnel": "",
-           "shadowed": in_the_way}
+           "shadowed": in_the_way, "managed": llama_up}
     if info:
         out.update(auth=info.get("auth", True),
                    alias=info.get("alias", ""), ctx=info.get("ctx", 0),
@@ -649,7 +649,7 @@ def build_args(req):
 
     if variant and variant not in hardware.MODELS:
         raise ValueError("unknown variant")
-    if (no_mtp or local) and action != "start":
+    if (no_mtp or local) and action not in ("start", "switch"):
         raise ValueError("no_mtp and local are start options")
     if action == "rm" and not variant:
         raise ValueError("rm needs a variant")
@@ -658,10 +658,10 @@ def build_args(req):
     if action not in table:
         raise ValueError("unknown action")
     args = list(table[action][0])
-    if action == "start":
+    if action in ("start", "switch"):
         # Always named: with none, Windows opens an interactive picker.
         if not variant:
-            raise ValueError("start needs a variant")
+            raise ValueError("%s needs a variant" % action)
         args += [variant] + (["--no-mtp"] if no_mtp else [])
         env = {"KILN_NO_TUNNEL": "1"} if local else {}
         quant = req.get("quant")
@@ -691,6 +691,11 @@ ACTIONS = {
     "stop": (["stop"], "Stop the server"),
     "key-rotate": (["key", "rotate"], "Rotate the API key"),
 }
+
+
+# Jobs that go on when the front end quits: each leaves a server that
+# should keep serving, and stopping one halfway would leave none.
+OUTLIVE_THE_APP = ("start", "switch")
 
 
 def actions():
@@ -1034,7 +1039,7 @@ class Control:
         Returns the titles of what was cancelled."""
         gone = []
         for job in list(self.jobs.values()):
-            if job.running and job.action != "start":
+            if job.running and job.action not in OUTLIVE_THE_APP:
                 job.cancel()
                 gone.append(job.title)
         # Nothing reads a job's log once the front end has gone, and a

@@ -137,6 +137,10 @@ class Entry(unittest.TestCase):
         "pi_agent": (["--help"], {}, 0, "usage: kiln pi"),
         "cursor": (["--help"], {}, 0, "usage: kiln cursor"),
         "judge": (["--help"], {}, 0, "usage: kiln judge"),
+        "doctor": (["--help"], {}, 0, "usage: kiln doctor"),
+        "optimize": (["--help"], {}, 0, "usage: kiln optimize"),
+        "switch": (["--help"], {}, 0, "usage: kiln switch"),
+        "community": (["--help"], {}, 0, "usage: kiln share"),
         "selfupdate": (["--help"], {}, 0, "usage: kiln self-update"),
         # argv[0] is the module's own file, as when it was run directly.
         "bench": (["--help"], {}, 0, "usage: bench.py"),
@@ -192,10 +196,12 @@ class Forwarders(unittest.TestCase):
 
     # sweep came after the move, and fidelity and gguf (v1.4.2) were
     # merged in after it, so nothing on this branch names scripts/ for
-    # them: bench and kiln tui import them from kiln/. The judge is
-    # newer than the move too.
+    # them: bench and kiln tui import them from kiln/. Later features
+    # likewise never had a scripts/ entry point.
     NAMES = sorted(n for n in entry.MODULES
-                   if n not in ("sweep", "fidelity", "gguf", "judge"))
+                   if n not in ("sweep", "fidelity", "gguf", "judge",
+                                "doctor", "optimize", "switch",
+                                "community"))
 
     def test_each_old_path_is_still_there(self):
         for name in self.NAMES:

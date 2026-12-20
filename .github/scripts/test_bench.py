@@ -575,7 +575,8 @@ class Run(unittest.TestCase):
         for c, setup in zip(starts, self.setups()):
             # One slot, whatever kiln slots says: the figures compare.
             self.assertEqual(c[2], {"QUANT": setup.quant, "KILN_NO_TUNNEL": "1",
-                                    "KILN_NO_CLIENTS": "1", "KILN_SLOTS": "1"})
+                                    "KILN_NO_CLIENTS": "1", "KILN_SLOTS": "1",
+                                    "KILN_NO_OPTIMIZE": "1", "KILN_BENCHMARK": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
         self.assertEqual(actions, ["stop", "start"] * 3 + ["stop"])

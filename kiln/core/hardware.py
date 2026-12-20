@@ -2002,9 +2002,9 @@ def cmd_report(args):
     rule = " %s%s%s" % (c(90), "-" * 60, c(0))
     if not win:
         print()
-    for title, rec, rows in (("This machine", False, detect_rows()),
-                             ("What it should run", True,
-                              recommend_rows(args))):
+    here, wanted = detect_rows(), recommend_rows(args)
+    for title, rec, rows in (("This machine", False, here),
+                             ("What it should run", True, wanted)):
         print(" %s%s%s" % (c(97), title, c(0)))
         print(rule)
         for k, v in rows:
@@ -2027,8 +2027,24 @@ def cmd_report(args):
                                          c(0) if vc else ""))
         print(rule)
         print()
+    # What other machines with this GPU measured (kiln share).
+    from kiln.core import community
+    others = community.hardware_section(dict(here).get("GPU_NAME"),
+                                        dict(here).get("VRAM_MIB"),
+                                        dict(wanted).get("REC_FAMILY"))
+    if others and others[1]:
+        print(" %s%s%s" % (c(97), others[0], c(0)))
+        print(rule)
+        width = max(len(name) for name, _ in others[1])
+        for name, said in others[1]:
+            print("  %-*s  %s" % (width, name, said))
+        print(rule)
+        print()
     print(" %s%s   downloads exactly this%s"
           % (c(90), "kiln get" if win else "./kiln.sh get", c(0)))
+    if others and not others[1]:
+        print(" %s%s %s prepares yours.%s" % (
+            c(90), others[0], "kiln share" if win else "./kiln.sh share", c(0)))
     print(" %sSet KILN_MIN_CTX to trade context against quant quality.%s"
           % (c(90), c(0)))
     print()

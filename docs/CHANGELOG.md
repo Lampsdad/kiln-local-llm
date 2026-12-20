@@ -8,6 +8,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Automatic startup recovery.** `kiln start` accounts for VRAM in
+  use on NVIDIA and retries with a smaller context after allocation
+  failures. [`kiln optimize`](reference.md#kiln-optimize) shows the
+  working settings, forgets them with `--reset`, or restores a working
+  llama.cpp backup with `--restore`. The TUI warns about sustained
+  slowdowns on a nearly full GPU.
+
+- **`kiln doctor`**, also `h` in the app, checks the setup, model files,
+  local server and client settings. It tests a short reply and a tool
+  call without executing anything the model returns. `--no-inference`
+  skips those requests and `--json` prints the results for sharing.
+  See [the reference](reference.md#kiln-doctor).
+
+- **`kiln switch`: change models without changing the address.**
+  `kiln switch 9b` checks the new model's files, llama.cpp build and fit
+  first, then waits for replies in progress (`--wait`, `--force`). It
+  restarts through the same launcher as `kiln start` on the same port
+  and key, and keeps a public tunnel at the same URL. Clients are moved
+  only once the new model answers as asked. A failed load brings the
+  previous model back, once. `kiln switch --back` returns to the
+  previous setup, and `kiln switch --cancel`, `c` in the app or
+  `kiln stop` cancels one in progress. In `kiln tui`, `s` on another
+  model while one serves asks to switch. See
+  [reference.md](reference.md#kiln-switch).
+
+- **Community speeds: `kiln share`.** `kiln share` turns what the
+  benchmark measured into a report: GPU, kiln and llama.cpp versions,
+  and per model and quant the speeds and the window that loaded. It
+  has no paths, names, keys or addresses. kiln prints a link that opens
+  a GitHub issue with the report filled in, and sends nothing itself.
+  Accepted reports ship in `kiln/core/community.json`. `kiln hardware`
+  shows what other machines with your GPU measured, and so does the
+  Estimated speed panel in `kiln tui` until the benchmark has measured
+  that model here. A new issue form (`community_report.yml`) takes the
+  reports. A maintainer adds them with
+  `.github/scripts/community_table.py`. See
+  [reference.md](reference.md#sharing-your-speeds).
+
 - **Features can be turned off.** `kiln features` lists what kiln adds
   on top of serving a model (OpenCode, pi, Cursor, the tunnel, the
   update check, the benchmark, the TUI), `kiln disable NAME` turns one

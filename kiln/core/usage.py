@@ -68,6 +68,7 @@ does not know are kept. It is written whole, then renamed into place.
 import datetime
 import json
 import os
+import statistics
 import time
 from collections import deque
 
@@ -110,6 +111,16 @@ def gen_tps(reply):
     return reply.get("gen_tps") or rate(reply["gen_tokens"], reply["gen_ms"])
 
 
+def memory_slowdown(session, gpu):
+    """A sustained drop on a nearly full card can mean memory spilling.
+    Compare only substantial, non-overlapping replies in this run."""
+    total = (gpu or {}).get("total_mib", 0)
+    speeds = session.get("speeds", [])
+    if not total or not total * 0.97 <= gpu.get("used_mib", 0) <= total:
+        return False
+    return len(speeds) >= 8 and max(speeds[-3:]) * 4 < statistics.median(speeds[:-3])
+
+
 # ---------------------------------------------------------------
 #  The session: since the server started
 # ---------------------------------------------------------------
@@ -129,6 +140,7 @@ class Session:
         self.ctx_max = 0
         self.ctx_used = 0
         self.recent = deque(maxlen=RECENT)
+        self.speeds = deque(maxlen=RECENT)
         self.last = None          # the last reply
         self.last_draft = None    # the last reply with draft figures
         self.live = None          # the request running now, if any
@@ -160,6 +172,8 @@ class Session:
                          "tokens": 0, "tps": 0.0}
             self.running.add(e["task"])
             self.at_once = max(self.at_once, len(self.running))
+            if len(self.running) > 1:
+                self.speeds.clear()
             if e.get("waited") is not None:
                 self.turns += 1
                 self.waited += bool(e["waited"])
@@ -181,7 +195,10 @@ class Session:
             self.last = e
             # A reply that wrote nothing has no speed to plot.
             if e["gen_tokens"]:
-                self.recent.append(gen_tps(e))
+                speed = gen_tps(e)
+                self.recent.append(speed)
+                if e["gen_tokens"] >= 32 and speed > 0 and len(self.running) <= 1:
+                    self.speeds.append(speed)
             if e.get("draft_generated"):
                 self.last_draft = e
         elif kind == "error":
@@ -201,6 +218,7 @@ class Session:
                "gen_tokens": self.gen_tokens,
                "ctx_max": self.ctx_max, "ctx_used": self.ctx_used,
                "recent": list(self.recent),
+               "speeds": list(self.speeds),
                "live": dict(self.live) if self.live else None,
                "last": None, "draft": None,
                # None where the engine's record does not say (turns).

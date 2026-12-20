@@ -75,6 +75,15 @@ def section(text, label):
 
 
 class StaticChecks(unittest.TestCase):
+    def test_doctor_dispatch_checks_feature_and_forwards_flags(self):
+        text = read("scripts", "windows", "kiln.bat")
+        self.assertRegex(text, r'if /I "%CMD%"=="doctor"\s+goto :cmd_doctor')
+        body = section(text, ":cmd_doctor")
+        self.assertIn("call :need_feature DOCTOR doctor", body)
+        self.assertIn('main__.py" doctor %2 %3', body)
+        self.assertIn("exit /b %errorlevel%", body)
+        self.assertIn("%C_AC%doctor%C_0%", section(text, ":cmd_help"))
+
     def test_no_errorlevel_is_read_inside_an_if_block(self):
         # The house style indents every line inside a ( ) block. Inside
         # one, %errorlevel% is expanded when the block is parsed, before
@@ -424,6 +433,16 @@ class FrontDoor(unittest.TestCase):
                      "disable holodeck", "features"):
             self.run_kiln(kiln, tail)
         self.assertEqual(len(self.events(dst)), 6)
+
+    def test_optimize_dispatch_and_switch(self):
+        root = os.path.join(self.checkout(), "kiln.bat")
+        r = self.run_kiln(root, "optimize --help")
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("usage: kiln optimize", r.out)
+        self.assertEqual(self.run_kiln(root, "disable optimize").returncode, 0)
+        r = self.run_kiln(root, "optimize")
+        self.assertEqual(r.returncode, 1, r.out)
+        self.assertIn("kiln enable optimize", r.out)
 
     def test_unknown_command_fails_and_still_prints_help(self):
         dst = self.checkout()

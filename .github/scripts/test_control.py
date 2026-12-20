@@ -71,6 +71,12 @@ class BuildArgs(unittest.TestCase):
                          "Delete Qwen3.8-27B")
 
     def test_start_options(self):
+        self.ok({"action": "switch", "variant": "base", "no_mtp": True,
+                 "quant": "UD-Q5_K_XL", "local": True},
+                ["switch", "base", "--no-mtp"],
+                {"QUANT": "UD-Q5_K_XL", "KILN_NO_TUNNEL": "1"})
+        self.bad({"action": "switch", "variant": "9b", "quant": "missing"})
+        self.bad({"action": "switch"})
         self.ok({"action": "start", "variant": "base", "no_mtp": True},
                 ["start", "base", "--no-mtp"])
         # Local means the scripts' own switch, not a different command.
@@ -1009,11 +1015,14 @@ class Serialising(unittest.TestCase):
     def test_shutdown_cancels_all_but_a_start(self):
         other = self.ctl.run({"action": "opencode"})
         start = self.ctl.spawn("start", "s", ["start", "base"])
-        self.wait_for_log(start)
-        self.wait_for_log(other)
+        # A switch stopped halfway would leave no model serving.
+        switch = self.ctl.spawn("switch", "w", ["switch", "9b"])
+        for job in (start, other, switch):
+            self.wait_for_log(job)
         gone = self.ctl.shutdown()
         self.assertEqual(len(gone), 1)
         self.assertFalse(start.cancelled)
+        self.assertFalse(switch.cancelled)
 
     def test_shutdown_takes_every_log_with_it(self):
         # A start job keeps running, and its log holds the API key.

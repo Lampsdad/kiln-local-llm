@@ -307,7 +307,9 @@ class Wiring(unittest.TestCase):
         text = self.read("scripts", "windows", "start.bat")
         call = text.index("call :hooks ready\n")
         self.assertLess(text.index(":ready"), call)
-        self.assertLess(call, text.index("if defined KILN_NO_TUNNEL"))
+        # The public URL step follows the local hooks. Earlier checks
+        # decide whether a switch can keep the existing tunnel.
+        self.assertLess(call, text.index("if defined KILN_NO_TUNNEL ("))
         self.assertIn('"%~dp0..\\..\\kiln\\__main__.py" hooks %*', text)
 
     def test_the_ready_hook_is_clients_main(self):

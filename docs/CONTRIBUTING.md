@@ -18,6 +18,11 @@ RTX 5090 row has been validated by hand. If you ran this on a 3090, a
 window that actually loaded. That is how the table stops being an
 estimate.
 
+If you have run the benchmark (`b` in `kiln tui`), `kiln share` prepares
+a [community report](https://github.com/Lampsdad/kiln-local-llm/issues/new?template=community_report.yml)
+with the speeds and windows it measured. `kiln hardware` then shows them
+to everyone with the same GPU.
+
 ## Ground rules for tuned values
 
 Several constants here are load-bearing and were derived from the
@@ -110,6 +115,9 @@ adds:
   runs once the server answers; one ordered after it gets the public
   URL. No hook may take the tunnel's own order, `TUNNEL_ORDER`.
 - `board_rows` and `slow_facts`: its facts on the TUI board.
+- `diagnose` optionally contributes one check to `kiln doctor`.
+  Keep it read-only. Both report formats print its text, so leave
+  out keys, paths, URLs and raw errors.
 - `next_hint`: its line in the status board's `Next:` hint.
 - `tui_actions` and `tui_keys`: what the TUI may run for it, and the
   keys hidden while it is off.

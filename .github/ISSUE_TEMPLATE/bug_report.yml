@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing: run `kiln status` (`./kiln.sh status` on
-        macOS/Linux) and paste the board below. It answers most of the
-        questions here on its own.
+        Run `kiln doctor` (`./kiln.sh doctor` on macOS/Linux) and
+        paste the report below. Use `--no-inference` to skip the
+        two local test requests.
 
   - type: textarea
     id: what-happened
@@ -85,8 +85,8 @@ body:
   - type: textarea
     id: status
     attributes:
-      label: Output of `kiln status`
-      description: '`./kiln.sh status` on macOS/Linux.'
+      label: Output of `kiln doctor`
+      description: 'Review the hardware and model details before sharing. On an older release, use `kiln status`.'
       render: text
 
   - type: textarea

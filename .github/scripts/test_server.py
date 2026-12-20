@@ -442,7 +442,8 @@ class StartScripts(unittest.TestCase):
 
     def test_ctrl_c_is_handled_from_the_moment_the_server_starts(self):
         for f in self.SCRIPTS:
-            lines = self.read(os.path.join("scripts", "unix", f)).splitlines()
+            lines = [line.lstrip() for line in
+                     self.read(os.path.join("scripts", "unix", f)).splitlines()]
             with self.subTest(f):
                 traps = [i for i, line in enumerate(lines) if line.startswith("trap ")]
                 launch = lines.index('"$BINARY" \\')

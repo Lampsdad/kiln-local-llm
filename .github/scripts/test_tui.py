@@ -383,6 +383,11 @@ class App(unittest.TestCase):
                         break
                 await coro_fn(app, pilot)
         asyncio.run(go())
+        # A job still printing when the test ends holds its log open,
+        # and on Windows the runner then cannot remove its temp folder.
+        for job in list(getattr(ctl, "jobs", {}).values()):
+            if isinstance(job, control.Job):
+                job.wait(20)
         return app, ctl
 
     def test_status_is_shown(self):
@@ -448,6 +453,74 @@ class App(unittest.TestCase):
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "ablit",
                                          "quant": "UD-Q5_K_XL", "no_mtp": True, "local": True}])
 
+    def test_switch_waits_and_preserves_current_tunnel_without_benchmark_offer(self):
+        state = canned_status("ready")
+        state["server"]["tunnel"] = "https://keep.trycloudflare.com/v1"
+
+        async def go(app, pilot):
+            await pilot.press("down", "m", "s")
+            self.assertIsInstance(app.screen, self.tui_app.Confirm)
+            self.assertIn("active replies", app.screen.body)
+            self.assertIn("same URL", app.screen.body)
+            self.assertIn("refusal behaviour", app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(state))
+        self.assertEqual(ctl.requests, [{"action": "switch", "variant": "ablit",
+                                         "quant": "UD-Q5_K_XL", "no_mtp": True, "local": False}])
+
+    def test_a_server_that_stops_under_the_switch_dialog_gets_a_start(self):
+        # A switch with nothing to replace runs as a start, and on Linux
+        # stays in the foreground: as a start job the busy check knows it.
+        state = canned_status("ready")
+
+        async def go(app, pilot):
+            await pilot.press("down", "m", "s")
+            self.assertIn("active replies", app.screen.body)
+            app.status["server"]["state"] = "stopped"
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        _, ctl = self.drive(go, FakeControl(state))
+        self.assertEqual([r["action"] for r in ctl.requests], ["start"])
+
+    def test_cancel_asks_a_switch_to_stop_itself_before_killing_it(self):
+        # Killed at once, a switch can leave a load running (POSIX) or a
+        # tunnel open to an empty port (Windows): c asks it first.
+        class SlowControl(FakeControl):
+            def __init__(self, status):
+                FakeControl.__init__(self, status)
+                self.spawned = []
+
+            def run(self, req):
+                control.build_args(req)
+                self.requests.append(req)
+                job = control.Job("1", req["action"], control.title_for(req), ["x"])
+                self.jobs[job.id] = job
+                # Still switching until c ends it.
+                job.start([sys.executable, "-c", "import time; time.sleep(60)"],
+                          lambda: None)
+                return job
+
+            def spawn(self, action, title, args, env=None):
+                self.spawned.append(args)
+
+        state = canned_status("ready")
+
+        async def go(app, pilot):
+            await pilot.press("down", "m", "s")
+            await pilot.press("y")
+            await pilot.pause(0.2)
+            job = app.ctl.jobs[app.job_id]
+            await pilot.press("c")
+            self.assertEqual(app.ctl.spawned, [["switch", "--cancel"]])
+            self.assertFalse(job.cancelled)
+            await pilot.press("c")
+            self.assertTrue(job.cancelled)
+            self.assertEqual(len(app.ctl.spawned), 1)
+            self.assertIsNotNone(job.wait(20))
+        _, ctl = self.drive(go, SlowControl(state))
+        self.assertEqual(ctl.requests[0]["action"], "switch")
+
     @staticmethod
     def with_clients(cursor_here, cursor_wired=False, opencode_wired=False):
         st = canned_status()
@@ -469,10 +542,11 @@ class App(unittest.TestCase):
         their switches false and their keys hidden (features.py)."""
         keys = {"cursor": ["simple:cursor"], "tunnel": ["toggle_local",
                                                         "copy:tunnel"],
-                "bench": ["benchmark"], "selfupdate": ["simple:self-update"]}
+                "bench": ["benchmark"], "selfupdate": ["simple:self-update"],
+                "doctor": ["simple:doctor"]}
         st["switches"] = {n: n not in names for n in
                           ("opencode", "pi", "tunnel", "cursor", "bench",
-                           "selfupdate", "tui")}
+                           "selfupdate", "tui", "doctor")}
         st["hidden_keys"] = sorted(k for n in names for k in keys.get(n, []))
         for n in names:
             (st.get("clients") or {}).pop(n, None)
@@ -480,20 +554,37 @@ class App(unittest.TestCase):
 
     def test_a_feature_that_is_off_has_no_keys(self):
         st = self.switched_off(self.with_clients(cursor_here=True),
-                               "cursor", "bench")
+                               "cursor", "bench", "doctor")
 
         async def go(app, pilot):
             self.assertFalse(app.check_action("simple", ("cursor",)))
+            self.assertFalse(app.check_action("simple", ("doctor",)))
             self.assertFalse(app.check_action("benchmark", ()))
             self.assertTrue(app.check_action("simple", ("opencode",)))
             help_text = self.tui_app.help_text(app.status["hidden_keys"])
             self.assertNotIn("connect Cursor", help_text)
+            self.assertNotIn("kiln doctor", help_text)
             self.assertNotIn("On the benchmark screen", help_text)
             self.assertIn("connect OpenCode", help_text)
             await pilot.press("b")
             await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, self.tui_app.BenchScreen)
         self.drive(go, FakeControl(st))
+
+    def test_doctor_leaves_its_report_in_activity(self):
+        async def go(app, pilot):
+            self.assertIn("kiln doctor", self.tui_app.help_text())
+            await pilot.press("h")
+            for _ in range(50):
+                await pilot.pause(0.05)
+                if app.job_state == "done":
+                    break
+            self.assertEqual(app.job_state, "done")
+            self.assertEqual(app.shown, "job")
+            await pilot.press("a")
+            self.assertEqual(app.shown, "dash")
+        _, ctl = self.drive(go, FakeControl(canned_status("ready")))
+        self.assertEqual(ctl.requests, [{"action": "doctor"}])
 
     def test_with_the_tunnel_off_a_start_does_not_ask_for_one(self):
         st = self.switched_off(self.with_clients(cursor_here=True), "tunnel")
@@ -1067,7 +1158,15 @@ class App(unittest.TestCase):
     def test_estimated_speed_keeps_its_place_before_download(self):
         self.check_resize(on_disk=False)
 
-    def check_resize(self, on_disk):
+    def test_estimated_speed_keeps_its_place_with_others_speeds(self):
+        # kiln share's table adds a line, two where 80 columns wrap it.
+        line = ("Reported for the RTX 5090 32 GB: 192 t/s MTP on (2 machines, "
+                "failed on 1 more); 170 t/s MTP off (1 machine)")
+        with mock.patch.object(self.tui_app.community, "speed_line",
+                               lambda *a: line):
+            self.check_resize(on_disk=False, others=True)
+
+    def check_resize(self, on_disk, others=False):
         # Reported twice: in a short terminal the panel folded into the
         # Models border (WSL, models on disk) or vanished (Windows, none
         # downloaded). One app, resized a row at a time as a window is
@@ -1084,6 +1183,7 @@ class App(unittest.TestCase):
                                  group="g%d" % (i // 2), **fill)
                             for i in range(12)]
             st["start_default"] = "m0"
+            st["switches"] = {"community": others}
             return st
 
         def check(app, width, height):
@@ -1107,6 +1207,8 @@ class App(unittest.TestCase):
             seen = table.scrollable_content_region.height - 1
             self.assertTrue(table.scroll_y <= table.cursor_row
                             < table.scroll_y + max(seen, 1), where)
+            if others:
+                self.assertIn("Reported for", self.speed_text(app)[1], where)
 
         async def go(app, pilot):
             await pilot.press(*["down"] * 10)
@@ -2396,6 +2498,29 @@ class App(unittest.TestCase):
             self.assertIn("start again from zero", warned[0])
         with mock.patch.object(self.tui_app.KilnApp, "notify", record):
             self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_sustained_slowdown_warning_follows_the_optimize_switch(self):
+        from test_serverlog import MTP_ON, STARTUP
+        slow = MTP_ON.replace("152.41 tokens", "12.00 tokens")
+        self.serve_log(STARTUP + MTP_ON * 5 + slow * 3)
+        self.gpu_answering(dict(self.GPU, used_mib=32500))
+        with mock.patch.dict(os.environ, KILN_NO_OPTIMIZE=""):
+            for enabled in (True, False):
+                state = canned_status("ready")
+                state["switches"] = {"optimize": enabled}
+                warnings = []
+
+                def record(app, message, **kw):
+                    if "VRAM is nearly full" in message:
+                        warnings.append(message)
+
+                async def go(app, pilot):
+                    self.assertTrue(await self.until(
+                        pilot, lambda: self.replies(app) == 8 and app.gpu))
+                    await pilot.pause(0.6)
+                    self.assertEqual(len(warnings), int(enabled))
+                with mock.patch.object(self.tui_app.KilnApp, "notify", record):
+                    self.drive(go, FakeControl(state))
 
     def test_no_nvidia_smi_means_no_gpu_line_and_no_more_asking(self):
         calls = self.gpu_answering(None)

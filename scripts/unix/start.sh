@@ -56,8 +56,6 @@ fi
 # Before the stop below: a build too old for this family exits
 # here, and should leave whatever is serving now alone.
 kiln_model_args "$BINARY"
-# Slots and the RAM cache (lib_select.sh): SLOT_ARGS.
-kiln_slot_args "$BINARY"
 
 # ── stop any running instances ───────────────────────────────
 # KILN_NO_TUNNEL=1 gives this start no tunnel: no public URL, though
@@ -74,13 +72,51 @@ fi
 # for a start that is to have none: left until the new server had
 # loaded, the old public URL reached it for those minutes, and for
 # good when the load failed.
-if [ "$PLATFORM" = linux ] && [ -z "$NO_TUNNEL" ]; then
+if [ -n "${KILN_SWITCH_LOAD:-}" ]; then
+    # The coordinator verified the files. Check again that the source
+    # model is ours and idle immediately before releasing it.
+    "$KILN_PY" kiln/__main__.py switch --handoff || exit 3
+    kiln_stop_server "$PORT" || true
+    if [ -z "${KILN_SWITCH_KEEP:-}" ] || [ -n "$NO_TUNNEL" ]; then
+        kiln_stop_tunnel "$PORT" || true
+    fi
+elif [ "$PLATFORM" = linux ] && [ -z "$NO_TUNNEL" ]; then
     echo "Stopping any existing llama-server (cloudflared left running for stable URL)..."
     kiln_stop_server "$PORT" || true
 else
     echo "Stopping any existing instances..."
     kiln_stop_server "$PORT" || true
     kiln_stop_tunnel "$PORT" || true
+fi
+
+# A switch must release the old server's VRAM before measuring what
+# other applications hold. No Python or --fit on keeps the original
+# launch. Only accept the optimizer's named rows, never shell code.
+OPT_KEY=""
+OPT_LIMIT=""
+RETRIES=0
+kiln_optimize() {
+    OPT_CTX=""
+    kiln_read_kv OPT_CTX OPT_SLOTS OPT_SESSION OPT_SUGGESTED OPT_KEY OPT_LIMIT OPT_BUILD \
+        < <("$KILN_PY" kiln/__main__.py optimize "$@" || true)
+    [ -n "$OPT_CTX" ] || return 1
+    if [ "$OPT_CTX" -lt "$CTX" ]; then
+        if [ "$1" = --retry ]; then
+            echo "Out of memory. Retrying with $OPT_CTX tokens and $OPT_SLOTS slot(s)."
+        elif [ "$OPT_CTX" -lt "$OPT_LIMIT" ]; then
+            echo "Using a previously working window of $OPT_CTX tokens and $OPT_SLOTS slot(s)."
+        else
+            echo "VRAM in use. Adjusting to $OPT_CTX tokens and $OPT_SLOTS slot(s)."
+        fi
+        CTX="$OPT_CTX"
+        SLOTS="$OPT_SLOTS"
+        SESSION_CTX="$OPT_SESSION"
+        SLOTS_SUGGESTED="$OPT_SUGGESTED"
+        FIT_ARGS=(--ctx-size "$CTX")
+    fi
+}
+if [ "${CTX:-0}" -gt 0 ] && [ -n "${KILN_PY:-}" ] && [ -z "${KILN_NO_OPTIMIZE:-}" ]; then
+    kiln_optimize --plan "$MODEL" "$ACTIVE_MTP" "$MMPROJ" "$CTX" "$SLOTS" || true
 fi
 
 # ── start llama-server ───────────────────────────────────────
@@ -102,57 +138,83 @@ if [ "$PLATFORM" = mac ]; then
     BATCH_ARGS=()
     LOAD_TIME="2-4 min for a 30 GB model on Apple Silicon"
 fi
-echo "Starting llama-server..."
-# FIT_ARGS is either an explicit --ctx-size computed by
-# kiln/core/hardware.py for the GPU present, or --fit on when there
-# was nothing to compute from. On Apple Silicon the computed number
-# budgets ~75% of unified memory, which is roughly what Metal's
-# recommendedMaxWorkingSetSize hands a single process -- --fit
-# alone sees the whole pool and can be optimistic about it.
-# q8_0 KV, not q4_0: 48 of Qwen3.8's 64 layers are recurrent, and
-# quantization error accumulates along the sequence in those rather
-# than being re-anchored each token.
-#
-# ${A[@]+"${A[@]}"}, not "${A[@]}": macOS runs this with bash 3.2,
-# where an empty array counts as unset under set -u and the launch
-# dies.
-"$BINARY" \
-    --model        "$MODEL" \
-    ${FIT_ARGS[@]+"${FIT_ARGS[@]}"} \
-    --n-gpu-layers 99 \
-    --flash-attn   auto \
-    --cache-type-k q8_0 \
-    --cache-type-v q8_0 \
-    ${SLOT_ARGS[@]+"${SLOT_ARGS[@]}"} \
-    ${BATCH_ARGS[@]+"${BATCH_ARGS[@]}"} \
-    --jinja \
-    --reasoning-format deepseek \
-    --port         $PORT \
-    --host         0.0.0.0 \
-    --alias        "$V_ALIAS" \
-    --api-key-file "$API_KEY_FILE" \
-    ${EXTRA[@]+"${EXTRA[@]}"} \
-    --log-file     "$LOG" &
-SERVER_PID=$!
-# Installed now, not with the tunnel: the health poll below takes
-# minutes, and a background job started by a script ignores SIGINT, so
-# without this Ctrl+C would leave the server holding the GPU.
-trap 'kiln_shutdown "$SERVER_PID" "$CF_PID"' INT TERM
+kiln_launch_server() {
+    # FIT_ARGS is either an explicit --ctx-size computed by
+    # kiln/core/hardware.py for the GPU present, or --fit on when there
+    # was nothing to compute from. On Apple Silicon the computed number
+    # budgets ~75% of unified memory, which is roughly what Metal's
+    # recommendedMaxWorkingSetSize hands a single process -- --fit
+    # alone sees the whole pool and can be optimistic about it.
+    # q8_0 KV, not q4_0: 48 of Qwen3.8's 64 layers are recurrent, and
+    # quantization error accumulates along the sequence in those rather
+    # than being re-anchored each token.
+    #
+    # ${A[@]+"${A[@]}"}, not "${A[@]}": macOS runs this with bash 3.2,
+    # where an empty array counts as unset under set -u and the launch
+    # dies.
+    "$BINARY" \
+        --model        "$MODEL" \
+        ${FIT_ARGS[@]+"${FIT_ARGS[@]}"} \
+        --n-gpu-layers 99 \
+        --flash-attn   auto \
+        --cache-type-k q8_0 \
+        --cache-type-v q8_0 \
+        ${SLOT_ARGS[@]+"${SLOT_ARGS[@]}"} \
+        ${BATCH_ARGS[@]+"${BATCH_ARGS[@]}"} \
+        --jinja \
+        --reasoning-format deepseek \
+        --port         $PORT \
+        --host         0.0.0.0 \
+        --alias        "$V_ALIAS" \
+        --api-key-file "$API_KEY_FILE" \
+        ${EXTRA[@]+"${EXTRA[@]}"} \
+        --log-file     "$LOG" &
+    SERVER_PID=$!
+}
 
-# ── wait for server to be ready (health poll) ────────────────
-echo "Waiting for server to load ($LOAD_TIME)..."
-# Checks every half second, with the key kept off curl's command line,
-# for as long as the load takes -- see lib_server.sh.
-if ! kiln_wait_healthy "$PORT" "$SERVER_PID"; then
-    echo "ERROR: llama-server exited unexpectedly. Check $LOG for details."
-    exit 1
+while :; do
+    kiln_slot_args "$BINARY"
+    # A failure before the first log line must not retry on an old OOM.
+    if [ -n "$OPT_LIMIT" ]; then : > "$LOG"; fi
+    echo "Starting llama-server..."
+    if [ -n "${KILN_SWITCH_LOAD:-}" ]; then
+        # The switch command returns after verification. Leave no open
+        # handles on the caller's terminal or the TUI job log.
+        kiln_launch_server </dev/null >/dev/null 2>&1
+    else
+        kiln_launch_server
+    fi
+    # Installed now, not with the tunnel: the health poll below takes
+    # minutes, and a background job started by a script ignores SIGINT, so
+    # without this Ctrl+C would leave the server holding the GPU.
+    trap 'kiln_shutdown "$SERVER_PID" "$CF_PID"' INT TERM
+
+    # ── wait for server to be ready (health poll) ────────────────
+    echo "Waiting for server to load ($LOAD_TIME)..."
+    # Checks every half second, with the key kept off curl's command line,
+    # for as long as the load takes -- see lib_server.sh.
+    if kiln_wait_healthy "$PORT" "$SERVER_PID"; then
+        break
+    fi
+    wait "$SERVER_PID" || true
+    if [ -z "$OPT_LIMIT" ] || ! kiln_optimize --retry "$LOG" "$CTX" "$SLOTS" "$RETRIES"; then
+        echo "ERROR: llama-server exited unexpectedly. Check $LOG for details."
+        exit 1
+    fi
+    RETRIES=$((RETRIES + 1))
+done
+if [ -n "$OPT_KEY" ]; then
+    "$KILN_PY" kiln/__main__.py optimize --remember "$OPT_KEY" "$MODEL" \
+        "$OPT_BUILD" "$OPT_LIMIT" "$CTX" "$SLOTS" || true
 fi
 echo "Server is ready."
 # A reason left by the last start that had no tunnel; this one may.
 rm -f "$KILN_TUNNEL_ERROR"
 # The ready hooks before the tunnel: OpenCode and pi start on this
 # model, where kiln has set them up (KILN_NO_CLIENTS=1 skips them).
-kiln_hooks ready
+# A switch verifies the alias and quant before running the hooks itself.
+if [ -n "${KILN_SWITCH_LOAD:-}" ]; then exit 0; fi
+KILN_STARTED_MODEL="$MODEL" KILN_STARTED_NO_MTP="${KILN_NO_MTP:-0}" kiln_hooks ready
 
 # ── start cloudflared tunnel ─────────────────────────────────
 # Not for a start that is to have none (NO_TUNNEL, above: any tunnel

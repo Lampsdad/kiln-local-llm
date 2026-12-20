@@ -24,6 +24,10 @@ call "%~dp0lib_ui.bat"
 ::  kiln -- one front door for this repo.
 ::
 ::    kiln                 full-screen TUI
+::    kiln switch 9b       wait for active replies and change models
+::    kiln share           prepare a report of measured speeds to post
+::    kiln optimize        show working launch settings
+::    kiln doctor          check the setup and the local model
 ::    kiln status          status board
 ::    kiln setup           llama.cpp + cloudflared + models\
 ::    kiln get [VARIANT|both]
@@ -60,6 +64,10 @@ set "ARG=%~2"
 set "ARG2=%~3"
 
 if not defined CMD        goto :cmd_default
+if /I "%CMD%"=="switch"   goto :cmd_switch
+if /I "%CMD%"=="optimize" goto :cmd_optimize
+if /I "%CMD%"=="share"    goto :cmd_share
+if /I "%CMD%"=="doctor"   goto :cmd_doctor
 if /I "%CMD%"=="status"   goto :cmd_status
 if /I "%CMD%"=="setup"    goto :cmd_setup
 if /I "%CMD%"=="get"      goto :cmd_get
@@ -749,6 +757,40 @@ if errorlevel 1 exit /b 1
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" pi_agent %2 %3 %4 %5
 exit /b %errorlevel%
 
+:cmd_switch
+call :need_python "to switch models."
+if errorlevel 1 exit /b 1
+call :need_feature SWITCH switch
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" switch %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %errorlevel%
+
+:cmd_optimize
+call :need_python "to manage working launch settings."
+if errorlevel 1 exit /b 1
+call :need_feature OPTIMIZE optimize
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" optimize %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %errorlevel%
+
+:: kiln share: a report of what the benchmark (b in kiln tui) measured,
+:: to post by hand.
+:cmd_share
+call :need_python "to prepare a report."
+if errorlevel 1 exit /b 1
+call :need_feature COMMUNITY community
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" community %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %errorlevel%
+
+:cmd_doctor
+call :need_python "to check the local setup."
+if errorlevel 1 exit /b 1
+call :need_feature DOCTOR doctor
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" doctor %2 %3 %4 %5 %6 %7 %8 %9
+exit /b %errorlevel%
+
 :: The judge: off until kiln enable judge. kiln\features\judge.py.
 :cmd_judge
 call :need_python "to run the judge."
@@ -847,6 +889,15 @@ call :banner
 echo  %C_HL%Usage:%C_0%  kiln COMMAND [ARGUMENT]
 echo.
 echo   %C_AC%status%C_0%                  what is installed, downloaded and running
+echo   %C_AC%doctor%C_0% [--no-inference] [--json]
+echo                           check the setup, clients, chat and tool calling
+echo   %C_AC%switch%C_0% [VARIANT ^| --back ^| --cancel] [--no-mtp] [--quant NAME]
+echo                           list installed models or switch after replies finish
+echo   %C_AC%optimize%C_0% [--reset ^| --restore]
+echo                           show or forget working windows, or restore a build
+echo   %C_AC%share%C_0% [--json]          a report of the speeds the benchmark (b in
+echo                           kiln tui) measured, with a link to post it for
+echo                           others; sends nothing itself
 echo   %C_AC%setup%C_0%                   one-time: llama.cpp, cloudflared, models\
 echo   %C_AC%update%C_0%                  upgrade llama.cpp, needed for MTP
 echo   %C_AC%get%C_0%   [VARIANT^|both]    download weights; no argument takes the

@@ -370,6 +370,22 @@ def board_row(ctx):
             "starts_on": starts_on}
 
 
+def diagnose(ctx):
+    path = config_path(None)
+    doc, _ = load_config(path)
+    providers = doc.get(KEY) or {}
+    if PROVIDER_ID not in providers:
+        return ("skip", "No kiln provider", "") if shutil.which(COMMAND) else None
+    block = providers[PROVIDER_ID]
+    settings, _ = load_settings(settings_path(path))
+    default = "%s/%s" % (settings.get("defaultProvider"), settings.get("defaultModel"))
+    models = block.get("models") or []
+    ids = [m.get("id") for m in models if isinstance(m, dict) and m.get("id")]
+    return client_config.check_provider(
+        ctx, COMMAND, block.get("baseUrl"), block.get("apiKey"), key_command(),
+        ids, default)
+
+
 def board_config(front):
     """models.json where the status board looks: PI_CODING_AGENT_DIR as
     written, else ~/.pi/agent, as kiln.sh and kiln.bat found it."""
@@ -389,7 +405,7 @@ FEATURE = features.Feature(
     "pi",
     "kiln pi: the same for pi",
     verbs=("pi",), requires=("client_config",),
-    board_rows=board_row, next_hint=next_hint, client=True,
+    board_rows=board_row, next_hint=next_hint, client=True, diagnose=diagnose,
     tui_actions={"pi": (["pi"], "Set up pi")},
     tui_keys=("simple:pi",))
 

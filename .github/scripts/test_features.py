@@ -761,6 +761,28 @@ class FrontDoor(unittest.TestCase):
                              "here. Turn it on with: kiln enable bench\n"))
         self.assertEqual(self.seen(), [])
 
+    def test_optimize_front_door(self):
+        self.assertIn("optimize [--reset | --restore]", self.kiln("help").stdout)
+        r = self.kiln("optimize", "--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("usage: kiln optimize", r.stdout)
+        self.assertEqual(self.kiln("disable", "optimize").returncode, 0)
+        r = self.kiln("optimize")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("kiln enable optimize", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "api_key.txt")))
+
+    def test_doctor_front_door(self):
+        self.assertIn("doctor [--no-inference] [--json]", self.kiln("help").stdout)
+        r = self.kiln("doctor", "--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("usage: kiln doctor", r.stdout)
+        self.assertEqual(self.kiln("disable", "doctor").returncode, 0)
+        r = self.kiln("doctor")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("kiln enable doctor", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "api_key.txt")))
+
     def test_disable_tunnel_closes_the_one_that_is_up(self):
         open(self.up, "w").close()
         r = self.kiln("disable", "tunnel")

@@ -315,18 +315,31 @@ if "%V_UNCENSORED%"=="1" (
 echo.
 
 :: ---- stop anything already running ----
+if defined KILN_SWITCH_LOAD (
+    %PY_EXE% "%~dp0..\..\kiln\__main__.py" switch --handoff
+    if errorlevel 1 exit /b 3
+)
 echo Stopping any existing instances...
 :: Only the server on this port. Other llama-server.exe processes are
 :: not ours. See kiln_server.ps1.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port %PORT% -Stop >nul 2>&1
 :: Only the tunnel to this port; other cloudflared.exe processes are
 :: not ours. See kiln_tunnel.ps1.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port %PORT% -Stop >nul 2>&1
+if not defined KILN_SWITCH_LOAD set "KILN_SWITCH_KEEP="
+if defined KILN_NO_TUNNEL set "KILN_SWITCH_KEEP="
+if not defined KILN_SWITCH_KEEP powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port %PORT% -Stop >nul 2>&1
 :: Both scripts wait for what they stopped to exit, so the logs can be
 :: deleted and the port taken straight away, with no sleep to guess at.
 
 del "%LOG%"    >nul 2>&1
-del "%CF_LOG%" >nul 2>&1
+if not defined KILN_SWITCH_KEEP del "%CF_LOG%" >nul 2>&1
+
+:: Measure after the previous server has released its VRAM. With
+:: --fit on or no Python, leave sizing entirely to llama.cpp.
+set "OPT_KEY="
+set "OPT_LIMIT="
+set "OPT_RETRIES=0"
+if defined PY_EXE if not "%CTX%"=="0" if not defined KILN_NO_OPTIMIZE call :optimize plan
 
 :: ------------------------------------------------------------
 ::  Flag rationale
@@ -392,6 +405,7 @@ del "%CF_LOG%" >nul 2>&1
 ::                     kiln picks one (Inkling 2 Mini: medium).
 :: ------------------------------------------------------------
 
+:launch
 set ARGS=--model "%MODEL%"
 set ARGS=%ARGS% --n-gpu-layers 99
 if "%CTX%"=="0" set ARGS=%ARGS% --fit on
@@ -429,7 +443,11 @@ if "%USE_VISION%"=="1" (
 set ARGS=%ARGS% --log-file "%LOG%"
 
 echo Starting llama-server...
-start /B "" "%BINARY%" %ARGS%
+if defined KILN_SWITCH_LOAD (
+    start /B "" "%BINARY%" %ARGS% <nul >nul 2>&1
+) else (
+    start /B "" "%BINARY%" %ARGS%
+)
 
 :: ---- wait for readiness, but give up rather than spin forever ----
 echo Waiting for model to load (usually under a minute)...
@@ -463,6 +481,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port
 if errorlevel 1 (
     echo.
     call :clearline
+    if defined OPT_LIMIT (
+        call :optimize retry
+        if defined OPT_CTX goto launch
+    )
     echo  ERROR: llama-server exited during startup. Last lines of %LOG%:
     echo ------------------------------------------------------------
     set "KILN_PS_FILE=%CD%\%LOG%"
@@ -487,7 +509,10 @@ goto wait_loop
 
 :ready
 call :clearline
+if defined OPT_KEY %PY_EXE% "%~dp0..\..\kiln\__main__.py" optimize --remember "%OPT_KEY%" "%MODEL%" %OPT_BUILD% %OPT_LIMIT% %CTX% %SLOTS%
 echo  %C_OK%Server ready.%C_0%
+:: kiln switch verifies the alias and quant before running the hooks.
+if defined KILN_SWITCH_LOAD exit /b 0
 
 :: ---- report what actually got allocated ----
 echo.
@@ -499,6 +524,8 @@ echo.
 
 :: The ready hooks before the tunnel: OpenCode and pi start on this
 :: model, where kiln has set them up.
+set "KILN_STARTED_MODEL=%MODEL%"
+set "KILN_STARTED_NO_MTP=%NO_MTP%"
 call :hooks ready
 
 :: ---- tunnel ----
@@ -665,8 +692,34 @@ set "WANT=base"
 exit /b 0
 
 :: ------------------------------------------------------------
-:: :slot_args -- SLOT_ARGS for this start: the slots and the RAM
-:: cache (kiln slots). Called after the window is sized.
+:: :optimize plan|retry   A retry is only for a server that exited
+:: before readiness with an allocation error in this attempt's log.
+:optimize
+set "OPT_CTX="
+if "%1"=="plan" set OPT_ARGS=--plan "%MODEL%" "%PROBE_MTP%" "%PROBE_MMPROJ%" %CTX% %SLOTS%
+if "%1"=="retry" set OPT_ARGS=--retry "%LOG%" %CTX% %SLOTS% %OPT_RETRIES%
+for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" optimize %OPT_ARGS%`) do (
+    for %%K in (OPT_KEY OPT_LIMIT OPT_BUILD OPT_CTX OPT_SLOTS OPT_SESSION OPT_SUGGESTED) do if "%%A"=="%%K" set "%%K=%%B"
+)
+if not defined OPT_CTX exit /b 0
+if %OPT_CTX% GEQ %CTX% exit /b 0
+if "%1"=="retry" (
+    set /a OPT_RETRIES+=1
+    del "%LOG%" >nul 2>&1
+    echo  Out of memory. Retrying with %OPT_CTX% tokens and %OPT_SLOTS% slot^(s^).
+) else if %OPT_CTX% LSS %OPT_LIMIT% (
+    echo  Using a previously working window of %OPT_CTX% tokens and %OPT_SLOTS% slot^(s^).
+) else (
+    echo  VRAM in use. Adjusting to %OPT_CTX% tokens and %OPT_SLOTS% slot^(s^).
+)
+set "CTX=%OPT_CTX%"
+set "SESSION_CTX=%OPT_SESSION%"
+set "SLOTS_SUGGESTED=%OPT_SUGGESTED%"
+if "%SLOTS%"=="%OPT_SLOTS%" exit /b 0
+set "SLOTS=%OPT_SLOTS%"
+call :slot_args
+exit /b 0
+
 :slot_args
 :: ---- slots, and the RAM the waiting conversations may use ----
 :: One slot unless `kiln slots N` says more. With more, --kv-unified

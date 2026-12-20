@@ -66,6 +66,10 @@ TABLE = (
     ("tunnel", "kiln.features.tunnel"),
     ("cursor", "kiln.features.cursor"),
     ("judge", "kiln.features.judge"),
+    ("doctor", "kiln.features.doctor"),
+    ("optimize", "kiln.features.optimize"),
+    ("switch", "kiln.features.switch"),
+    ("community", "kiln.features.community"),
     ("selfupdate", "kiln.features.selfupdate"),
     ("bench", "kiln.features.bench"),
     ("tui", "kiln.features.tui"),
@@ -115,12 +119,15 @@ class Feature:
                  feature off, since its verbs cannot be run afterwards.
     on_note      lines `kiln enable` adds once it has turned the feature
                  on: what it takes for the feature to do anything.
+    diagnose     optional local check for kiln doctor. Receives the live
+                 model alias and tunnel state in ctx. Returns (status,
+                 detail, fix) or None. Only return shareable text.
     """
 
     def __init__(self, name, summary, verbs=(), requires=(), default_on=True,
                  hooks=(), board_rows=None, slow_facts=None, client=False,
                  next_hint=None, tui_actions=None, tui_keys=(), shared=False,
-                 off=None, on_note=()):
+                 off=None, on_note=(), diagnose=None):
         if name not in MODULES:
             raise ValueError("%s is not in features.TABLE" % name)
         for event, order, fn in hooks:
@@ -142,6 +149,7 @@ class Feature:
         self.shared = shared
         self.off = off
         self.on_note = tuple(on_note)
+        self.diagnose = diagnose
 
     def __repr__(self):
         return "Feature(%r)" % self.name

@@ -12,6 +12,10 @@
 #    ./kiln.sh start [VARIANT] [--no-mtp]
 #    ./kiln.sh default [VARIANT|none]  the model a bare start runs
 #    ./kiln.sh slots [N]      conversations the server runs at once
+#    ./kiln.sh doctor         check the setup and the local model
+#    ./kiln.sh optimize       show working launch settings
+#    ./kiln.sh switch 9b      wait for active replies and change models
+#    ./kiln.sh share          prepare a report of measured speeds to post
 #    ./kiln.sh stop           stop server and tunnel
 #    ./kiln.sh key [show|rotate|set KEY]
 #    ./kiln.sh cursor         point Cursor at the model, and keep it there
@@ -430,6 +434,15 @@ usage() {
 
    status            print the status board: what is installed,
                      downloaded and running
+   doctor [--no-inference] [--json]
+                     check the setup, clients, chat and tool calling
+   optimize [--reset | --restore]
+                     show or forget working windows, or restore a build
+   switch [VARIANT | --back | --cancel] [--no-mtp] [--quant NAME]
+                     list installed models or switch after replies finish
+   share [--json]    prepare a report of the speeds the benchmark (b in
+                     kiln tui) measured, with a link to post it for
+                     others; sends nothing itself
    setup             llama.cpp, cloudflared and models/
    update            upgrade llama.cpp to the newest build, keeping the
                      old one by its number, in llama-bin-bNNNNN/ (kiln
@@ -674,6 +687,30 @@ case "$CMD" in
         . "$UNIX/lib_api_key.sh"
         shift
         exec "$PY" "$ROOT/kiln/__main__.py" pi_agent "$@"
+        ;;
+    switch)
+        need_py "to switch models."
+        need_feature switch
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" switch "$@"
+        ;;
+    share)
+        need_py "to prepare a report."
+        need_feature community
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" community "$@"
+        ;;
+    optimize)
+        need_py "to manage working launch settings."
+        need_feature optimize
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" optimize "$@"
+        ;;
+    doctor)
+        need_py "to check the local setup."
+        need_feature doctor
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" doctor "$@"
         ;;
     judge)
         need_py "to run the judge."

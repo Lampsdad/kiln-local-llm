@@ -44,6 +44,7 @@ from textual.widgets.selection_list import Selection
 sys.dont_write_bytecode = True
 from kiln.backends.llamacpp import serverlog  # noqa: E402
 from kiln.features import bench  # noqa: E402
+from kiln.core import community  # noqa: E402
 from kiln.core import control  # noqa: E402
 from kiln.core import hardware  # noqa: E402
 from kiln.core import server  # noqa: E402
@@ -239,6 +240,17 @@ def fidelity_view(m, found):
     return lines
 
 
+def others_line(m, s):
+    """What other machines with this GPU measured for the quant this row
+    has, or would download (kiln share's table): one line, or none."""
+    if not (s.get("switches") or {}).get("community"):
+        return []
+    quant = m["quant"] or (m.get("get") or {}).get("quant")
+    here = s.get("machine") or {}
+    line = community.speed_line(here.get("gpu"), here.get("vram_mib"), m["id"], quant)
+    return [line] if line else []
+
+
 def speed_view(m, s):
     """The Estimated speed panel for one model row: its title, what the
     model measured on this machine or how to measure it, and when it was
@@ -280,19 +292,22 @@ def speed_view(m, s):
         if then and now and str(then) != str(now):
             meta += ", now b%s" % now
         return title, "\n".join(lines), meta + "  ·  b re-measures"
+    others = others_line(m, s)
     if not m["quant"]:
         return title, "\n".join(["Not downloaded. Once it is (d), b measures "
-                                 "how fast it runs here."] + fidelity), ""
+                                 "how fast it runs here."] + others
+                                + fidelity), ""
     n = sum(1 for x in bench.setups(s) if x.variant == m["id"] and x.quant == m["quant"])
     if n:
         return title, "\n".join(["Not measured here yet. b times it with "
                                  "real requests, about %d min."
                                  % bench.estimate_minutes(n, "quick")]
-                                + fidelity), ""
+                                + others + fidelity), ""
     if not s["llama"]["installed"]:
-        return title, ("Not measured. Install llama.cpp (i), then b "
-                       "measures it."), ""
-    return title, "Not measured: it needs a newer llama.cpp first.", ""
+        return title, "\n".join(["Not measured. Install llama.cpp (i), then b "
+                                 "measures it."] + others), ""
+    return title, "\n".join(["Not measured: it needs a newer llama.cpp "
+                             "first."] + others), ""
 
 
 class Bottom(Horizontal):
@@ -891,7 +906,7 @@ HELP = """\
 On the main screen
   n        do the next step the status suggests
   up/down  choose a model
-  s        start the chosen model (switches if one is serving)
+  s        start the chosen model or switch after active replies finish
   f        make the chosen model your default: the one n and
              kiln start run, and the row this list opens on.
              On your default, f goes back to kiln's own order
@@ -913,6 +928,7 @@ On the main screen
   p        the same for pi
   C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
+  h        run kiln doctor (includes two local test requests)
   g        upgrade llama.cpp (d does it first for a model
              that needs a newer build)
   U        update kiln itself
@@ -1071,7 +1087,7 @@ def explain_text(draft="MTP", models=(), slots=1):
 # tui_keys): a feature that is off has no lines in the help either.
 HELP_KEYS = {"o": "simple:opencode", "p": "simple:pi", "C": "simple:cursor",
              "U": "simple:self-update", "l": "toggle_local",
-             "b": "benchmark"}
+             "b": "benchmark", "h": "simple:doctor"}
 
 
 def help_text(hidden=()):
@@ -1761,6 +1777,7 @@ class KilnApp(App):
         Binding("p", "simple('pi')", "pi"),
         Binding("C", "simple('cursor')", "Cursor"),
         Binding("i", "simple('setup')", "Setup", show=False),
+        Binding("h", "simple('doctor')", "Doctor", show=False),
         Binding("g", "simple('update')", "Upgrade llama.cpp", show=False),
         Binding("U", "simple('self-update')", "Update kiln", show=False),
         Binding("R", "simple('key-rotate')", "Rotate key", show=False),
@@ -1797,6 +1814,8 @@ class KilnApp(App):
         self.row_ids = []
         self._rows_sig = None
         self.job_id = None
+        # Switch jobs already asked to cancel themselves (c, once).
+        self.switch_cancels = set()
         self.job_offset = 0
         self.partial = ""
         self.job_seen_running = False
@@ -2138,6 +2157,7 @@ class KilnApp(App):
             "opens with the server" if srv["state"] == "stopped" else "none")
         key = s["key"]["masked"] or "made on the first start"
         m = self.selected()
+        switching = self.switching_to(m)
         start = "-"
         if m and m["quant"]:
             draft = m.get("draft", "MTP")
@@ -2149,14 +2169,15 @@ class KilnApp(App):
             if m.get("slots", 1) > 1:
                 start += "  ·  %d slots" % m["slots"]
             if has_tunnel:
-                start += "  ·  tunnel %s" % ("off" if self.local else "on")
+                public = bool(srv["tunnel"]) if switching and not self._local_chosen else not self.local
+                start += "  ·  tunnel %s" % ("on" if public else "off")
         rows = []
         for name, value, hint in (
                 ("URL", srv["local_url"], "u copy"),
                 ("Tunnel", tunnel, "t copy" if srv["tunnel"] else ""),
                 ("Key", key, "k copy" if s["key"]["present"] else ""),
                 ("Judge", judge_line(srv), ""),
-                ("Start", start, "m/l" if has_tunnel else "m")):
+                ("Switch" if switching else "Start", start, "m/l" if has_tunnel else "m")):
             if name == "Tunnel" and not has_tunnel:
                 continue
             if name == "Judge" and not value:
@@ -2340,13 +2361,15 @@ class KilnApp(App):
         # Done while a model serves: back to the dashboard (a shows the
         # output again). Failed or cancelled: the output stays, as the
         # notice below says.
-        if v["code"] == 0 and not v["cancelled"]:
+        if v["code"] == 0 and not v["cancelled"] and v["action"] != "doctor":
             self.activity = None
             self.show_activity()
         self.refresh_bindings()
         self.refresh_status()
         if v["cancelled"]:
             self.notify("Cancelled: " + v["title"])
+        elif v["action"] == "doctor":
+            self.notify("Doctor finished. See Activity for the report.")
         elif v["code"] == 0:
             if v["action"] == "self-update":
                 self.notify("kiln is updated. Quit and run kiln tui again "
@@ -2497,6 +2520,12 @@ class KilnApp(App):
         for line in new:
             say(log, redact(line, key))
         self.show_stats()
+        if (self.on("optimize") and not os.environ.get("KILN_NO_OPTIMIZE")
+                and ((self.status or {}).get("server") or {}).get("state") == "ready"
+                and usage.memory_slowdown(self.usage["session"], self.gpu)):
+            got["notes"].append(
+                "Generation slowed to under a quarter of its earlier speed. "
+                "VRAM is nearly full. Close other GPU apps or restart with a smaller quant.")
         for note in got["notes"]:
             if note not in self._usage_said:
                 self._usage_said.add(note)
@@ -2688,6 +2717,19 @@ class KilnApp(App):
         self.show_models(s, False)
         self.refresh_status()
 
+    def switching_to(self, m):
+        """A different model or quant on a running server. An explicit
+        request to open a new public URL still goes through Start."""
+        if not m or not m["quant"] or not self.status or not self.on("switch"):
+            return False
+        srv = self.status["server"]
+        if srv["state"] != "ready":
+            return False
+        if self._local_chosen and not self.local and not srv["tunnel"] and self.on("tunnel"):
+            return False
+        return srv["alias"] != m["alias"] or bool(
+            srv.get("quant") and srv["quant"] != m["quant"])
+
     def start_model(self, variant, confirm=True):
         s = self.status
         m = self.configured(next(x for x in s["models"] if x["id"] == variant))
@@ -2705,6 +2747,32 @@ class KilnApp(App):
                         % (m["label"], m["min_build"],
                            s["llama"]["build"] or "?"),
                         severity="warning", timeout=12)
+            return
+        if confirm and self.switching_to(m):
+            start_req = dict(req)
+            req["action"] = "switch"
+            req["local"] = self._local_chosen and self.local and self.on("tunnel")
+            public = bool(s["server"]["tunnel"])
+            parts = ["Wait for active replies, then replace %s. The API pauses while "
+                     "the new model loads. If loading fails, kiln tries to restore "
+                     "the previous model." % s["server"]["alias"]]
+            if public and not req["local"] and self.on("tunnel"):
+                parts.append("The public tunnel stays open at the same URL.")
+            elif public:
+                parts.append("The public tunnel will close.")
+            else:
+                parts.append("No public tunnel will open.")
+            if m["uncensored"]:
+                parts.append("This build has had its refusal behaviour removed "
+                             "and has had no safety evaluation.")
+            if no_mtp:
+                parts.append("The draft model will stay off for a larger window.")
+            # The server can stop while the dialog is open: then it is a
+            # start, which the busy check knows how to wait for.
+            self.ask("Switch to %s %s?" % (m["label"], m["quant"]),
+                     "\n\n".join(parts), yes="Switch",
+                     then=lambda: self.run_request(
+                         req if self.switching_to(m) else start_req))
             return
         if not confirm:
             self.run_request(req)
@@ -2863,6 +2931,7 @@ class KilnApp(App):
         "opencode": None,
         "pi": None,
         "cursor": None,
+        "doctor": None,
     }
 
     def action_simple(self, action):
@@ -2936,8 +3005,17 @@ class KilnApp(App):
 
     def action_cancel_job(self):
         job = self.ctl.jobs.get(self.job_id) if self.job_id else None
-        if job and job.running:
-            job.cancel()
+        if not (job and job.running):
+            return
+        if job.action == "switch" and job.id not in self.switch_cancels:
+            # Asked, not killed: the switch then ends its own load and
+            # says what serves. Killed, on Windows, it can leave the
+            # tunnel open to an empty port.
+            self.switch_cancels.add(job.id)
+            self.ctl.spawn("switch-cancel", "Cancel the switch", ["switch", "--cancel"])
+            self.notify("Cancelling the switch. Press c again to end it at once.")
+            return
+        job.cancel()
 
     def action_refresh(self):
         self.ctl.invalidate()
@@ -2979,7 +3057,7 @@ class KilnApp(App):
             self.notify("Cancel the benchmark first (c).", severity="warning")
             return
         running = [j for j in self.ctl.jobs.values()
-                   if j.running and j.action != "start"]
+                   if j.running and j.action not in control.OUTLIVE_THE_APP]
         if running:
             self.ask("Quit?", "“%s” is still running and will be "
                      "cancelled. A model that is serving keeps serving."

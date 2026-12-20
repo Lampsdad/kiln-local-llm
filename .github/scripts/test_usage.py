@@ -47,6 +47,24 @@ class Clock:
 
 
 class Session(unittest.TestCase):
+    def test_only_sustained_slowdown_under_memory_pressure_warns(self):
+        s = usage.Session()
+        full = dict(total_mib=10000, used_mib=9800)
+        for speed in (50, 48, 45, 49, 51, 9, 8):
+            s.add(reply(1, gen_tps=speed))
+        s.add(reply(2, gen=2, gen_tps=1))
+        s.add(reply(3, gen_tps=1, cut_short=True))
+        self.assertFalse(usage.memory_slowdown(s.view(), full))
+        s.add(reply(4, gen_tps=10))
+        self.assertTrue(usage.memory_slowdown(s.view(), full))
+        for gpu in (None, {}, dict(total_mib=10000, used_mib=9000)):
+            self.assertFalse(usage.memory_slowdown(s.view(), gpu))
+        for task in ("1", "2"):
+            s.add(usage.event("start", 5, task=task))
+        self.assertFalse(usage.memory_slowdown(s.view(), full))
+        s.add(usage.event("run", 6))
+        self.assertEqual(s.view()["speeds"], [])
+
     def test_replies_errors_and_a_new_run(self):
         s = usage.Session()
         s.add(usage.event("context", 1, ctx=131072))

@@ -242,7 +242,9 @@ kiln_model_args() {
         bin_help="$KILN_BIN_HELP"
         case "$bin_help" in *"$spec_type"*) mtp_ok=1 ;; esac
     fi
+    ACTIVE_MTP=""
     if [ "$mtp_ok" = 1 ]; then
+        ACTIVE_MTP="$MTP"
         # Sampled drafts at their own n-max (Qwen3.8 27B on CUDA:
         # probabilistic, 4) where the build has the flag, b11368+.
         # Without it the family's plain n-max: the deeper one only

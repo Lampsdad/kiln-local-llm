@@ -19,7 +19,8 @@ and context sizing -- except that KILN_NO_TUNNEL keeps the Cloudflare
 tunnel off, so benchmarking never opens a public URL,
 KILN_NO_CLIENTS leaves OpenCode and pi on the model they were on, and
 KILN_SLOTS=1 times one conversation with the whole window, whatever
-`kiln slots` is set to. Then real requests are timed against it:
+`kiln slots` is set to. KILN_NO_OPTIMIZE keeps the original estimate
+and leaves working windows alone. Then real requests are timed against it:
 
   load        seconds from `kiln start` to the server answering
   context     the window the server actually opened, from /props
@@ -323,9 +324,10 @@ def median(xs):
 
 # How each setup is started: no tunnel, no client moved onto it, and
 # one slot whatever kiln slots says, so that a figure measured today
-# compares with one measured before the setting was changed.
+# compares with one measured before the setting was changed. Never
+# shrink a benchmark's window or teach normal starts from a trial.
 BENCH_ENV = {"KILN_NO_TUNNEL": "1", "KILN_NO_CLIENTS": "1",
-             "KILN_SLOTS": "1"}
+             "KILN_SLOTS": "1", "KILN_NO_OPTIMIZE": "1", "KILN_BENCHMARK": "1"}
 
 
 class Runner:

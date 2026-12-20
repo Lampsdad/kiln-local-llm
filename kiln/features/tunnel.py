@@ -76,8 +76,18 @@ def board_row(ctx):
     return out
 
 
+def diagnose(ctx):
+    tunnel = ctx["tunnel"]
+    if tunnel.get("error"):
+        return ("warn", "Quick tunnel failed",
+                "If you need Cursor, retry kiln start when idle")
+    if tunnel.get("url"):
+        return "ok", "Local process has a URL, public route untested", ""
+    return "skip", "No active quick tunnel", ""
+
+
 FEATURE = features.Feature(
     "tunnel",
     "a public Cloudflare quick tunnel to the server, for Cursor",
-    board_rows=board_row, slow_facts=slow_facts,
+    board_rows=board_row, slow_facts=slow_facts, diagnose=diagnose,
     tui_keys=("toggle_local", "copy:tunnel"))
