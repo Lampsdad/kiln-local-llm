@@ -990,10 +990,13 @@ class Serialising(unittest.TestCase):
 
     def tearDown(self):
         # Waited for, so each job finishes and deletes its log here rather
-        # than after the test process has gone.
+        # than after the test process has gone. One that outlives its
+        # cancel would hold the log open past the run: fail it here, by
+        # name, not as a locked file at the end.
         for job in list(self.ctl.jobs.values()):
             job.cancel()
-            job.wait(20)
+            self.assertIsNotNone(job.wait(20),
+                                 "%s still runs after cancel" % job.title)
 
     def test_one_job_at_a_time_but_stop_always_runs(self):
         first = self.ctl.run({"action": "opencode"})
@@ -1010,7 +1013,7 @@ class Serialising(unittest.TestCase):
                 self.assertEqual(job.args, ["update"])
                 self.assertEqual(job.title, "Upgrade llama.cpp")
                 job.cancel()
-                job.wait(20)
+                self.assertIsNotNone(job.wait(20))
 
     def test_shutdown_cancels_all_but_a_start(self):
         other = self.ctl.run({"action": "opencode"})

@@ -7,6 +7,7 @@ import argparse
 import concurrent.futures
 import glob
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -100,14 +101,49 @@ def batches(modules, jobs):
                 yield label, ["run_tests.py", "--part", module, str(i), str(count)]
 
 
+def remove_tree(path, patience=10.0):
+    """Delete path and return [], or the files still there after waiting
+    patience seconds. On Windows a file that a process holds open cannot
+    be deleted; a child just finishing lets go in time."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            shutil.rmtree(path)
+            return []
+        except OSError:
+            if time.monotonic() > end:
+                return [os.path.join(root, name)
+                        for root, _, names in os.walk(path) for name in names]
+            time.sleep(0.5)
+
+
+def held_report(paths):
+    lines = []
+    for path in paths:
+        try:
+            with open(path, "rb") as fh:
+                head = fh.read(200)
+        except OSError as e:
+            head = str(e).encode()
+        lines.append(b"run_tests: still held after the tests ended (a test "
+                     b"left a process running): %s\n  it begins: %r\n"
+                     % (path.encode(errors="replace"), head))
+    return b"".join(lines)
+
+
 def run(args):
     start = time.monotonic()
     # Control sweeps old kiln-job logs on Windows. Give each process its
     # own temp directory so it cannot sweep another test's live log.
-    with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
-        result = subprocess.run([sys.executable] + args, cwd=HERE, env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    tmp = tempfile.mkdtemp()
+    env = dict(os.environ, TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+    result = subprocess.run([sys.executable] + args, cwd=HERE, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # A file left open fails this file only: the others still report.
+    held = remove_tree(tmp)
+    if held:
+        result.stdout += held_report(held)
+        result.returncode = result.returncode or 1
     return result, time.monotonic() - start
 
 

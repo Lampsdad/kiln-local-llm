@@ -575,7 +575,9 @@ class App(unittest.TestCase):
         async def go(app, pilot):
             self.assertIn("kiln doctor", self.tui_app.help_text())
             await pilot.press("h")
-            for _ in range(50):
+            # A real child process: give it as long as a busy CI runner
+            # needs to start Python, not just a quiet machine.
+            for _ in range(400):
                 await pilot.pause(0.05)
                 if app.job_state == "done":
                     break
