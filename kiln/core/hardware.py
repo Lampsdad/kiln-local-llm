@@ -1590,13 +1590,23 @@ def slots_for(ctx):
     return max(1, min(SLOTS_SUGGESTED, 1 + (ctx - MIN_CTX) // SLOT_CTX))
 
 
+def slots_wanted():
+    """The most slots a start opens: what `kiln slots N` saved, or more
+    where a running feature needs them (Feature.min_slots: the judge
+    takes two, so a tool call it is asked about need not wait behind a
+    reply), or KILN_SLOTS for one start."""
+    from kiln.core import features
+    return config.slots_forced() or max(config.slots(),
+                                        features.min_slots())
+
+
 def slots_open(whole):
     """The slots a start opens for a model whose window, opened with one
-    slot, is `whole` tokens: as many as `kiln slots N` allows and no
-    more than the window has room for (slots_for), so that one setting
-    suits a model with a small window too. KILN_SLOTS is for one start,
-    and is taken as it is."""
-    return config.slots_forced() or min(config.slots(), slots_for(whole))
+    slot, is `whole` tokens: as many as slots_wanted and no more than
+    the window has room for (slots_for), so that one setting suits a
+    model with a small window too. KILN_SLOTS is for one start, and is
+    taken as it is."""
+    return config.slots_forced() or min(slots_wanted(), slots_for(whole))
 
 
 def session_ctx(ctx, slots):
@@ -2104,7 +2114,7 @@ def cmd_size_model(args):
         # suggests for this window; the window a client is told one
         # conversation has; and --cache-ram ("": llama.cpp's own).
         ("SLOTS", slots),
-        ("SLOTS_SET", config.slots_forced() or config.slots()),
+        ("SLOTS_SET", slots_wanted()),
         ("SLOTS_SUGGESTED", slots_for(whole)),
         ("SESSION_CTX", session_ctx(ctx, slots)),
         ("CACHE_RAM", cache_ram_mib(on_card=ctx > 0) or ""),

@@ -13,7 +13,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   failures. [`kiln optimize`](reference.md#kiln-optimize) shows the
   working settings, forgets them with `--reset`, or restores a working
   llama.cpp backup with `--restore`. The TUI warns about sustained
-  slowdowns on a nearly full GPU.
+  slowdowns on a nearly full GPU, says on a Window line of Run
+  statistics what the last start chose and why (`932K of 960K · 1.9 GB
+  in use by other apps`), and turns the optimizer on or off with `w`.
 
 - **`kiln doctor`**, also `h` in the app, checks the setup, model files,
   local server and client settings. It tests a short reply and a tool
@@ -108,13 +110,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   measures one slot. See
   [reference.md](reference.md#agents-and-subagents).
 
-- **A local judge for OpenCode's tool calls, opt-in.** With a hosted
-  model a coding tool can have a second model decide which tool calls
-  need you. With a local model nothing did. `kiln enable judge` adds
-  that: the next `kiln start` runs a small service on `127.0.0.1:8081`
-  and puts a plugin in OpenCode's plugins folder, and each tool call
-  that could change something is then allowed, asked about (OpenCode's
-  usual prompt, with the reason) or denied. The judge is the model
+- **A local judge for tool calls in OpenCode, pi and Cursor, opt-in.**
+  With a hosted model a coding tool can have a second model decide
+  which tool calls need you. With a local model nothing did.
+  `kiln enable judge`, or `j` in `kiln tui`, adds that: a small service
+  on `127.0.0.1:8081`, started at once beside a model that is serving
+  or by the next `kiln start`, and a plugin in OpenCode's plugins
+  folder, an extension in pi's and a hook in Cursor's `hooks.json`, for
+  each that kiln has connected. Each tool call that could change
+  something is then allowed, asked about (the tool's usual prompt, with
+  the reason) or denied. Cursor lets a hook ask only about terminal
+  commands, so there an ask on a file write, a delete or an MCP tool
+  blocks the call and tells the agent to ask you. While it is on,
+  `kiln start` opens two slots where the window has room for a second:
+  beside a 2,048-token reply Muse Glimmer answered the judge in 24 s on
+  one slot and in 1 s on two. The judge is the model
   kiln already serves, asked one short question, so there is nothing
   more to download. On 224 labelled tool calls kept out of tuning,
   Muse Glimmer 30B gave the right answer on 99.1% and Qwen4-35B-A3B on
@@ -122,8 +132,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   of build output run that should have asked. `kiln judge test` scores
   whatever model you serve. It fails closed: no judge, a slow judge or
   an unreadable answer becomes the prompt. Sessions on another
-  provider are left alone. `kiln judge` shows its state and
-  `kiln disable judge` stops it and removes the plugin. See
+  provider or model are left alone. `kiln judge` shows its state and
+  `kiln disable judge` stops it and takes all three out. Tried end to
+  end with Muse Glimmer in OpenCode 2.6.3 and pi 1.2.0, and Cursor's
+  hook with the input Cursor documents, on Linux and Windows; not yet
+  inside Cursor itself. See
   [clients.md](clients.md#auto-approve-with-a-local-judge).
 
 - **Your own default model.** `kiln default VARIANT` makes a model
@@ -156,8 +169,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`kiln tui` keeps the numbers in view while a model serves.** At
   120x30 Run statistics showed two lines; the Models list now gives up
-  rows first, down to one model, until it has six. The Agents line
-  outlasts the token counts and the speeds. The Server panel's first
+  rows first, down to one model, until it has six. The Agents line is
+  always there now (`1 slot · one conversation at a time` until
+  conversations share the server; it used to appear only then) and
+  outlasts the token counts and the speeds. A new Window line says why
+  the window is the size it is. `j` and `w` turn the judge and the
+  window optimizer on or off, asking first. The Server panel's first
   line and Start row no longer break a fact across lines ("4 slots"
   once wrapped alone, "tunnel" / "on"). Help and `e` say what `s`,
   `c` and `q` do around a switch, what the Judge and Switch rows are,

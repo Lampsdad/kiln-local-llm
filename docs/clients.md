@@ -205,8 +205,10 @@ until you turn it on:
 |---|---|
 | `kiln enable judge` | `./kiln.sh enable judge` |
 
-Then `kiln start`, and restart OpenCode. Beside a server that is
-already up, `kiln judge start` does what the start would have.
+or `j` in `kiln tui`. Turned on while a model serves, it starts at
+once; otherwise with the next `kiln start`. Then restart OpenCode (and
+pi or Cursor, below). `kiln judge start` starts it beside a server that
+is already up, should it have stopped.
 
 For each tool call that could change something, the judge asks the
 model kiln is serving one short question, and gives OpenCode one of
@@ -253,17 +255,21 @@ three answers:
   Those times are from a server doing nothing else, on an RTX 5090.
   The judge waits its turn like any other request: beside a
   100K-token conversation an answer took about 1 s with Muse Glimmer.
-- **With subagents, give the server more than one slot.** On one slot
-  a tool call waits behind whatever a subagent is writing. With two
+- **It has a slot of its own.** While the judge is on, `kiln start`
+  opens two slots where the window has room for a second (128K or more
+  with one), so its question need not wait behind a reply: beside a
+  2,048-token reply Muse Glimmer answered it in 24 s on one slot and
+  in 1 s on two. Subagents add to the wait. On one slot, with two
   subagents writing short replies an answer took about 6 s. With two
   writing replies of 2,048 tokens it took about 36 s, which is past
   the 30 seconds the plugin waits, so those calls came back to you as
-  prompts. `kiln slots 4` has the server run four conversations at
-  once in one shared window, and the same cases then took 2 to 3 s
-  and 2 s. Keep the subagents to one fewer than the slots: with three
-  on four slots an answer took 3 to 4 s, and with four, 6 to 7 s, as
-  on one slot. See
-  [Agents and subagents](reference.md#agents-and-subagents).
+  prompts. With subagents, `kiln slots 4` has the server run four
+  conversations at once in one shared window, and the same cases then
+  took 2 to 3 s and 2 s. Keep the subagents to one fewer than the
+  slots: with three on four slots an answer took 3 to 4 s, and with
+  four, 6 to 7 s, as on one slot. A server already up when you turn
+  the judge on keeps the slots it opened with until it starts again.
+  See [Agents and subagents](reference.md#agents-and-subagents).
 - **It fails closed.** No judge, a judge that takes over 30 seconds, or
   an answer it cannot read: each becomes the approval prompt, never a
   silent allow. So does a shell command or a query over 20,000
@@ -286,25 +292,75 @@ three answers:
   stops the service and removes the file.
 
 `kiln judge` says whether it is up, how many calls it has allowed,
-asked about and denied since it started, and whether OpenCode asks it;
-`kiln tui` shows the same counts on a Judge row. Every decision is one
-line in `judge.log`: the tool, the first 200 characters of the call,
-the answer and the reason. OpenCode's prompt does not show the reason,
-so that file is where to find why it asked.
+asked about and denied since it started, and whether OpenCode, pi
+and Cursor ask it; `kiln tui` shows the same counts on a Judge row.
+Every decision is one line in `judge.log`: the tool, the first 200
+characters of the call, the answer and the reason. OpenCode's prompt
+does not show the reason, so that file is where to find why it asked.
 
 It was built and tried with OpenCode 2.6.3 in a terminal on Linux. It
 has not been tried in OpenCode's desktop app or with OpenCode on
 Windows, and it leans on two things OpenCode does not document, so a
-later OpenCode may need a newer kiln.
+later OpenCode may need a newer kiln. On 2026-12-20 it ran end to end
+with Muse Glimmer 1.5 in OpenCode 2.6.3 and in pi 1.2.0, each run
+without a terminal to answer: a file write it allowed ran, a
+force-push it asked about and a command it denied were blocked with
+the judge's reason, a judge that could not be reached blocked the call,
+and a session on another provider ran untouched. Cursor's hook was fed
+the input Cursor documents, on Linux and Windows, with the same
+answers; it has not yet been tried inside Cursor itself.
 
 The judge is a second opinion, not a sandbox. It reads the call the
 model is about to make, and a model can be wrong about what a command
 does. Keep work you cannot lose committed or backed up, as you would
 with approvals turned off.
 
-Cursor and pi are not connected to it. Cursor's own Auto-review runs
-on Cursor's servers and greys out while Cursor is pointed at your own
-model, and kiln has no pi extension for the judge yet.
+#### The judge in pi
+
+Once `kiln pi` has added the kiln provider, the judge puts
+`extensions/kiln-judge.ts` in pi's agent folder (`~/.pi/agent`, or
+`$PI_CODING_AGENT_DIR`): the pi on the same side as kiln, so from WSL
+the pi in WSL. Restart pi to load it. Before each tool call on a kiln
+model it asks the judge, except for `read`, `ls`, `grep` and `find`.
+Allow runs the call, ask opens pi's confirm dialog with the judge's
+reason, and deny blocks it and tells the model why. With nobody to
+ask (`pi -p`), ask blocks too. A session on another provider is left
+alone.
+
+#### The judge in Cursor
+
+Cursor's own Auto-review runs on Cursor's servers and greys out while
+Cursor is pointed at your own model. Once `kiln cursor` has connected
+Cursor, the judge stands in for it through Cursor's hooks: a small
+script in `~/.cursor/hooks/`, and two entries in `~/.cursor/hooks.json`,
+beside any of your own, which kiln leaves alone. From WSL these are the
+Windows Cursor's, as that is the Cursor you run; its hook reaches the
+judge in WSL through WSL's localhost forwarding. On Windows the script
+is PowerShell, elsewhere Python. Restart Cursor to load it.
+
+- **Terminal commands** (`beforeShellExecution`) get all three answers:
+  allow runs the command, ask shows Cursor's prompt with the judge's
+  reason, deny blocks it.
+- **File writes, deletes and MCP tools** (`preToolUse`) get two. Cursor
+  does not let a hook ask about these, so an ask blocks the call, shows
+  you why, and tells the agent to ask you before it tries again.
+- **It hears what you asked.** Cursor gives a tool call's hook none of
+  the chat, so the hook also runs when you send a message
+  (`beforeSubmitPrompt`) and keeps that chat's last three in
+  `~/.cursor/hooks/kiln-judge-cursor-chats/`, for a day at most. That
+  is how a deletion you asked for runs and one you did not is stopped.
+  It never stops a message.
+- **Only chats on kiln's models are judged.** On any other model the
+  hook answers allow at once and keeps nothing, which leaves Cursor's
+  own settings in charge.
+- **It fails closed.** No judge, or an answer it cannot read, asks
+  about a command and blocks anything else. kiln marks both entries
+  `failClosed`, so a hook that crashes or runs out of time blocks the
+  call too, where Cursor would otherwise let it through.
+
+Set Cursor to run tool calls without asking, and the judge is what
+stops the risky ones. `kiln disable judge` takes the script and both
+entries out again, and `hooks.json` with them if kiln made it.
 
 ---
 

@@ -964,8 +964,14 @@ run took 78 s on one slot and 66 s on four. The judge beside them
 answered in 35.9 s at the median on one slot (44.1 s at worst), which
 is past the 30 s the OpenCode plugin waits, so those tool calls become
 prompts. On four shared slots it answered in 1.9 s (3.4 s at worst).
-Single runs. This is why the judge's status and `kiln enable judge`
-both say to use more than one slot with subagents.
+Single runs. This is why `kiln start` opens two slots while the judge
+is on, where the window has room for a second.
+
+**Two slots, as the judge now gets.** 2026-12-20, Muse Glimmer 1.5
+Q4_K, a 128K window, q8_0 cache, `--kv-unified`, no drafter: one reply
+of 2,048 tokens being written and, a second into it, one judge question
+the rules do not settle (a file write). Three rounds each. On one slot
+the judge answered in 24.2 to 24.5 s; on two, in 0.95 to 0.99 s.
 
 **The judge at the most subagents kiln suggests.** One run each, the
 judge asked eight times beside subagents writing short replies:

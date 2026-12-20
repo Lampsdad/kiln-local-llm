@@ -530,6 +530,8 @@ def server_facts(plat, port, key):
     out["tunnel_error"] = tunnel.get("error", "")
     # The judge feature's row: None while it is off.
     out["judge"] = rows.get("judge")
+    # The optimizer's last choice of window, and why: None while it is off.
+    out["optimize"] = rows.get("optimize")
     return out
 
 
@@ -690,6 +692,13 @@ ACTIONS = {
     "rm": (["rm"], "Delete %s"),
     "stop": (["stop"], "Stop the server"),
     "key-rotate": (["key", "rotate"], "Rotate the API key"),
+    # kiln tui's j and w. Core, not the features' own tui_actions: a
+    # feature that is off has none, and these are how it comes on.
+    "judge-on": (["enable", "judge"], "Turn the judge on"),
+    "judge-off": (["disable", "judge"], "Turn the judge off"),
+    "optimize-on": (["enable", "optimize"], "Turn the window optimizer on"),
+    "optimize-off": (["disable", "optimize"],
+                     "Turn the window optimizer off"),
 }
 
 
@@ -967,9 +976,11 @@ class Control:
             # on disk.
             "start_default": first_on_disk(models, default),
             "default_model": default if default in hardware.MODELS else "",
-            # What kiln slots is set to: the most a start opens. Each
-            # model row says how many its own window has room for.
-            "slots": config.slots_forced() or config.slots(),
+            # The most slots a start opens: kiln slots, or two while
+            # the judge runs. Each model row says how many its own
+            # window has room for. slots_saved is kiln slots itself.
+            "slots": hardware.slots_wanted(),
+            "slots_saved": config.slots(),
             "busy": busy.summary() if busy else None,
             # Which features are on (features.py): the TUI hides the
             # rows and keys of those that are off.

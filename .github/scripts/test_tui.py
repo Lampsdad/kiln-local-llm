@@ -1875,10 +1875,13 @@ class App(unittest.TestCase):
         return (app.usage or {}).get("session", {}).get("requests")
 
     def stats_text(self, app):
-        """What the numbers side shows, as plain lines."""
+        """What the numbers side shows, as plain lines: every one, with
+        the server's slots and window as the app passes them."""
         srv = app.status["server"]
         return [t.plain for t in self.tui_app.stats_view(
-            app.usage, app.gpu, srv.get("ctx") or 0)]
+            app.usage, app.gpu, srv.get("ctx") or 0,
+            slots=srv.get("slots", 1), suggest=srv.get("slots_suggested", 1),
+            window=self.tui_app.window_parts(srv))]
 
     def server_log_lines(self, app):
         return [line.text for line in app.query_one("#srvlog").lines]
@@ -1932,8 +1935,13 @@ class App(unittest.TestCase):
             self.assertIn("Context  ██████░░░░░░  61k of 115k", text)
             self.assertIn("GPU      97% · 28.7/32 GB · 412 W · 64°C", text)
             self.assertIn("All time 1 request · 1.0k in · 1.3k out", text)
-            # One conversation so far: nothing has shared the server.
-            self.assertFalse([t for t in text if t.startswith("Agents")])
+            # One conversation so far, on one slot: it says so, as
+            # the Agents line is always there now.
+            self.assertIn("Agents   1 slot \u00b7 one conversation at a time",
+                          text)
+            # The window, and that no optimizer record explains it.
+            self.assertIn("Window   112K \u00b7 optimizer off: no VRAM check",
+                          text)
             # No quant from the server (an older status): the label alone.
             self.assertEqual(str(box.border_title),
                              "Activity  ·  Qwen3.8-27B")
@@ -2023,7 +2031,7 @@ class App(unittest.TestCase):
             drawn, stats = self.stats_drawn(app)
             self.assertLessEqual(len(drawn), stats.content_size.height)
             self.assertFalse([t for t in drawn if "\u2026" in t], drawn)
-            self.assertEqual(len(drawn), 10, drawn)
+            self.assertEqual(len(drawn), 12, drawn)
             self.assertEqual(drawn[-1],
                              "All time 1.2k requests · 48M in · 3.1M out")
             self.assertTrue(drawn[-2].startswith("GPU      97%"), drawn)
@@ -2031,9 +2039,10 @@ class App(unittest.TestCase):
         self.drive(go, FakeControl(canned_status("ready")), size=(120, 50))
 
     def test_a_short_pane_keeps_the_speeds(self):
-        # At the default 120x40 Run statistics has 7 rows for 10 lines.
-        # The all-time line goes, then the GPU's, then the draft
-        # model's; the reply speeds and the prompt line stay.
+        # At the default 120x40 Run statistics has 7 rows for 12 lines.
+        # The all-time line goes, then the GPU's, the draft model's, a
+        # Window line with nothing to explain, and the cache's; the
+        # reply speeds, the prompt line and the Agents line stay.
         from test_serverlog import MTP_OFF, MTP_ON, STARTUP
         self.serve_log(STARTUP + MTP_OFF + MTP_ON)
         self.gpu_answering(self.GPU)
@@ -2048,7 +2057,7 @@ class App(unittest.TestCase):
                 "Now      idle · last reply 152 t/s",
                 "Speed    █▅  152–249 t/s · last 2 replies",
                 "Prompt   1.1k t/s · first token 0.9 s",
-                "Cache    94% of prompt tokens reused"], drawn)
+                "Agents   1 slot · one conversation at a time"], drawn)
             self.assertEqual([t.split()[0] for t in drawn[4:]],
                              ["Session", "Tokens", "Context"], drawn)
         self.drive(go, FakeControl(canned_status("ready")))
@@ -2470,32 +2479,36 @@ class App(unittest.TestCase):
                 pilot, lambda: self.replies(app) == 3))
             await pilot.pause(0.1)
             text = self.stats_text(app)
-            self.assertIn("Agents   2 switches, 1.9 s \u00b7 2 waited", text)
+            self.assertIn("Agents   1 slot \u00b7 2 switches, 1.9 s \u00b7 "
+                          "2 waited", text)
             self.assertIn("Cache    100% of prompt tokens reused", text)
         self.drive(go, FakeControl(canned_status("ready")), size=(120, 50))
         parts = self.tui_app.agents_parts
         # A log that does not say how its slot was chosen; one
-        # conversation; one new conversation begun.
-        self.assertEqual(parts(None), [])
+        # conversation; one new conversation begun: one slot, and
+        # nothing has shared it.
+        alone = ["1 slot", "one conversation at a time"]
+        self.assertEqual(parts(None), alone)
         self.assertEqual(parts({"of": 9, "waited": 0, "switches": 0,
-                                "switch_s": 0.0}), [])
+                                "switch_s": 0.0}), alone)
         self.assertEqual(parts({"of": 9, "waited": 0, "switches": 1,
-                                "switch_s": 0.4}), [])
+                                "switch_s": 0.4}), alone)
         self.assertEqual(parts({"of": 9, "waited": 1, "switches": 0,
-                                "switch_s": 0.0}), ["1 waited"])
+                                "switch_s": 0.0}), ["1 slot", "1 waited"])
         busy = {"of": 223, "waited": 69, "switches": 76, "switch_s": 57.3}
-        self.assertEqual(parts(busy), ["76 switches, 57 s", "69 waited"])
+        self.assertEqual(parts(busy), ["1 slot", "76 switches, 57 s",
+                                       "69 waited"])
         # kiln slots. One slot and a window with room for more: the
         # setting that would end the waiting, once there has been some.
-        self.assertEqual(parts(busy, 1, 4), ["76 switches, 57 s",
+        self.assertEqual(parts(busy, 1, 4), ["1 slot", "76 switches, 57 s",
                                              "69 waited", "try kiln slots 4"])
-        self.assertEqual(parts(None, 1, 4), [])
+        self.assertEqual(parts(None, 1, 4), alone)
         self.assertEqual(parts({"of": 9, "waited": 0, "switches": 1,
-                                "switch_s": 0.4}, 1, 4), [])
+                                "switch_s": 0.4}, 1, 4), alone)
         # Turns taken with nobody waiting: more slots would gain nothing.
         self.assertEqual(parts({"of": 9, "waited": 0, "switches": 5,
                                 "switch_s": 2.0}, 1, 4),
-                         ["5 switches, 2.0 s"])
+                         ["1 slot", "5 switches, 2.0 s"])
         # More slots: how many, from the first request on.
         self.assertEqual(parts(None, 4, 4), ["4 slots"])
         self.assertEqual(parts(busy, 4, 4), ["4 slots", "76 switches, 57 s",
@@ -2510,14 +2523,15 @@ class App(unittest.TestCase):
         self.assertEqual(parts(dict(busy, at_once=1), 4, 4),
                          ["4 slots", "76 switches, 57 s", "69 waited"])
         self.assertEqual(parts(dict(busy, at_once=2)),
-                         ["76 switches, 57 s", "69 waited"])
+                         ["1 slot", "76 switches, 57 s", "69 waited"])
         quiet = {"of": 2, "waited": 0, "switches": 0, "switch_s": 0.0,
                  "at_once": 2}
         self.assertEqual(parts(quiet, 4, 4), ["4 slots", "up to 2 at once"])
 
     def test_the_agents_line_says_the_servers_slots(self):
-        # One conversation so far: nothing to say with one slot, and
-        # with four, that there are four.
+        # One conversation so far: with one slot, that it runs one at a
+        # time (a user missed the line when it said nothing), and with
+        # four, that there are four.
         from test_serverlog import MTP_ON, STARTUP, feed
         from kiln.core import usage
         s = usage.Session()
@@ -2529,10 +2543,89 @@ class App(unittest.TestCase):
                 "alltime": {"requests": 1, "errors": 0, "prompt_tokens": 9,
                             "gen_tokens": 9}}
         view = self.tui_app.stats_view
-        self.assertFalse([t for t in view(snap, now=now)
-                          if t.plain.startswith("Agents")])
+        self.assertIn("Agents   1 slot \u00b7 one conversation at a time",
+                      [t.plain for t in view(snap, now=now)])
         self.assertIn("Agents   4 slots", [
             t.plain for t in view(snap, now=now, slots=4, suggest=4)])
+
+    def test_the_window_line_says_what_the_optimizer_did(self):
+        parts = self.tui_app.window_parts
+        self.assertIsNone(parts({}))
+        big = 983040
+        self.assertEqual(parts({"ctx": big, "optimize": None}),
+                         (["960K", "optimizer off: no VRAM check"], "",
+                          False))
+        on = {"last": {}, "env_off": False}
+        self.assertEqual(parts({"ctx": big, "optimize": dict(
+            on, env_off=True)}), (["960K", "optimizer off here "
+                                   "(KILN_NO_OPTIMIZE)"], "", False))
+        # A record of another window: a start by hand, or an older kiln.
+        self.assertEqual(parts({"ctx": big, "optimize": dict(
+            on, last={"window": 131072, "planned": 131072})}),
+            (["960K", "optimizer on"], "", False))
+
+        def chose(window, planned, why, used=0):
+            return {"ctx": window, "optimize": dict(on, last={
+                "window": window, "planned": planned, "why": why,
+                "used_mib": used, "vram_mib": 32768})}
+        self.assertEqual(parts(chose(big, big, "full")),
+                         (["960K", "the full estimate"], "", False))
+        # The real run on the 5090 with 1.9 GB held by desktop apps.
+        self.assertEqual(parts(chose(954368, big, "busy", 1946)),
+                         (["932K of 960K", "1.9 GB in use by other apps"],
+                          "", True))
+        self.assertEqual(parts(chose(954368, big, "remembered"))[0][1],
+                         "a window that worked before")
+        self.assertEqual(parts(chose(98304, 131072, "retry"))[0],
+                         ["96K of 128K", "after running out of memory"])
+        # Under the 96K kiln sizes for: said, in yellow.
+        self.assertEqual(parts(chose(8192, 20480, "busy", 24000)),
+                         (["8K of 20K", "23.4 GB in use by other apps",
+                           "under 96K"], "bold yellow", True))
+        # Six lines, as while a model serves at 120x30: a window that
+        # was cut stays in view, one with nothing to say gives way.
+        from test_serverlog import MTP_ON, STARTUP, feed
+        from kiln.core import usage
+        s = usage.Session()
+        for e in feed(STARTUP + MTP_ON)[0]:
+            s.add(e)
+        now = 1000000.0
+        snap = {"session": s.view(), "caught_up": True, "read": 1.0,
+                "started": now - 60, "mtime": now - 2,
+                "alltime": {"requests": 1, "errors": 0, "prompt_tokens": 9,
+                            "gen_tokens": 9}}
+
+        def six(window):
+            return [t.plain.split()[0] for t in self.tui_app.stats_view(
+                snap, now=now, rows=6, window=window)]
+        self.assertIn("Window", six(parts(chose(954368, big, "busy", 1946))))
+        self.assertNotIn("Window", six(parts(chose(big, big, "full"))))
+        self.assertIn("Speed", six(parts(chose(big, big, "full"))))
+
+    def test_j_and_w_turn_the_judge_and_the_optimizer_on_and_off(self):
+        for key, name, was, action, said in (
+                ("j", "judge", False, "judge-on", "two slots"),
+                ("j", "judge", True, "judge-off", "OpenCode, pi and Cursor"),
+                ("w", "optimize", True, "optimize-off", "full window"),
+                ("w", "optimize", False, "optimize-on", "Window line")):
+            st = canned_status()
+            st["switches"] = dict(st.get("switches") or {}, **{name: was})
+
+            async def go(app, pilot):
+                await pilot.press(key)
+                await pilot.pause(0.1)
+                self.assertIsInstance(app.screen, self.tui_app.Confirm)
+                self.assertIn(said, app.screen.body)
+                self.assertEqual(app.screen.yes, "Turn it %s"
+                                 % action.split("-")[1])
+                await pilot.press("y")
+                await pilot.pause(0.2)
+            with self.subTest(action):
+                _, ctl = self.drive(go, FakeControl(st))
+                self.assertEqual(ctl.requests, [{"action": action}])
+                argv = control.build_args({"action": action})[0]
+                self.assertEqual(argv[-2:], ["disable" if was else "enable",
+                                             name])
 
     def test_explain_says_how_many_subagents_each_model_has_room_for(self):
         text = self.tui_app.explain_text
@@ -2555,6 +2648,11 @@ class App(unittest.TestCase):
         self.assertLessEqual(max(len(line) for line in got), 64)
         self.assertEqual(text("MTP").split("\n")[-3:], [
             "    (no model is downloaded)", "  Set now: kiln slots 1", ""])
+        # With the judge on, the start opens two whatever is set.
+        self.assertEqual(text("MTP", rows, 1, 2).split("\n")[-2],
+                         "  Set now: kiln slots 1 (2 while the judge is on)")
+        self.assertEqual(text("MTP", rows, 4, 4).split("\n")[-2],
+                         "  Set now: kiln slots 4")
 
     def test_help_names_the_dashboard_keys(self):
         text = self.tui_app.help_text(())
@@ -2674,6 +2772,7 @@ class App(unittest.TestCase):
             "Prompt   1.1k t/s · first token 0.9 s",
             "Cache    94% of prompt tokens reused",
             "MTP      41% kept · avg 2.2 tokens",
+            "Agents   1 slot · one conversation at a time",
             "Session  2 requests · up 1 h 12 m",
             "Tokens   4.3k in · 2.3k out",
             "Context  ███░░░░░░░░░  61k of 233k",
@@ -2706,7 +2805,7 @@ class App(unittest.TestCase):
         self.assertLessEqual(max(len(x) for x in fitted), pane, fitted)
         # What is left out is what matters least: the last of a line.
         self.assertIn("Session  999k requests · 1.2k failed", fitted)
-        self.assertIn("Agents   1.2k switches, 12 h 30 m", fitted)
+        self.assertIn("Agents   1 slot · 1.2k switches, 12 h 30 m", fitted)
         self.assertIn("GPU      100% · 141.0/143 GB · 1000 W", fitted)
         self.assertIn("All time 999k requests · 999G in · 9.9M out", fitted)
         self.assertEqual(self.tui_app.joined(["a", "", "b"]), "a · b")
@@ -2721,15 +2820,17 @@ class App(unittest.TestCase):
         def short(rows, gpu=self.GPU, s=snap):
             return [t.plain for t in self.tui_app.stats_view(
                 s, gpu, 233472, now=now, rows=rows)]
-        self.assertEqual(short(10), lines)
+        self.assertEqual(short(11), lines)
+        self.assertEqual(short(10), lines[:10])
         self.assertEqual(short(9), lines[:9])
-        self.assertEqual(short(8), lines[:8])
-        self.assertEqual(short(7), lines[:4] + lines[5:8])
-        self.assertEqual(short(6), lines[:3] + lines[5:8])
+        self.assertEqual(short(8), lines[:4] + lines[5:9])
+        self.assertEqual(short(7), lines[:3] + lines[5:9])
+        self.assertEqual(short(6), lines[:2] + lines[5:9])
         # Without a GPU line there is room for one more of the others.
-        self.assertEqual(short(7, gpu=None), lines[:4] + lines[5:8])
-        # Narrow and short: what the server is doing, and the session.
-        self.assertEqual(short(4), [lines[0]] + lines[5:8])
+        self.assertEqual(short(8, gpu=None), lines[:4] + lines[5:9])
+        # Narrow and short: what the server is doing, the slots and the
+        # session.
+        self.assertEqual(short(4), [lines[0]] + lines[5:7] + [lines[8]])
         self.assertEqual(short(1), [lines[0]])
         # While it writes, the live speed; once its log has been quiet
         # for LIVE_STALE, it is not writing any more.

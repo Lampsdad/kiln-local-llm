@@ -646,31 +646,37 @@ SPARK_MIN = 8
 # What gives way first when Run statistics is too short for every line:
 # the lowest of these. The all-time line goes first, then the GPU's, so
 # the speeds stay. What the server is doing now, and the session's
-# counts and context, go last. The Agents line is there only once
-# conversations have shared the server, and then it is what is being
-# watched, so it outlasts the token counts and the speeds.
-KEEP = {"reading": 14, "now": 13, "session": 12, "context": 11,
-        "agents": 10, "tokens": 9, "spark": 8, "prompt": 7, "cache": 6,
-        "mtp": 5, "gpu": 4, "alltime": 3}
+# counts and context, go last. The Agents line says how many slots the
+# server has and how conversations shared them, which is what is
+# watched while agents run, so it outlasts the token counts and the
+# speeds. So does the Window line when the window is smaller than kiln
+# planned (the optimizer gave way to other apps or to an out-of-memory
+# start) or under 96K; when it has nothing to explain ("window_plain")
+# it goes before the speeds.
+KEEP = {"reading": 15, "now": 14, "session": 13, "context": 12,
+        "agents": 11, "window": 10, "tokens": 9, "spark": 8, "prompt": 7,
+        "cache": 6, "window_plain": 5, "mtp": 4, "gpu": 3, "alltime": 2}
 
 
 def agents_parts(turns, slots=1, suggest=1):
-    """What the Agents line says. How many slots the server has, where
-    it has more than one (kiln slots), and the most requests that have
-    run in them at once. Then, from the session's turns, how
-    conversations shared it: nothing until two have, since one switch
-    is a new conversation begun and says nothing of sharing. A second
-    is one coming back, and a request that waited had another in its
-    way. Last, with one slot, requests that waited and a window that
-    has room for `suggest`, the setting that would let them run at
+    """What the Agents line says. How many slots the server has (kiln
+    slots), and the most requests that have run in them at once. Then,
+    from the session's turns, how conversations shared it: with one
+    slot and nothing shared yet, that it runs one at a time, since one
+    switch is a new conversation begun and says nothing of sharing. A
+    second is one coming back, and a request that waited had another
+    in its way. Last, with one slot, requests that waited and a window
+    that has room for `suggest`, the setting that would let them run at
     once: taking turns with nobody waiting gains nothing from it."""
-    said = ["%d slots" % slots] if slots > 1 else []
+    said = ["%d slot%s" % (slots, "s"[:slots > 1])]
     # Never more than the slots: a request the log lost the end of
     # would otherwise count for good.
     most = min((turns or {}).get("at_once", 0), slots)
     if most > 1:
         said.append("up to %d at once" % most)
     if not turns or not (turns["switches"] > 1 or turns["waited"]):
+        if slots == 1:
+            said.append("one conversation at a time")
         return said
     if turns["switches"]:
         said.append("%s %s, %s" % (
@@ -684,8 +690,52 @@ def agents_parts(turns, slots=1, suggest=1):
     return said
 
 
+def window_parts(srv):
+    """The Window line, as (parts, style, notable), or None before the
+    server has said its window: the window it opened, and what the
+    optimizer did to it at the start (kiln optimize, its LAST): the
+    full estimate, less for VRAM other apps held, one that worked
+    before, or less after running out of memory. Under MIN_CTX, which
+    kiln sizes models for, it says so in yellow. notable: smaller than
+    planned, or under MIN_CTX (KEEP)."""
+    ctx = srv.get("ctx") or 0
+    if not ctx:
+        return None
+    notable = False
+    opt = srv.get("optimize")
+    size = kctx(ctx)
+    if opt is None:
+        parts = [size, "optimizer off: no VRAM check"]
+    elif opt.get("env_off"):
+        parts = [size, "optimizer off here (KILN_NO_OPTIMIZE)"]
+    else:
+        last = opt.get("last") or {}
+        planned = last.get("planned") or 0
+        if last.get("window") != ctx:
+            # Started by an older kiln, or by hand: nothing to explain.
+            parts = [size, "optimizer on"]
+        else:
+            why = last.get("why")
+            notable = planned > ctx
+            parts = ["%s of %s" % (size, kctx(planned))
+                     if planned > ctx else size]
+            if why == "busy":
+                parts.append("%.1f GB in use by other apps"
+                             % (last.get("used_mib", 0) / 1024.0))
+            elif why == "remembered":
+                parts.append("a window that worked before")
+            elif why == "retry":
+                parts.append("after running out of memory")
+            else:
+                parts.append("the full estimate")
+    short = ctx < hardware.MIN_CTX
+    if short:
+        parts.append("under %s" % kctx(hardware.MIN_CTX))
+    return parts, "bold yellow" if short else "", notable or short
+
+
 def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
-               width=None, slots=1, suggest=1):
+               width=None, slots=1, suggest=1, window=None):
     """Run statistics, as lines of text: what each line is of, then
     what it says, as the side panels lay out theirs. At most rows of
     them (see KEEP), each fitted to width cells where a width is given
@@ -695,7 +745,8 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
     stands in when the server has not said. draft is what the served
     model's draft model is called. slots is how many conversations the
     server runs at once, and suggest how many its window has room for
-    (agents_parts). EXPLAIN says what each line means, in the app (e)."""
+    (agents_parts). window is window_parts': the Window line. EXPLAIN
+    says what each line means, in the app (e)."""
     now = time.time() if now is None else now
     s = snap["session"]
     lines = []
@@ -753,6 +804,10 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
              ("  %s of %s" % (compact(s["ctx_used"]), compact(top)), ""))
     elif s["ctx_used"]:
         line("context", "Context", ("%s used" % compact(s["ctx_used"]), ""))
+    if window:
+        parts, style, notable = window
+        line("window" if notable else "window_plain", "Window",
+             (joined(parts, room), style))
     g = gpu_parts(gpu)
     if g:
         line("gpu", "GPU", (joined(g, room), ""))
@@ -959,6 +1014,12 @@ On the main screen
   C        connect Cursor, and keep it on the tunnel
   i        install llama.cpp, or re-run setup
   h        run kiln doctor (includes two local test requests)
+  j        turn the judge on or off: a local check on each
+             tool call OpenCode, pi or Cursor makes. On, kiln
+             start opens two slots for it
+  w        turn the window optimizer on or off: on, kiln start
+             sizes the window for the VRAM other apps leave
+             and retries smaller after running out of memory
   g        upgrade llama.cpp (d does it first for a model
              that needs a newer build)
   U        update kiln itself
@@ -970,9 +1031,10 @@ On the main screen
              dashboard (its log or its numbers on a narrow
              terminal), or the last job's output
   v        the dashboard's server log as written, or cleaned up
-  e        explain every line of Run statistics, the Models
-             list's Intelligence column, the Server panel's
-             slots, Judge and Switch, and others' speeds
+  e        explain every line of Run statistics (Agents,
+             Window), the Models list's Intelligence column,
+             the Server panel's slots, Judge and Switch, and
+             others' speeds
   q        quit -- a running model keeps serving, and a start
              or switch under way finishes
 
@@ -1019,16 +1081,17 @@ Run statistics
               guessed tokens the model kept, and how many at a
               time. It moves a lot from one reply to the next.
               More kept is faster; the reply is the same
-  Agents    with one slot the server runs one conversation at
-              a time, so an agent and its subagents, or two
-              apps, take turns. switches: requests from another
-              conversation than the one before, and the time
-              changing over took in all (more the longer the
-              conversations are). waited: requests that arrived
-              while every slot was taken. The log does not say
-              which app or subagent a request is from, so this
-              is all that can be counted. Shown once two
-              conversations have shared the server.
+  Agents    how many conversations the server runs at once
+              (slots). With one it runs one at a time, so an
+              agent and its subagents, or two apps, take turns.
+              switches: requests from another conversation than
+              the one before, and the time changing over took
+              in all (more the longer the conversations are).
+              waited: requests that arrived while every slot
+              was taken. The log does not say which app or
+              subagent a request is from, so this is all that
+              can be counted, once two conversations have
+              shared the server.
               "try kiln slots 4": requests have waited, and
               this window has room for four conversations at
               once (Subagents, below).
@@ -1037,6 +1100,21 @@ Run statistics
               been running at the same moment. Under the slots,
               fewer would do; equal and with requests that
               waited, more may help
+  Window    the window the server opened, and why it is that
+              size. With the optimizer on (w), kiln start first
+              checks the VRAM other apps hold:
+              "the full estimate": they left enough
+              "954K of 983K: 1.9 GB in use by other apps": the
+              window kiln sizes for the card, cut to fit
+              "a window that worked before": a smaller one that
+              loaded under the same pressure
+              "after running out of memory": the server failed
+              to load and kiln retried smaller, up to twice
+              "under 96K": less than kiln sizes models for;
+              close other GPU apps, or pick a smaller quant
+              "optimizer off": the full estimate whatever else
+              runs, and no retry; w turns it on. Each takes
+              effect at the next start
   Session   requests answered since the server started, any
               that failed, and how long it has been up
   Tokens    read (in) and written (out) since the server started
@@ -1079,12 +1157,13 @@ Models
 Server
   N slots   the server runs N conversations at once (kiln slots,
               Subagents below)
-  Judge     with kiln enable judge: OpenCode asks a small local
-              judge about each tool call that could change
-              something. How many it allowed, asked you about
-              and denied since it started. "with no answer":
-              of those asked about, how many because the model
-              gave no usable answer in time
+  Judge     with the judge on (j, or kiln enable judge):
+              OpenCode, pi and Cursor ask a small local judge
+              about each tool call that could change something.
+              How many it allowed, asked you about and denied
+              since it started. "with no answer": of those asked
+              about, how many because the model gave no usable
+              answer in time
   Switch    in place of Start, for a model other than the one
               serving: s replaces it on the same address and
               key (kiln switch)
@@ -1119,10 +1198,11 @@ Subagents
 """
 
 
-def explain_text(draft="MTP", models=(), slots=1):
+def explain_text(draft="MTP", models=(), slots=1, wanted=0):
     """EXPLAIN, with what the served model's draft model is called,
-    then SUBAGENTS for the model rows that are on disk and the slots
-    the next start opens."""
+    then SUBAGENTS for the model rows that are on disk and what kiln
+    slots is set to (slots), with the slots the next start opens where
+    the judge asks for more (wanted)."""
     text = EXPLAIN % draft + SUBAGENTS
     held = [m for m in models if m.get("quant") and m.get("ctx")]
     wide = max([len(m["label"]) for m in held] + [0])
@@ -1134,6 +1214,9 @@ def explain_text(draft="MTP", models=(), slots=1):
             "kiln slots %d  (%d subagent%s)" % (n, n - 1, "s"[:n > 2]))
     if not held:
         text += "    (no model is downloaded)\n"
+    if wanted > slots:
+        return text + ("  Set now: kiln slots %d (%d while the judge is "
+                       "on)\n" % (slots, wanted))
     return text + "  Set now: kiln slots %d\n" % slots
 
 
@@ -1832,6 +1915,9 @@ class KilnApp(App):
         Binding("C", "simple('cursor')", "Cursor"),
         Binding("i", "simple('setup')", "Setup", show=False),
         Binding("h", "simple('doctor')", "Doctor", show=False),
+        Binding("j", "toggle_feature('judge')", "Judge on/off", show=False),
+        Binding("w", "toggle_feature('optimize')", "Optimizer on/off",
+                show=False),
         Binding("g", "simple('update')", "Upgrade llama.cpp", show=False),
         Binding("U", "simple('self-update')", "Update kiln", show=False),
         Binding("R", "simple('key-rotate')", "Rotate key", show=False),
@@ -2642,7 +2728,8 @@ class KilnApp(App):
             self.usage, self.gpu, srv.get("ctx") or 0, rows=rows,
             draft=self.draft_name(), width=width,
             slots=srv.get("slots", 1),
-            suggest=srv.get("slots_suggested", 1))))
+            suggest=srv.get("slots_suggested", 1),
+            window=window_parts(srv))))
         # The running request's line belongs to the log shown alone, on
         # a narrow terminal. Beside the numbers it would say what their
         # first line says.
@@ -2710,7 +2797,8 @@ class KilnApp(App):
     # main one: "s" on the benchmark screen must not start a model.
     MAIN_ONLY = {"next_step", "start", "set_default", "stop", "download",
                  "delete_model", "benchmark", "copy", "toggle_mtp",
-                 "toggle_local", "simple", "cancel_job", "refresh",
+                 "toggle_local", "toggle_feature", "simple",
+                 "cancel_job", "refresh",
                  "activity_view", "raw_log", "explain"}
 
     def check_action(self, action, parameters):
@@ -2739,7 +2827,8 @@ class KilnApp(App):
             if not (m and m.get("disk")):
                 return False
             return None if busy else True
-        if action in ("start", "next_step", "benchmark", "simple"):
+        if action in ("start", "next_step", "benchmark", "simple",
+                      "toggle_feature"):
             return None if busy else True
         if action == "stop":
             return True if s["server"]["state"] != "stopped" else None
@@ -3038,6 +3127,42 @@ class KilnApp(App):
         else:
             self.ask(text[0], text[1], lambda: self.run_request(req))
 
+    # j and w: what turning each feature on or off does, asked first.
+    TOGGLES = {
+        ("judge", True): (
+            "Turn the judge on?",
+            "OpenCode, pi and Cursor, where kiln has connected them, "
+            "then ask a local judge about each tool call that could "
+            "change something: it runs it, asks you, or blocks it. It "
+            "asks the model you serve. kiln start opens two slots while "
+            "it is on, so a tool call need not wait behind a reply. A "
+            "model serving now gets the judge at once, on the slots it "
+            "already has."),
+        ("judge", False): (
+            "Turn the judge off?",
+            "It stops, and kiln takes its plugin and hooks out of "
+            "OpenCode, pi and Cursor: tool calls go back to their own "
+            "approval rules. Restart them to drop it."),
+        ("optimize", True): (
+            "Turn the window optimizer on?",
+            "From the next start, kiln checks the VRAM other apps hold "
+            "and opens a window that fits what they leave, and retries "
+            "a smaller one, up to twice, when the model runs out of "
+            "memory loading. The Window line says what it did."),
+        ("optimize", False): (
+            "Turn the window optimizer off?",
+            "From the next start, kiln opens the full window it sizes "
+            "for the card whatever other apps use, and does not retry "
+            "when the model runs out of memory loading."),
+    }
+
+    def action_toggle_feature(self, name):
+        on = self.on(name)
+        heading, body = self.TOGGLES[(name, not on)]
+        req = {"action": "%s-%s" % (name, "off" if on else "on")}
+        self.ask(heading, body, lambda: self.run_request(req),
+                 yes="Turn it off" if on else "Turn it on")
+
     def action_toggle_mtp(self):
         m = self.selected()
         if m and not m["has_mtp_head"]:
@@ -3141,7 +3266,8 @@ class KilnApp(App):
     def action_explain(self):
         s = self.status or {}
         self.push_screen(Help(explain_text(
-            self.draft_name(), s.get("models") or (), s.get("slots", 1))))
+            self.draft_name(), s.get("models") or (),
+            s.get("slots_saved", s.get("slots", 1)), s.get("slots", 1))))
 
     async def action_quit(self):
         # Anywhere in the stack: ctrl+q still quits from the help

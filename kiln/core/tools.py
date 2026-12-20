@@ -372,7 +372,7 @@ def slots(win, args):
     """kiln slots [N]: say or set the most conversations the server
     runs at once (config.slots). The next start uses it, for as many as
     its model's window has room for."""
-    from kiln.core import config, hardware, plan
+    from kiln.core import config, features, hardware, plan
     kiln = "kiln" if win else "./kiln.sh"
 
     def others(n):
@@ -388,6 +388,13 @@ def slots(win, args):
                 "at once, in" % (n, n),
                 " one shared window: the main one and up to %s."
                 % others(n - 1))
+        floor = features.min_slots()
+        if floor > n:
+            # The judge's own Feature.min_slots (hardware.slots_wanted).
+            say(" While the judge is on, kiln start opens %d where the "
+                "window has room," % floor,
+                " so a tool call need not wait behind a reply.")
+            n = floor
         # The model a bare start runs, and the window it opens here
         # with one slot: what says how many there is room for.
         fam_id = hardware.default_pick(lambda f: bool(plan.on_disk(f)),

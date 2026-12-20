@@ -212,7 +212,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Put kiln on PATH, or take it off | `kiln path`, `kiln path --remove` | `./kiln.sh path`, `./kiln.sh path --remove` |
 | List the features, and which are on | `kiln features` | `./kiln.sh features` |
 | Turn a feature off, or back on | `kiln disable tunnel`, `kiln enable tunnel` | `./kiln.sh disable tunnel`, `./kiln.sh enable tunnel` |
-| Have a local judge approve OpenCode's tool calls | `kiln enable judge`, then `kiln judge` | `./kiln.sh enable judge`, then `./kiln.sh judge` |
+| Have a local judge approve tool calls in OpenCode, pi and Cursor | `kiln enable judge`, then `kiln judge` | `./kiln.sh enable judge`, then `./kiln.sh judge` |
 | Every command and model | `kiln help` | `./kiln.sh help` |
 
 With no model named, `kiln start` on Windows opens a picker that

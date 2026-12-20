@@ -163,6 +163,28 @@ class Recovery(Sandbox):
         self.assertEqual(opt.profiles()[-1]["key"], "%064x" % 1)
 
 
+class LastChoice(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.patch(opt, "LAST", str(self.root / ".kiln" / "optimize-last.json"))
+
+    def test_the_tui_row_is_the_last_choice_and_whether_this_start_skips_it(self):
+        self.assertEqual(opt.board_row({}), {"last": {}, "env_off": False})
+        doc = {"model": "m.gguf", "planned": 131072, "window": 98304, "slots": 1,
+               "why": "busy", "used_mib": 4096, "vram_mib": 32768}
+        opt.note(doc)
+        self.assertEqual(opt.last(), doc)
+        os.environ["KILN_NO_OPTIMIZE"] = "1"
+        self.assertEqual(opt.board_row({}), {"last": doc, "env_off": True})
+
+    def test_a_record_that_cannot_be_written_never_fails_the_start(self):
+        with mock.patch.object(config, "write", side_effect=OSError("read-only")):
+            opt.note({"window": 1})
+        (self.root / ".kiln").mkdir(parents=True, exist_ok=True)
+        Path(opt.LAST).write_text("[1, 2]")
+        self.assertEqual(opt.last(), {})
+
+
 class Restore(Sandbox):
     def setUp(self):
         super().setUp()
@@ -325,12 +347,18 @@ exit /b 0
     def start(self, maximum, error="CUDA out of memory", **env):
         events = self.root / "events"
         events.write_text("")
+        # Alone a start takes a second or two; beside seven other test files
+        # on Windows one took over 30 s, so the limit only catches a hang.
         r = subprocess.run(self.argv, cwd=self.root, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=30, errors="replace",
+                           capture_output=True, text=True, timeout=120, errors="replace",
                            env=dict(os.environ, KILN_NO_TUNNEL="1", MAX_CTX=str(maximum),
                                     ERROR_TEXT=error, **env))
         self.out = r.stdout + r.stderr
         return r.returncode, events.read_text().splitlines()
+
+    def last(self):
+        """What kiln tui's Window line reads about the last start."""
+        return json.loads((self.root / ".kiln/optimize-last.json").read_text())
 
     def test_retry_then_reuse_with_the_right_slot_count(self):
         rc, events = self.start(100000)
@@ -340,10 +368,14 @@ exit /b 0
         self.assertEqual(events.count("ready"), 1)
         row, = json.loads(self.state.read_text())["profiles"]
         self.assertEqual((row["ctx"], row["slots"]), (98304, 1))
+        self.assertEqual(self.last(), {"model": "test.gguf", "planned": 131072,
+                                       "window": 98304, "slots": 1, "why": "retry",
+                                       "vram_mib": 32768, "used_mib": 0})
         rc, events = self.start(100000)
         self.assertEqual(rc, 0, self.out)
         self.assertEqual(events[:4], ["stopped", "measure", "98304 1", "ready"], self.out)
         self.assertIn("previously working", self.out)
+        self.assertEqual((self.last()["why"], self.last()["window"]), ("remembered", 98304))
 
     def test_adjust_before_first_launch_then_grow_when_free(self):
         rc, events = self.start(131072, BUSY_MIB="28000")
@@ -354,9 +386,14 @@ exit /b 0
         self.assertTrue(8192 <= ctx < 131072)
         self.assertEqual(slots, 1)
         self.assertEqual(events[3], "ready")
+        self.assertEqual(self.last(), {"model": "test.gguf", "planned": 131072,
+                                       "window": ctx, "slots": 1, "why": "busy",
+                                       "vram_mib": 32768, "used_mib": 28000})
         rc, events = self.start(131072)
         self.assertEqual(rc, 0, self.out)
         self.assertEqual(events[2:4], ["131072 2", "ready"], self.out)
+        self.assertEqual((self.last()["why"], self.last()["window"], self.last()["used_mib"]),
+                         ("full", 131072, 0))
 
     def test_limit_no_success_no_save(self):
         rc, events = self.start(0)
@@ -372,10 +409,13 @@ exit /b 0
             rc, events = self.start(0, error)
             self.assertNotEqual(rc, 0, self.out)
             self.assertEqual(events, ["stopped", "measure", "131072 2"], self.out)
+        (self.root / ".kiln/optimize-last.json").unlink()
         rc, events = self.start(0, KILN_NO_OPTIMIZE="1")
         self.assertNotEqual(rc, 0, self.out)
         self.assertEqual(events, ["stopped", "131072 2"])
         self.assertFalse(self.state.exists())
+        # Off for this start: nothing said about a window it did not choose.
+        self.assertFalse((self.root / ".kiln/optimize-last.json").exists())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

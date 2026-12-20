@@ -745,27 +745,97 @@ class Feature(unittest.TestCase):
                 code, lines = features.set_on("judge", True)
                 self.assertEqual(code, 0)
                 self.assertEqual(lines[0], "judge is on.")
-                self.assertIn("kiln judge start", " ".join(lines))
-                # On one slot a tool call waits behind a subagent.
-                self.assertIn("(kiln slots)", lines[-1])
+                said = " ".join(lines)
+                self.assertIn("beside a model that is serving", said)
+                self.assertIn("two slots", said)
+                for verb in ("kiln opencode", "kiln pi", "kiln cursor"):
+                    self.assertIn(verb, said)
                 self.assertEqual(features.set_on("judge", True),
                                  (0, ["judge is already on."]))
 
-    def test_status_says_when_one_slot_keeps_it_waiting(self):
+    def test_status_says_the_judge_opens_a_second_slot(self):
         def status():
             out = io.StringIO()
             with contextlib.redirect_stdout(out), \
                     mock.patch.object(judge, "is_up", lambda p: False), \
-                    mock.patch.object(features, "is_on", lambda *a: False):
+                    mock.patch.object(features, "is_on",
+                                      lambda name, *a: name == "judge"):
                 self.assertEqual(judge.cmd_status(), 0)
             return out.getvalue()
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(features.config, "PATH",
-                                  os.path.join(tmp, "config.json")):
-            self.assertIn(" kiln slots is 1: beside subagents, a tool call "
-                          "waits behind whatever\n", status())
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("KILN_SLOTS", None)
+            self.assertIn(" kiln start opens 2 slots while the judge is on,",
+                          status())
             features.config.set_slots(4)
-            self.assertNotIn("kiln slots", status())
+            self.assertNotIn("slots while", status())
+
+    def test_turning_it_on_asks_for_two_slots_where_there_is_room(self):
+        from kiln.core import hardware
+        k = 1024
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(features.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("KILN_SLOTS", None)
+            self.assertEqual((features.min_slots(), hardware.slots_wanted()),
+                             (1, 1))
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+            features.set_on("judge", True)
+            self.assertEqual(features.min_slots(), 2)
+            self.assertEqual(hardware.slots_wanted(), 2)
+            self.assertEqual(hardware.slots_open(1024 * k), 2)
+            # A window with no room for a second keeps one.
+            self.assertEqual(hardware.slots_open(112 * k), 1)
+            # kiln slots can ask for more, never for fewer.
+            features.config.set_slots(4)
+            self.assertEqual(hardware.slots_open(1024 * k), 4)
+            features.config.set_slots(1)
+            self.assertEqual(hardware.slots_open(1024 * k), 2)
+            # KILN_SLOTS is one start's, taken as it is.
+            os.environ["KILN_SLOTS"] = "1"
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+            features.set_on("judge", False)
+            os.environ.pop("KILN_SLOTS")
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+
+    def test_enable_starts_it_beside_a_model_that_is_serving(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(features.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.object(judge.FEATURE, "on",
+                                  lambda: calls.append("on")), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(features.turn_on("judge"), 0)
+            self.assertEqual(calls, ["on"])
+            # Already on: nothing more to set going.
+            self.assertEqual(features.turn_on("judge"), 0)
+            self.assertEqual(calls, ["on"])
+        with mock.patch.dict(os.environ, {"KILN_NO_JUDGE": ""}), \
+                mock.patch.object(judge, "on_ready") as ready:
+            with mock.patch.object(server, "listening", lambda p: False):
+                judge.on()
+            ready.assert_not_called()
+            with mock.patch.object(server, "listening", lambda p: True):
+                judge.on()
+            ready.assert_called_once_with({})
+
+    def test_a_judge_that_will_not_start_leaves_it_on_and_says_so(self):
+        def fails():
+            raise OSError("port 8081 is taken")
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(features.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.object(judge.FEATURE, "on", fails), \
+                redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(features.turn_on("judge"), 0)
+            self.assertTrue(features.is_on("judge"))
+        self.assertIn("judge is on, but did not start what it runs: port "
+                      "8081 is taken", err.getvalue())
 
     def test_the_model_is_asked_on_kilns_port_with_the_key_as_it_is_now(self):
         keys = iter(["first", "second"])
@@ -798,8 +868,12 @@ class Sandbox(unittest.TestCase):
         # never the user's 8080.
         self.model_port = free_port()
         self.cfg_dir = os.path.join(self.tmp, "xdg", "opencode")
+        # pi's and Cursor's folders, never the user's own.
+        self.pi_dir = os.path.join(self.tmp, "pi-agent")
+        self.cursor = os.path.join(self.tmp, "cursor")
         env = {"KILN_JUDGE_PORT": str(self.port),
-               "XDG_CONFIG_HOME": os.path.join(self.tmp, "xdg")}
+               "XDG_CONFIG_HOME": os.path.join(self.tmp, "xdg"),
+               "PI_CODING_AGENT_DIR": self.pi_dir}
         for name in ("KILN_NO_JUDGE", "KILN_NO_CLIENTS", "KILN_JUDGE_TOKEN",
                      "KILN_JUDGE_MODE", "KILN_JUDGE_EFFORT"):
             env[name] = ""
@@ -809,7 +883,11 @@ class Sandbox(unittest.TestCase):
                   mock.patch.object(judge, "STATE",
                                     os.path.join(self.tmp, "judge.json")),
                   mock.patch.object(judge, "LOG",
-                                    os.path.join(self.tmp, "judge.log"))):
+                                    os.path.join(self.tmp, "judge.log")),
+                  mock.patch.object(judge, "cursor_dir",
+                                    lambda: self.cursor),
+                  mock.patch.object(features.module("cursor"), "RECORD",
+                                    os.path.join(self.tmp, "cursor.json"))):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(self.reap)
@@ -830,6 +908,17 @@ class Sandbox(unittest.TestCase):
         with open(os.path.join(self.cfg_dir, "opencode.json"), "w",
                   encoding="utf-8") as fh:
             json.dump({"provider": {provider: {"models": {}}}}, fh)
+
+    def wire_pi(self, provider="kiln"):
+        os.makedirs(self.pi_dir, exist_ok=True)
+        with open(os.path.join(self.pi_dir, "models.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({"providers": {provider: {"models": []}}}, fh)
+
+    def wire_cursor(self):
+        with open(os.path.join(self.tmp, "cursor.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump({}, fh)
 
     def quiet(self, fn, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -983,6 +1072,302 @@ class Plugin(Sandbox):
         self.assertNotIn('catch { event.effect = "allow"', text)
 
 
+class PiExtension(Sandbox):
+    def test_it_goes_in_pis_extensions_folder_and_comes_out_again(self):
+        dest = os.path.join(self.pi_dir, "extensions", "kiln-judge.ts")
+        self.assertEqual(judge.pi_extension_path(), dest)
+        self.assertEqual(judge.put_pi_extension(), dest)
+        with open(dest, "rb") as a, open(
+                os.path.join(judge.DATA, judge.PI_SOURCE), "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        self.assertEqual(judge.put_pi_extension(), "")
+        self.assertEqual(judge.take_pi_extension(), dest)
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(judge.take_pi_extension(), "")
+
+    def test_wired_means_pi_has_a_kiln_provider(self):
+        self.assertFalse(judge.pi_wired())
+        self.wire_pi("someone-else")
+        self.assertFalse(judge.pi_wired())
+        self.wire_pi()
+        self.assertTrue(judge.pi_wired())
+
+    def test_the_extension_judges_only_kilns_own_sessions(self):
+        text = read_text(os.path.join(judge.DATA, judge.PI_SOURCE))
+        self.assertIn('process.env.KILN_JUDGE_PROVIDERS ?? "kiln"', text)
+        self.assertIn("http://127.0.0.1:%d" % judge.PORT, text)
+        self.assertIn('pi.on("tool_call"', text)
+        self.assertIn('new Set(["read", "ls", "grep", "find", "glob"])',
+                      text)
+        # With no one to ask (pi -p), ask and a missing judge block.
+        self.assertIn("if (!ctx.hasUI) return { block: true", text)
+        self.assertNotIn("catch {\n      return undefined", text)
+
+
+class CursorHook(Sandbox):
+    def hooks(self):
+        with open(os.path.join(self.cursor, "hooks.json"),
+                  encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def ours(self, doc):
+        return {event: [e for e in entries if judge.HOOK_MARK in
+                        e["command"]]
+                for event, entries in doc["hooks"].items()}
+
+    def test_it_joins_the_users_own_hooks_and_leaves_them_as_they_were(
+            self):
+        mine = {"version": 1, "hooks": {
+            "preToolUse": [{"command": "./audit.sh", "matcher": "Shell"}],
+            "afterFileEdit": [{"command": "./format.sh"}]}}
+        os.makedirs(self.cursor)
+        with open(os.path.join(self.cursor, "hooks.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump(mine, fh)
+        path = os.path.join(self.cursor, "hooks.json")
+        self.assertEqual(judge.put_cursor_hook(), path)
+        doc = self.hooks()
+        self.assertEqual(doc["hooks"]["afterFileEdit"],
+                         mine["hooks"]["afterFileEdit"])
+        self.assertEqual(doc["hooks"]["preToolUse"][0],
+                         mine["hooks"]["preToolUse"][0])
+        ours = self.ours(doc)
+        pre, = ours["preToolUse"]
+        shell, = ours["beforeShellExecution"]
+        prompt, = ours["beforeSubmitPrompt"]
+        self.assertEqual(pre["matcher"], judge.CURSOR_TOOLS)
+        self.assertNotIn("matcher", shell)
+        # Keeping the chat's messages never stops one: not failClosed.
+        self.assertNotIn("failClosed", prompt)
+        self.assertEqual(prompt["command"], pre["command"])
+        for entry in (pre, shell):
+            # A hook that fails blocks: Cursor's default lets it through.
+            self.assertIs(entry["failClosed"], True)
+            self.assertEqual(entry["command"],
+                             judge.cursor_hook_command(self.cursor))
+            # Past the judge's own wait on the model.
+            self.assertGreater(entry["timeout"], judge.MODEL_TIMEOUT + 2)
+        ext = ".ps1" if os.name == "nt" else ".py"
+        script = os.path.join(self.cursor, "hooks", judge.CURSOR_HOOK + ext)
+        self.assertTrue(os.path.isfile(script))
+        with open(os.path.join(self.cursor, "hooks",
+                               judge.CURSOR_HOOK + ".json"),
+                  encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        self.assertEqual(cfg["url"], "http://127.0.0.1:%d" % self.port)
+        self.assertIn("qwen4-35b-a3b", cfg["models"])
+        # Current already: nothing written, the same entries once.
+        self.assertEqual(judge.put_cursor_hook(), "")
+        self.assertEqual(len(self.ours(self.hooks())["preToolUse"]), 1)
+        self.assertEqual(judge.take_cursor_hook(), path)
+        self.assertEqual(self.hooks(), mine)
+        self.assertEqual(os.listdir(os.path.join(self.cursor, "hooks")), [])
+        self.assertEqual(judge.take_cursor_hook(), "")
+
+    def test_a_hooks_file_kiln_made_goes_when_kiln_leaves(self):
+        path = os.path.join(self.cursor, "hooks.json")
+        self.assertEqual(judge.put_cursor_hook(), path)
+        self.assertEqual(self.hooks()["version"], 1)
+        self.assertEqual(judge.take_cursor_hook(), path)
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_hooks_file_kiln_cannot_read_is_left_alone(self):
+        os.makedirs(self.cursor)
+        path = os.path.join(self.cursor, "hooks.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        with self.assertRaises(ValueError):
+            judge.put_cursor_hook()
+        self.wire_cursor()
+        with mock.patch.object(features, "is_on",
+                               lambda name, *a: name == "cursor"):
+            _, out, err = self.quiet(judge.wire_clients)
+        self.assertIn("the judge's Cursor hook was not written", err)
+        self.assertEqual(read_text(path), "{ not json")
+
+    def test_the_command_runs_the_copy_for_cursors_side(self):
+        if os.name == "nt":
+            self.assertEqual(
+                judge.cursor_hook_command(r"C:\Users\me\.cursor"),
+                'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                '"C:\\Users\\me\\.cursor\\hooks\\kiln-judge-cursor.ps1"')
+            return
+        self.assertEqual(judge.cursor_hook_command("/home/me/.cursor"),
+                         '"%s" "/home/me/.cursor/hooks/kiln-judge-cursor.py"'
+                         % sys.executable)
+        # From WSL, the Cursor kiln edits is the Windows one.
+        with mock.patch.object(judge.platform, "wslpath",
+                               lambda flag, p: "C:\\Users\\me\\x.ps1"):
+            self.assertEqual(
+                judge.cursor_hook_command("/mnt/c/Users/me/.cursor"),
+                'powershell -NoProfile -ExecutionPolicy Bypass -File '
+                '"C:\\Users\\me\\x.ps1"')
+
+
+class FakeJudge(threading.Thread):
+    """POST /judge on loopback, answering self.verdict; keeps each body."""
+
+    def __init__(self, port):
+        import http.server
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("content-length") or 0)
+                fake.requests.append(json.loads(self.rfile.read(n)))
+                body = json.dumps({"verdict": fake.verdict,
+                                   "reason": fake.reason, "ms": 1,
+                                   "by": "model"}).encode()
+                self.send_response(200)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        super().__init__(daemon=True)
+        self.requests, self.verdict, self.reason = [], "allow", "fine"
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", port),
+                                                   Handler)
+
+    def run(self):
+        self.srv.serve_forever(poll_interval=0.05)
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class CursorHookScript(Sandbox):
+    """The hook scripts themselves, fed what Cursor pipes them, against a
+    fake judge on this file's port. The PowerShell copy runs on
+    Windows."""
+
+    def setUp(self):
+        super().setUp()
+        judge.put_cursor_hook()
+        hooks = os.path.join(self.cursor, "hooks")
+        py = os.path.join(hooks, judge.CURSOR_HOOK + ".py")
+        ps1 = os.path.join(hooks, judge.CURSOR_HOOK + ".ps1")
+        judge._put(os.path.basename(py), py)
+        self.runs = [("py", [sys.executable, "-I", py])]
+        if os.name == "nt" and shutil.which("powershell"):
+            judge._put(os.path.basename(ps1), ps1)
+            self.runs.append(("ps1", ["powershell", "-NoProfile",
+                                      "-ExecutionPolicy", "Bypass",
+                                      "-File", ps1]))
+        with open(os.path.join(hooks, judge.CURSOR_HOOK + ".json"),
+                  encoding="utf-8") as fh:
+            self.alias = json.load(fh)["models"][0]
+        self.fake = FakeJudge(self.port)
+        self.fake.start()
+        self.addCleanup(self.fake.stop)
+
+    def hook(self, cmd, event):
+        env = dict(os.environ)
+        env.pop("KILN_JUDGE_URL", None)
+        r = subprocess.run(cmd, input=json.dumps(event).encode(),
+                           capture_output=True, timeout=60, cwd=self.tmp,
+                           env=env)
+        self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+        return json.loads(r.stdout.decode("utf-8"))
+
+    def shell(self, command, model=None):
+        return {"hook_event_name": "beforeShellExecution",
+                "command": command, "cwd": "/w/shop",
+                "model": model or self.alias, "workspace_roots": ["/w/shop"]}
+
+    def tool(self, name, inp, model=None):
+        return {"hook_event_name": "preToolUse", "tool_name": name,
+                "tool_input": inp, "cwd": "/w/shop",
+                "model": model or self.alias}
+
+    def test_each_verdict_becomes_what_cursor_can_do_with_it(self):
+        for name, cmd in self.runs:
+            with self.subTest(name):
+                self.fake.requests[:] = []
+                # Another model's chat: not kiln's to judge.
+                self.assertEqual(self.hook(cmd, self.tool(
+                    "Write", {"path": "a.txt"}, model="gpt-5")),
+                    {"permission": "allow"})
+                self.assertEqual(self.fake.requests, [])
+                self.fake.verdict = "allow"
+                self.assertEqual(self.hook(cmd, self.shell("npm test")),
+                                 {"permission": "allow"})
+                self.assertEqual(self.fake.requests[-1], {
+                    "client": "cursor", "tool": "shell",
+                    "input": {"command": "npm test", "cwd": "/w/shop"},
+                    "cwd": "/w/shop", "user": []})
+                self.fake.verdict, self.fake.reason = "ask", "it deploys"
+                got = self.hook(cmd, self.shell("npm run deploy"))
+                self.assertEqual(got["permission"], "ask")
+                self.assertIn("it deploys", got["user_message"])
+                # Cursor does not ask about other tools from a hook, so an
+                # ask blocks the call and says why.
+                got = self.hook(cmd, self.tool(
+                    "Write", '{"path": "deploy.yml"}'))
+                self.assertEqual(got["permission"], "deny")
+                self.assertIn("wants you to decide", got["user_message"])
+                self.assertIn("ask the user", got["agent_message"])
+                self.assertEqual(self.fake.requests[-1]["input"],
+                                 {"path": "deploy.yml"})
+                self.assertEqual(self.fake.requests[-1]["tool"], "Write")
+                self.fake.verdict, self.fake.reason = "deny", "wipes home"
+                got = self.hook(cmd, self.tool("Delete", {"path": "~"}))
+                self.assertEqual(got["permission"], "deny")
+                self.assertIn("Do not retry", got["agent_message"])
+
+    def test_the_judge_hears_what_the_chat_asked_for(self):
+        chats = os.path.join(self.cursor, "hooks",
+                             judge.CURSOR_HOOK + "-chats")
+        for name, cmd in self.runs:
+            with self.subTest(name):
+                cid = "conv-" + name
+
+                def prompt(text, model=None):
+                    return self.hook(cmd, {
+                        "hook_event_name": "beforeSubmitPrompt",
+                        "prompt": text, "attachments": [],
+                        "conversation_id": cid,
+                        "model": model or self.alias})
+                # Another model's chat: nothing is kept.
+                self.assertEqual(prompt("secret plans", model="gpt-5"),
+                                 {"continue": True})
+                self.assertFalse(os.path.exists(
+                    os.path.join(chats, cid + ".json")))
+                # A chat a day old goes as the next message comes.
+                os.makedirs(chats, exist_ok=True)
+                stale = os.path.join(chats, "stale.json")
+                with open(stale, "w", encoding="utf-8") as fh:
+                    fh.write("[]")
+                os.utime(stale, (time.time() - 2 * 86400,) * 2)
+                for text in ("one", "two", "three",
+                             "delete the build folder"):
+                    self.assertEqual(prompt(text), {"continue": True})
+                self.assertFalse(os.path.exists(stale))
+                self.hook(cmd, dict(self.shell("rm -rf build"),
+                                    conversation_id=cid))
+                self.assertEqual(self.fake.requests[-1]["user"],
+                                 ["two", "three", "delete the build folder"])
+                self.hook(cmd, dict(self.tool("Delete", {"path": "build"}),
+                                    conversation_id="another"))
+                self.assertEqual(self.fake.requests[-1]["user"], [])
+        judge.take_cursor_hook()
+        self.assertFalse(os.path.exists(chats))
+
+    def test_no_judge_asks_about_a_command_and_blocks_the_rest(self):
+        self.fake.stop()
+        for name, cmd in self.runs:
+            with self.subTest(name):
+                got = self.hook(cmd, self.shell("rm -rf build"))
+                self.assertEqual(got["permission"], "ask")
+                self.assertIn("could not be reached", got["user_message"])
+                got = self.hook(cmd, self.tool("Write", {"path": "a"}))
+                self.assertEqual(got["permission"], "deny")
+
+
 class Hooks(Sandbox):
     def test_ready_starts_it_and_writes_the_plugin_where_opencode_is_wired(
             self):
@@ -1044,6 +1429,31 @@ class Hooks(Sandbox):
         self.assertFalse(judge.is_up())
         self.assertFalse(os.path.exists(dest))
         self.assertIn("removed %s" % dest, out)
+
+    def test_ready_wires_pi_and_cursor_where_kiln_connected_them(self):
+        self.wire_pi()
+        self.wire_cursor()
+        with mock.patch.object(features, "is_on", lambda name, *a: True):
+            _, out, err = self.quiet(judge.on_ready, {"url": ""})
+        self.assertEqual(err, "")
+        self.assertIn("pi extension written", out)
+        self.assertIn("Restart pi to load it.", out)
+        self.assertIn("Cursor hook written", out)
+        self.assertTrue(os.path.isfile(judge.pi_extension_path()))
+        hooks = os.path.join(self.cursor, "hooks.json")
+        self.assertIn(judge.HOOK_MARK, read_text(hooks))
+        _, out, _ = self.quiet(judge.off)
+        self.assertFalse(os.path.exists(judge.pi_extension_path()))
+        self.assertFalse(os.path.exists(hooks))
+        self.assertIn("Restart pi to drop it.", out)
+        self.assertIn("Restart Cursor to drop it.", out)
+
+    def test_ready_leaves_a_pi_and_a_cursor_kiln_never_connected_alone(
+            self):
+        with mock.patch.object(features, "is_on", lambda name, *a: True):
+            self.quiet(judge.on_ready, {"url": ""})
+        self.assertFalse(os.path.exists(self.pi_dir))
+        self.assertFalse(os.path.exists(self.cursor))
 
 
 if __name__ == "__main__":

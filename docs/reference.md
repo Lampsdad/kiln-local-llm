@@ -189,6 +189,14 @@ tries the larger estimate again. Unknown hardware or build numbers skip
 saving. To skip optimization for one start, set `KILN_NO_OPTIMIZE=1`.
 The TUI benchmark does this for every trial.
 
+What the last start chose, and why, is kept in
+`.kiln/optimize-last.json`, and `kiln tui` shows it on the
+[Window line](#the-full-screen-app) of Run statistics: the full
+estimate, less for the VRAM other apps held (`932K of 960K · 1.9 GB in
+use by other apps`), a window that worked before, or less after
+running out of memory. `w` in `kiln tui` turns the optimizer on or off
+(`kiln enable optimize`, `kiln disable optimize`) from the next start.
+
 Restoring requires a saved success and a matching `llama-bin-bNNNNN`
 backup from `kiln update`. Kiln checks the build number and keeps the
 current build under its own number. It refuses to overwrite an existing
@@ -281,12 +289,12 @@ which waits for `kiln enable judge`.
 | `cursor` | No `kiln cursor`, no hint or `C` key, and starts and stops leave Cursor alone. Turning it off first gives Cursor its own settings back, as `kiln cursor --off` does (with Cursor open, the moment it closes). With nothing left that needs a public URL, a start from the TUI opens no tunnel unless you press `l`. |
 | `selfupdate` | No daily check for a newer kiln, so no notice on the board and no `U` key. `kiln self-update` still runs when you type it. |
 | `doctor` | No `kiln doctor` command or `h` key in the TUI. |
-| `optimize` | Starts use the original hardware estimate. No automatic retries, saved settings, slowdown warning or `kiln optimize` command. |
+| `optimize` | Starts use the original hardware estimate. No automatic retries, saved settings, slowdown warning or `kiln optimize` command. `w` in `kiln tui` turns it off and on. |
 | `switch` | No `kiln switch` or `kiln switch --cancel`. In `kiln tui`, starting another model while one serves goes back to stopping the first and starting the second, as before kiln switch. |
 | `community` | No `kiln share`, and `kiln hardware` and the TUI's Estimated speed panel stop showing what others measured. |
 | `bench` | No `kiln bench` or `kiln quality`, and no benchmark in the TUI, so none of its fidelity check (`v`) or bandwidth estimate either. `tui` needs it. |
 | `tui` | No `kiln tui`; `kiln` with no command prints the status board. |
-| `judge` | Off unless you turn it on. On, `kiln start` runs a small service on `127.0.0.1:8081` beside the model and puts a plugin in OpenCode's plugins folder, so each tool call that could change something is allowed, asked about or denied. Turning it off stops the service and removes the plugin. See [clients.md](clients.md#auto-approve-with-a-local-judge). |
+| `judge` | Off unless you turn it on (`j` in `kiln tui`). On, `kiln start` runs a small service on `127.0.0.1:8081` beside the model, opens two slots where the window has room for a second, and puts the judge's plugin, extension or hook into each of OpenCode, pi and Cursor that kiln has connected, so each tool call that could change something is allowed, asked about or denied. Turned on while a model serves, it starts at once, on the slots that server has. Turning it off stops the service and takes all three out. See [clients.md](clients.md#auto-approve-with-a-local-judge). |
 
 Serving a model is never a feature: `kiln setup`, `kiln update`,
 `kiln get`, `kiln start`, `kiln stop` and the status board always run.
@@ -385,9 +393,12 @@ system RAM on a 52 GB machine, where at llama.cpp's limit it held
 12 GB. Restarting the server gives it back. `KILN_CACHE_RAM=0` goes
 back to llama.cpp's own, and any other number sets the limit in MiB.
 
-**With the judge on**, give the server more than one slot. The judge
-asks the served model one short question for each tool call, and on
-one slot that question waits behind whatever a subagent is writing:
+**With the judge on**, `kiln start` opens two slots where the window
+has room for a second (a window of 128K or more with one slot), with
+no `kiln slots` needed; `kiln slots N` can ask for more, and
+`KILN_SLOTS` still wins for one start. The judge asks the served model
+one short question for each tool call, and on one slot that question
+waits behind whatever a subagent is writing:
 with two subagents writing short replies an answer took 6 s, and with
 replies of 2,048 tokens 36 s, past the 30 s the plugin waits, so those
 tool calls came back to you as prompts. On four slots the same took 2
@@ -418,6 +429,8 @@ b  benchmark     k  copy key   u  copy URL    ?  every key
 s  on another model while one serves: switch to it (kiln switch)
 c  cancel what is running (a switch: asked first, c again ends it)
 h  run kiln doctor and leave the report under Activity
+j  turn the judge on or off (asked first)
+w  turn the window optimizer on or off (asked first)
 D  delete the chosen model's files (Del too)
 f  make the chosen model your default (again: undo)
 e  explain Run statistics, the Intelligence column and the rows
@@ -429,7 +442,7 @@ l  start with or without the tunnel
 [`kiln slots`](#agents-and-subagents) above one, how many
 conversations it runs at once. On a narrow panel the line leaves out
 what does not fit, vision first, rather than wrap. With the judge on
-(`kiln enable judge`), a **Judge** row counts the tool calls it
+(`j`, or `kiln enable judge`), a **Judge** row counts the tool calls it
 allowed, asked you about and denied since it started. The **Start**
 row says what `s` would start; on another model while one serves it
 is **Switch**, and `s` asks to [switch](#kiln-switch) instead of
@@ -444,7 +457,7 @@ list.
 - **Context** is the window the card can give the model. When other
   apps hold VRAM on an NVIDIA card, a start can open a smaller one
   ([kiln optimize](#kiln-optimize)); the Server line shows the window
-  the server opened.
+  the server opened, and Run statistics' Window line says why.
 - **Intelligence** is how capable the model is: its score on the
   Artificial Analysis
   [Intelligence Index v5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index),
@@ -501,10 +514,11 @@ Speed    ▅▆▇▆▇█▇▆▅▇  133–521 t/s · last 10 replies
 Prompt   1.1k t/s · first token 0.9 s
 Cache    98% of prompt tokens reused
 MTP      41% kept · avg 2.2 tokens
-Agents   76 switches, 57 s · 69 waited
+Agents   1 slot · 76 switches, 57 s · 69 waited
 Session  41 requests · up 1 h 12 m
 Tokens   1.2M in · 86k out
 Context  ███░░░░░░░░░  61k of 233k
+Window   228K · the full estimate
 GPU      97% · 29.4/32 GB · 412 W · 64°C
 All time 1.2k requests · 48M in · 3.1M out
 ```
@@ -532,18 +546,22 @@ All time 1.2k requests · 48M in · 3.1M out
     request before, and did not read again.
   - **MTP** (or **DFlash**, by the draft model's name): how many of
     its drafted tokens the last reply kept, and how many at a time.
-  - **Agents:** see below.
+  - **Agents:** how many slots the server has, and how conversations
+    shared them; see below.
   - **Session**, **Tokens**, **Context:** requests answered (and any
     that failed), tokens read and written, and how full the window is
     with the conversation the server holds now.
+  - **Window:** the window the server opened, and what the
+    [optimizer](#kiln-optimize) did to it at the start; see below.
   - **GPU:** load, memory, power and temperature (NVIDIA only).
   - **All time:** every run on this machine.
 
   A line too long for the panel leaves out its last figures, and a
   panel too short for every line drops the all-time line first, then
-  the GPU's, so the speeds stay. The Agents line, there only once
-  conversations have shared the server, outlasts the token counts and
-  the speeds.
+  the GPU's, so the speeds stay. The Agents line outlasts the token
+  counts and the speeds, and so does the Window line when the window is
+  smaller than kiln planned or under 96K; when it has nothing to
+  explain it goes before the speeds.
 - **Narrow terminals:** under 100 columns, `a` switches between the log
   and the numbers.
 - **Other jobs:** a download, a benchmark or any other job still takes
@@ -554,16 +572,28 @@ All time 1.2k requests · 48M in · 3.1M out
 **The Agents line** counts what the log shows of conversations sharing
 the server. `switches` is how many requests came from another
 conversation than the one before, with the time changing over took in
-all, and `waited` is how many had to wait for another to finish. With
-more than one slot the line starts with their number and the most
+all, and `waited` is how many had to wait for another to finish. The
+line starts with the number of slots, and with more than one, the most
 requests that have run at once (`4 slots · up to 3 at once`): under
-the slots, fewer would do. The log does not say which app or subagent
-a request is from, so that is all kiln can count, and the counts
-appear only once two conversations have shared the server. With one
-slot, requests that have waited and a model whose window has room for
-more, they end with the `kiln slots N` to try. Nothing here is kept
-for all time. What slots are and what they change is under
+the slots, fewer would do. With one slot and nothing shared yet it
+says `1 slot · one conversation at a time`. The log does not say which
+app or subagent a request is from, so that is all kiln can count, and
+the counts appear only once two conversations have shared the server.
+With one slot, requests that have waited and a model whose window has
+room for more, they end with the `kiln slots N` to try. Nothing here
+is kept for all time. What slots are and what they change is under
 [Agents and subagents](#agents-and-subagents).
+
+**The Window line** says why the window is the size it is. With the
+optimizer on it is one of: `the full estimate`; `932K of 960K · 1.9 GB
+in use by other apps`, where other apps held VRAM at the start; `a
+window that worked before`, a smaller one kiln remembered under the
+same pressure; or `after running out of memory`, a retry. With it off
+the line says `optimizer off: no VRAM check`, and with
+`KILN_NO_OPTIMIZE` set where kiln tui runs, `optimizer off here`. A
+window under the 96K kiln sizes models for is marked in yellow:
+agents need room, so close what holds the VRAM and start again, or
+pick a smaller quant. `w` turns the optimizer on or off.
 
 All time is kept in `.kiln/usage.json`. It counts each request once,
 from the log. Requests served while kiln tui was closed are added the
@@ -795,10 +825,10 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | `KILN_CACHE_RAM` | What `kiln start` passes as `--cache-ram`, in MiB. `0` leaves llama.cpp's own 8 GiB. Unset, kiln sizes it from system RAM. |
 | `KILN_NO_CLIENTS=1` | `kiln start` leaves OpenCode and pi on the model they were on, and the judge's plugin where it is. The benchmark sets it. |
 | `KILN_NO_JUDGE=1` | `kiln start` starts no judge, with the `judge` feature on. |
-| `KILN_JUDGE_PORT` | The port the judge listens on, on `127.0.0.1`: 8081 unless set. Give OpenCode the same address as `KILN_JUDGE_URL`. |
-| `KILN_JUDGE_URL` | Read by the plugin inside OpenCode: where the judge is. `http://127.0.0.1:8081` unless set. |
-| `KILN_JUDGE_TIMEOUT_MS` | Read by the plugin: how long it waits for an answer before it asks you instead. 30000 unless set. |
-| `KILN_JUDGE_PROVIDERS` | Read by the plugin: the OpenCode providers whose sessions are judged, separated by commas. `kiln` unless set; `*` judges every session. |
+| `KILN_JUDGE_PORT` | The port the judge listens on, on `127.0.0.1`: 8081 unless set. Give OpenCode and pi the same address as `KILN_JUDGE_URL`; Cursor's hook is given it by the next start. |
+| `KILN_JUDGE_URL` | Read by the plugin inside OpenCode, pi's extension and Cursor's hook: where the judge is. `http://127.0.0.1:8081` unless set. |
+| `KILN_JUDGE_TIMEOUT_MS` | Read by the OpenCode plugin and pi's extension: how long they wait for an answer before they ask you instead. 30000 unless set. |
+| `KILN_JUDGE_PROVIDERS` | Read by the OpenCode plugin and pi's extension: the providers whose sessions are judged, separated by commas. `kiln` unless set; `*` judges every session. |
 | `KILN_JUDGE_LIFT_ASK=1` | Read by the plugin: a judge's allow also clears a prompt that one of your own OpenCode `ask` rules would have shown. Without it, your rules still ask. |
 | `KILN_BACKEND` | `cuda` sizes every model for CUDA, and any other value for another backend. It overrides what kiln reads from the build in `llama-bin/`. |
 | `KILN_NO_UPDATE_CHECK=1` | The status board stops asking GitHub once a day whether there is a newer release. |

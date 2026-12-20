@@ -16,7 +16,8 @@ that could change something, and answers:
 
 It is off until you turn it on:
 
-    kiln enable judge     then start the server, and restart OpenCode
+    kiln enable judge     starts it beside a model already serving, or
+                          with the next start; then restart OpenCode
     kiln judge            is it up, what has it decided, where it is wired
     kiln judge test       score the model you are serving on kiln's
                           labelled tool calls (--limit N for a quick look)
@@ -34,14 +35,33 @@ same key, so it costs no extra download and no extra memory, and it is
 exactly as careful as the model you serve. `kiln judge test` says how
 careful that is.
 
-OpenCode asks it through a plugin, judge_data/kiln-judge.ts, which each
-start puts in OpenCode's plugins folder when OpenCode already has a
-kiln provider (`kiln opencode`). The plugin only judges sessions that
-run on kiln's provider: a session on any other provider behaves as if
-the plugin were not there. Reads are never sent to the judge.
+Three coding tools ask it, each where kiln already wired it to the
+server, and only for sessions on kiln's models: on any other model each
+behaves as if the judge were not there. Reads are never sent to it.
+
+  OpenCode  judge_data/kiln-judge.ts, put in OpenCode's plugins folder
+            when OpenCode has a kiln provider (`kiln opencode`).
+  pi        judge_data/kiln-judge-pi.ts, put in pi's extensions folder
+            as kiln-judge.ts when pi has a kiln provider (`kiln pi`).
+  Cursor    judge_data/kiln-judge-cursor.ps1 (Windows) or .py, put in
+            Cursor's hooks folder and named in its hooks.json for
+            preToolUse (writes, deletes, MCP tools) and
+            beforeShellExecution, once `kiln cursor` has connected it.
+            Cursor lets a hook ask only about shell commands, so an
+            "ask" on any other call blocks it and says why. It runs for
+            beforeSubmitPrompt too, keeping a chat's last three
+            messages for a day, as Cursor gives the other two none.
+
+Each start puts them in place, and `kiln disable judge` takes them out.
+Restart the tool to load or drop them.
 
 It fails closed. No judge, a slow judge, an answer that cannot be read:
 each one becomes the approval prompt, never a silent allow.
+
+While it is on, `kiln start` opens two slots (Feature.min_slots, where
+the window has room for a second), so a question to the judge need not
+wait behind a reply the agent is writing. `kiln slots N` can ask for
+more; a server already up keeps the slots it opened with.
 
 KILN_JUDGE_PORT picks another port (set it for OpenCode too, as
 KILN_JUDGE_URL). KILN_NO_JUDGE=1 starts no judge, and KILN_NO_CLIENTS=1
@@ -73,6 +93,13 @@ STATE = os.path.join(STATE_DIR, "judge.json")
 LOG = os.path.join(ROOT, "judge.log")
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "judge_data")
 PLUGIN = "kiln-judge.ts"
+PI_SOURCE = "kiln-judge-pi.ts"
+CURSOR_HOOK = "kiln-judge-cursor"     # .ps1 on Windows, .py elsewhere
+# What marks kiln's own entries in Cursor's hooks.json.
+HOOK_MARK = "kiln-judge-cursor"
+# Cursor's tools a preToolUse hook is asked about; its shell commands go
+# through beforeShellExecution, which can ask. Reads are never sent.
+CURSOR_TOOLS = "Write|Edit|Delete|MCP:.*"
 CASES = os.path.join(DATA, "cases.jsonl")
 
 # How the model is asked. Measured on kiln's cases with Qwen4 35B and Muse
@@ -296,9 +323,26 @@ def wired(side=None):
 def put_plugin(side=None):
     """Copy the plugin into place when it is missing or an older copy.
     Returns its path when it wrote one, "" when it was current."""
-    dest = plugin_path(side)
-    src = os.path.join(DATA, PLUGIN)
-    with open(src, "rb") as fh:
+    return _put(PLUGIN, plugin_path(side))
+
+
+def take_plugin(side=None):
+    """Remove the plugin. Returns its path when there was one."""
+    return _remove(plugin_path(side))
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        return ""
+    return path
+
+
+def _put(src, dest):
+    """Copy judge_data/src to dest when it is missing or differs. Returns
+    dest when it wrote it, "" when it was current."""
+    with open(os.path.join(DATA, src), "rb") as fh:
         want = fh.read()
     try:
         with open(dest, "rb") as fh:
@@ -314,14 +358,177 @@ def put_plugin(side=None):
     return dest
 
 
-def take_plugin(side=None):
-    """Remove the plugin. Returns its path when there was one."""
-    dest = plugin_path(side)
+# ---- pi ---------------------------------------------------------
+
+def pi_extension_path(side=None):
+    """Where the extension goes for side's pi: extensions/ in its agent
+    folder, beside models.json."""
+    pi = features.module("pi")
+    return os.path.join(pi.agent_dir(side or platform.here()), "extensions",
+                        PLUGIN)
+
+
+def pi_wired(side=None):
+    """Whether side's pi has a kiln provider (`kiln pi`)."""
+    pi = features.module("pi")
     try:
-        os.remove(dest)
-    except OSError:
+        doc = pi.load_config(pi.config_path(None, side or platform.here()))[0]
+    except (OSError, ValueError, util.Refused):
+        return False
+    return isinstance(doc, dict) and pi.PROVIDER_ID in (
+        doc.get("providers") or {})
+
+
+def put_pi_extension(side=None):
+    return _put(PI_SOURCE, pi_extension_path(side))
+
+
+def take_pi_extension(side=None):
+    return _remove(pi_extension_path(side))
+
+
+# ---- Cursor -----------------------------------------------------
+
+def cursor_dir():
+    """The .cursor folder of the Cursor `kiln cursor` edits: from WSL,
+    the Windows one, as that is the Cursor you run. "" when out of
+    reach."""
+    cursor = features.module("cursor")
+    db = cursor.find_db()
+    if platform.environment() == "wsl" and db and cursor.on_windows(db):
+        win = platform.windows_side()
+        return os.path.join(win.home, ".cursor") if win else ""
+    return os.path.join(os.path.expanduser("~"), ".cursor")
+
+
+def cursor_wired():
+    """Whether `kiln cursor` has connected Cursor in this checkout."""
+    return os.path.exists(features.module("cursor").RECORD)
+
+
+def _cursor_windows(folder):
+    return os.name == "nt" or folder.startswith("/mnt/")
+
+
+def cursor_hook_command(folder):
+    """The command hooks.json runs: Windows PowerShell on Windows, which
+    Cursor runs it through anyway, with no profile and the execution
+    policy that every Windows allows for one script; elsewhere the Python
+    running kiln."""
+    script = os.path.join(folder, "hooks", CURSOR_HOOK)
+    if _cursor_windows(folder):
+        path = script + ".ps1"
+        if os.name != "nt":
+            path = platform.wslpath("-w", path)
+        return ('powershell -NoProfile -ExecutionPolicy Bypass -File "%s"'
+                % path)
+    return '"%s" "%s.py"' % (sys.executable, script)
+
+
+def _hooks_doc(path):
+    """Cursor's hooks.json as a dict, {} when there is none. Raises
+    ValueError for one kiln cannot read: it is left alone."""
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return {}
+    doc = json.loads(text) if text.strip() else {}
+    if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
+        raise ValueError("%s is not a hooks file kiln can read" % path)
+    return doc
+
+
+def _write_json(path, doc):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(doc, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def _strip_ours(doc):
+    """doc's hooks with kiln's entries taken out, and empty events gone."""
+    hooks = {}
+    for event, entries in (doc.get("hooks") or {}).items():
+        keep = [e for e in entries if not (isinstance(e, dict) and HOOK_MARK
+                                           in str(e.get("command", "")))]
+        if keep:
+            hooks[event] = keep
+    return hooks
+
+
+def put_cursor_hook(folder=None):
+    """The hook script, its settings, and kiln's three entries in hooks.json.
+    Returns hooks.json's path when anything changed, "" when all was
+    current."""
+    folder = folder or cursor_dir()
+    if not folder:
         return ""
-    return dest
+    windows = _cursor_windows(folder)
+    script = os.path.join(folder, "hooks", CURSOR_HOOK + (
+        ".ps1" if windows else ".py"))
+    changed = bool(_put(os.path.basename(script), script))
+    from kiln.core import hardware
+    cfg = {"url": url(), "timeout_s": MODEL_TIMEOUT + 2,
+           "models": sorted({m["alias"] for m in hardware.MODELS.values()
+                             if m.get("alias")})}
+    cfg_path = os.path.join(folder, "hooks", CURSOR_HOOK + ".json")
+    try:
+        with open(cfg_path, encoding="utf-8") as fh:
+            same = json.load(fh) == cfg
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        _write_json(cfg_path, cfg)
+        changed = True
+    path = os.path.join(folder, "hooks.json")
+    doc = _hooks_doc(path)
+    command = cursor_hook_command(folder)
+    hooks = _strip_ours(doc)
+    # Long enough for the judge's own wait on the model. failClosed: a
+    # hook that crashes or runs out of time blocks the call, where
+    # Cursor would otherwise let it through.
+    entry = {"command": command, "timeout": int(MODEL_TIMEOUT) + 7,
+             "failClosed": True}
+    hooks.setdefault("preToolUse", []).append(
+        dict(entry, matcher=CURSOR_TOOLS))
+    hooks.setdefault("beforeShellExecution", []).append(dict(entry))
+    # The chat's last messages, for the judge: Cursor gives the two above
+    # none. Never failClosed, as that would stop the message itself.
+    hooks.setdefault("beforeSubmitPrompt", []).append(
+        {"command": command, "timeout": 10})
+    want = dict(doc, version=doc.get("version") or 1, hooks=hooks)
+    if want != doc:
+        _write_json(path, want)
+        changed = True
+    return path if changed else ""
+
+
+def take_cursor_hook(folder=None):
+    """Take kiln's entries out of hooks.json, and its script and settings
+    away. hooks.json goes too when nothing else was in it. Returns its
+    path when anything was there."""
+    folder = folder or cursor_dir()
+    if not folder:
+        return ""
+    gone = [_remove(os.path.join(folder, "hooks", CURSOR_HOOK + ext))
+            for ext in (".ps1", ".py", ".json")]
+    chats = os.path.join(folder, "hooks", CURSOR_HOOK + "-chats")
+    if os.path.isdir(chats):
+        shutil.rmtree(chats, ignore_errors=True)
+        gone.append(chats)
+    path = os.path.join(folder, "hooks.json")
+    doc = _hooks_doc(path)
+    hooks = _strip_ours(doc)
+    if hooks != (doc.get("hooks") or {}):
+        if not hooks and set(doc) <= {"version", "hooks"}:
+            _remove(path)
+        else:
+            _write_json(path, dict(doc, hooks=hooks))
+        return path
+    return path if any(gone) else ""
 
 
 # ---------------------------------------------------------------
@@ -337,21 +544,44 @@ def on_ready(ctx):
     print(line, file=sys.stdout if ok else sys.stderr)
     if not ok or os.environ.get("KILN_NO_CLIENTS"):
         return
-    if not features.is_on("opencode"):
-        return
-    if not wired():
-        print(" judge             OpenCode has no kiln provider yet: "
-              "`kiln opencode`, then start again")
-        return
+    wire_clients()
+
+
+def wire_clients():
+    """Keep each client's way of asking the judge current, where kiln has
+    wired that client to the server: OpenCode's plugin, pi's extension,
+    Cursor's hook."""
+    if features.is_on("opencode"):
+        if not wired():
+            print(" judge             OpenCode has no kiln provider yet: "
+                  "`kiln opencode`, then start again")
+        else:
+            _wrote("OpenCode plugin", "OpenCode", put_plugin)
+    if features.is_on("pi") and pi_wired():
+        _wrote("pi extension", "pi", put_pi_extension)
+    if features.is_on("cursor") and cursor_wired():
+        _wrote("Cursor hook", "Cursor", put_cursor_hook)
+
+
+def _wrote(what, app, put):
     try:
-        dest = put_plugin()
-    except OSError as e:
-        print("kiln: the judge's OpenCode plugin was not written: %s" % e,
+        dest = put()
+    except (OSError, ValueError) as e:
+        print("kiln: the judge's %s was not written: %s" % (what, e),
               file=sys.stderr)
         return
     if dest:
-        print(" judge             OpenCode plugin written: %s" % dest)
-        print("                   Restart OpenCode to load it.")
+        print(" judge             %s written: %s" % (what, dest))
+        print("                   Restart %s to load it." % app)
+
+
+def on():
+    """`kiln enable judge` with a model already answering: start the
+    judge beside it now, and put its plugin in place, rather than wait
+    for the next start. That server keeps the slots it opened with."""
+    if os.environ.get("KILN_NO_JUDGE") or not server.listening(server.PORT):
+        return
+    on_ready({})
 
 
 def on_stop(ctx):
@@ -372,15 +602,18 @@ def off():
         print(" stopped the judge")
     if os.environ.get("KILN_NO_CLIENTS"):
         return
-    try:
-        dest = take_plugin()
-    except Exception as e:  # noqa: BLE001 -- off never fails the switch
-        print("kiln: the OpenCode plugin was not removed: %s" % e,
-              file=sys.stderr)
-        return
-    if dest:
-        print(" removed %s" % dest)
-        print(" Restart OpenCode to drop it.")
+    for what, app, take in (("OpenCode plugin", "OpenCode", take_plugin),
+                            ("pi extension", "pi", take_pi_extension),
+                            ("Cursor hook", "Cursor", take_cursor_hook)):
+        try:
+            dest = take()
+        except Exception as e:  # noqa: BLE001 -- off never fails the switch
+            print("kiln: the %s was not removed: %s" % (what, e),
+                  file=sys.stderr)
+            continue
+        if dest:
+            print(" removed %s" % dest)
+            print(" Restart %s to drop it." % app)
 
 
 def board_row(ctx):
@@ -538,12 +771,30 @@ def cmd_status():
                   "its plugin.")
         else:
             print(" OpenCode has no kiln provider: `kiln opencode` first.")
-    if config.slots() == 1:
+    if features.is_on("pi"):
+        if os.path.isfile(pi_extension_path()):
+            print(" pi asks it: %s" % pi_extension_path())
+        elif pi_wired():
+            print(" pi does not ask it yet: the next start writes its "
+                  "extension.")
+    if features.is_on("cursor") and cursor_dir():
+        hook = os.path.join(cursor_dir(), "hooks.json")
+        try:
+            asks = HOOK_MARK in json.dumps(_hooks_doc(hook))
+        except (OSError, ValueError):
+            asks = False
+        if asks:
+            print(" Cursor asks it: %s" % hook)
+        elif cursor_wired():
+            print(" Cursor does not ask it yet: the next start writes its "
+                  "hook.")
+    from kiln.core import hardware
+    if hardware.slots_wanted() > config.slots():
         # Measured: docs/NOTES.md, "Slots and the RAM cache".
-        print(" kiln slots is 1: beside subagents, a tool call waits "
-              "behind whatever")
-        print(" one of them is writing. `kiln slots` says what your "
-              "window has room for.")
+        print(" kiln start opens %d slots while the judge is on, where the"
+              % hardware.slots_wanted())
+        print(" window has room: a tool call need not wait behind a "
+              "reply.")
     print(" Decisions are logged in %s" % LOG)
     print()
     return 0
@@ -591,17 +842,18 @@ def main(argv=None):
 FEATURE = features.Feature(
     "judge",
     "kiln judge: a local allow / ask / deny check on each tool call, for "
-    "OpenCode's auto-approve",
+    "OpenCode, pi and Cursor",
     verbs=("judge",), default_on=False,
     hooks=(("ready", 15, on_ready), ("stop", 10, on_stop)),
-    board_rows=board_row, off=off,
-    on_note=("The next kiln start runs it beside the model. With a server "
-             "already up: kiln judge start",
-             "OpenCode asks it once kiln opencode has connected OpenCode "
-             "and OpenCode has been restarted.",
-             "With subagents, give the server more than one slot (kiln "
-             "slots): on one, a tool call waits behind whatever a subagent "
-             "is writing."))
+    board_rows=board_row, off=off, on=on, min_slots=2,
+    on_note=("It runs beside a model that is serving, or from the next "
+             "kiln start.",
+             "kiln start opens two slots while it is on, so a tool call "
+             "need not wait behind a reply. A server already up keeps its "
+             "slots until it starts again.",
+             "OpenCode, pi and Cursor ask it once kiln has connected them "
+             "(kiln opencode, kiln pi, kiln cursor) and they have been "
+             "restarted."))
 
 
 if __name__ == "__main__":

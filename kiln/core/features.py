@@ -117,17 +117,23 @@ class Feature:
                  is on.
     off          function(): what `kiln disable` undoes as it turns the
                  feature off, since its verbs cannot be run afterwards.
+    on           function(): what `kiln enable` sets going once it has
+                 turned the feature on, where that need not wait for
+                 the next start.
     on_note      lines `kiln enable` adds once it has turned the feature
                  on: what it takes for the feature to do anything.
     diagnose     optional local check for kiln doctor. Receives the live
                  model alias and tunnel state in ctx. Returns (status,
                  detail, fix) or None. Only return shareable text.
+    min_slots    the fewest slots a start opens while the feature runs,
+                 where the window has room for them (hardware.slots_open).
     """
 
     def __init__(self, name, summary, verbs=(), requires=(), default_on=True,
                  hooks=(), board_rows=None, slow_facts=None, client=False,
                  next_hint=None, tui_actions=None, tui_keys=(), shared=False,
-                 off=None, on_note=(), diagnose=None):
+                 off=None, on_note=(), diagnose=None, on=None,
+                 min_slots=1):
         if name not in MODULES:
             raise ValueError("%s is not in features.TABLE" % name)
         for event, order, fn in hooks:
@@ -148,8 +154,10 @@ class Feature:
         self.tui_keys = tuple(tui_keys)
         self.shared = shared
         self.off = off
+        self.on = on
         self.on_note = tuple(on_note)
         self.diagnose = diagnose
+        self.min_slots = int(min_slots)
 
     def __repr__(self):
         return "Feature(%r)" % self.name
@@ -225,6 +233,12 @@ def enabled(settings=None):
     """The features that run, in TABLE order."""
     on = state(settings)
     return [f for f in known() if on[f.name]]
+
+
+def min_slots(settings=None):
+    """The most slots any running feature asks a start to open (its
+    min_slots), or 1."""
+    return max([f.min_slots for f in enabled(settings)] + [1])
 
 
 def users(name, settings=None):
@@ -353,6 +367,23 @@ def set_on(name, on, settings=None):
     return 0, ["%s is off. kiln enable %s turns it back on." % (name, name)]
 
 
+def turn_on(name):
+    """`kiln enable NAME`: set_on, and then what the feature sets going
+    at once (Feature.on), when this is what turned it on."""
+    was_off = get(name) is not None and not is_on(name)
+    code, lines = set_on(name, True)
+    print("\n".join(lines), file=sys.stderr if code else sys.stdout)
+    if code == 0 and was_off and get(name).on:
+        sys.stdout.flush()
+        try:
+            get(name).on()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 -- it is on
+            sys.stdout.flush()
+            sys.stderr.write("kiln: %s is on, but did not start what it "
+                             "runs: %s\n" % (name, e))
+    return code
+
+
 def turn_off(name):
     """`kiln disable NAME`: set_on, and then what the feature undoes as it
     goes (Feature.off), when this is what turned it off."""
@@ -472,9 +503,7 @@ def main(argv=None):
         args = ap.parse_args(argv)
         if verb == "disable":
             return turn_off(args.name)
-        code, lines = set_on(args.name, True)
-        print("\n".join(lines), file=sys.stderr if code else sys.stdout)
-        return code
+        return turn_on(args.name)
     if verb == "hooks":
         ap = argparse.ArgumentParser(prog="kiln/__main__.py hooks")
         ap.add_argument("event", choices=EVENTS)

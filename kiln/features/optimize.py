@@ -4,6 +4,9 @@ The launchers call --plan once, --retry only after an early exit, and
 --remember only after readiness. No pending state on disk: an interrupted
 or failed load cannot replace a working window. Only numbers and a hex
 key cross back into the shell.
+
+--plan and --retry also write what they chose, and why, to LAST, which
+kiln tui shows as its Window line. Nothing reads it to decide anything.
 """
 import argparse
 import hashlib
@@ -16,6 +19,11 @@ from kiln.core import config, control, features, hardware, plan, platform, serve
 from kiln.core.paths import ROOT, STATE_DIR
 
 PATH = os.path.join(STATE_DIR, "optimize.json")
+# The last start's window: {"model", "planned", "window", "slots", "why",
+# "used_mib", "vram_mib"}. why: "full" (the estimate), "busy" (other
+# apps hold VRAM), "remembered" (a window that worked before under the
+# same pressure) or "retry" (after running out of memory).
+LAST = os.path.join(STATE_DIR, "optimize-last.json")
 MAX_PROFILES = 32
 MAX_RETRIES = 2
 MIN_WINDOW = 8192
@@ -82,13 +90,17 @@ def remember(key, model, build, limit, ctx, slots):
     config.write({"profiles": ([row] + rows)[:MAX_PROFILES]}, PATH)
 
 
-def launch(files, ctx, slots):
+def launch(files, ctx, slots, facts=None):
     """Return the ceiling for today's load, a known-good window under
-    that ceiling, and the identity to remember after the server answers."""
+    that ceiling, and the identity to remember after the server answers.
+    facts, a dict, is given the card's memory and what was in use."""
     gpu = hardware.detect_gpu()
     vram, _, vendor = gpu
     sample = hardware.gpu_now() if vendor == "nvidia" else None
     budget = available(vram, sample)
+    if facts is not None:
+        facts.update(vram_mib=vram, used_mib=int((sample or {}).get(
+            "used_mib") or 0) if budget < vram else 0)
     limit = ctx
     if budget < vram:
         fam = hardware.family_of(os.path.basename(files[0])) or "base"
@@ -118,6 +130,30 @@ def launch(files, ctx, slots):
 
 def fitting_slots(ctx, slots):
     return slots if config.slots_forced() else min(slots, hardware.slots_for(ctx))
+
+
+def note(doc):
+    """Write LAST: what this start chose. Never fails the start."""
+    try:
+        config.write(doc, LAST)
+    except (OSError, ValueError):
+        pass
+
+
+def last():
+    """LAST as written, or {}: quietly, as kiln tui reads it."""
+    try:
+        with open(LAST, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def board_row(ctx):
+    """For kiln tui's Window line: the last start's choice, and whether
+    KILN_NO_OPTIMIZE leaves the optimizer out of starts made from here."""
+    return {"last": last(), "env_off": bool(os.environ.get("KILN_NO_OPTIMIZE"))}
 
 
 def emit_window(ctx, slots):
@@ -183,16 +219,26 @@ def main(argv=None):
             ctx, slots = int(ctx), int(slots)
             if ctx <= 0:
                 return 0
-            limit, window, key, build = launch((model, draft, mm), ctx, slots)
+            facts = {}
+            limit, window, key, build = launch((model, draft, mm), ctx, slots, facts)
+            opened = fitting_slots(window, slots) if window < ctx else slots
+            note(dict(facts, model=os.path.basename(model), planned=ctx,
+                      window=window, slots=opened,
+                      why="remembered" if window < limit else
+                      "busy" if limit < ctx else "full"))
             print("OPT_KEY=" + key)
             print("OPT_BUILD=%d" % build)
             print("OPT_LIMIT=%d" % limit)
-            emit_window(window, fitting_slots(window, slots) if window < ctx else slots)
+            emit_window(window, opened)
         elif args.retry:
             log, ctx, slots, retries = args.retry
             window = retry_window(log, int(ctx), int(retries))
             if window:
-                emit_window(window, fitting_slots(window, int(slots)))
+                opened = fitting_slots(window, int(slots))
+                doc = last()
+                note(dict(doc, window=window, slots=opened, why="retry",
+                          planned=doc.get("planned") or int(ctx)))
+                emit_window(window, opened)
             elif memory_failure(log):
                 print("Still out of memory. Close other GPU apps, try kiln start --no-mtp "
                       "or choose a smaller quant with kiln get.", file=sys.stderr)
@@ -220,7 +266,7 @@ def main(argv=None):
 
 FEATURE = features.Feature(
     "optimize", "Size for free VRAM and recover from memory errors at startup",
-    verbs=("optimize",))
+    verbs=("optimize",), board_rows=board_row)
 
 
 if __name__ == "__main__":
