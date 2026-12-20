@@ -162,7 +162,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   once wrapped alone, "tunnel" / "on"). Help and `e` say what `s`,
   `c` and `q` do around a switch, what the Judge and Switch rows are,
   and what "Reported for" in Estimated speed means, and every line of
-  both fits their box.
+  both fits their box. `e` also says that a start on a busy NVIDIA card
+  can open a smaller window than Models shows (`kiln optimize`).
 
 - **`kiln tui` lists the smartest model your machine runs first.**
   Models used to list what was on disk, then the rest in a fixed

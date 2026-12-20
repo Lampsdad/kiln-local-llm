@@ -2157,7 +2157,8 @@ class App(unittest.TestCase):
     def test_explain_says_what_the_new_rows_are(self):
         text = self.tui_app.explain_text("MTP", (), 1)
         for said in ("Judge", "with no answer", "Switch", "kiln switch",
-                     "Reported for the RTX 5090 32 GB", "kiln share"):
+                     "Reported for the RTX 5090 32 GB", "kiln share",
+                     "(kiln optimize): the Server line says what it got"):
             self.assertIn(said, text)
 
     def test_the_numbers_side_never_shows_text_from_the_log(self):

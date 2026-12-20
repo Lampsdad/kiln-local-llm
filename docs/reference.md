@@ -441,6 +441,10 @@ window or a low-bit quant, then the ones that do not fit. The cursor
 starts on the model `kiln start` would run, wherever that is in the
 list.
 
+- **Context** is the window the card can give the model. When other
+  apps hold VRAM on an NVIDIA card, a start can open a smaller one
+  ([kiln optimize](#kiln-optimize)); the Server line shows the window
+  the server opened.
 - **Intelligence** is how capable the model is: its score on the
   Artificial Analysis
   [Intelligence Index v5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index),

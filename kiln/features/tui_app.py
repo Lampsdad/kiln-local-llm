@@ -1052,7 +1052,9 @@ Models
   \u25cf  being served    \u25c6  your default
   \u2605  kiln's pick for this card
   On disk   the quant that is downloaded, or "no"
-  Context   the window this machine can give the model
+  Context   the window this machine can give the model. On a
+              busy NVIDIA card a start can open a smaller one
+              (kiln optimize): the Server line says what it got
   Intelligence
             the model's score on the Artificial Analysis
               Intelligence Index v5.1 (artificialanalysis.ai,
