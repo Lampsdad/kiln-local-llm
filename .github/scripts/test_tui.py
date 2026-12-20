@@ -2051,6 +2051,113 @@ class App(unittest.TestCase):
                              ["Session", "Tokens", "Context"], drawn)
         self.drive(go, FakeControl(canned_status("ready")))
 
+    def test_while_a_model_serves_the_numbers_keep_six_lines(self):
+        # At 120x30, the usual window, Run statistics had two lines while
+        # Models kept four rows of models. Serving, Models gives up rows
+        # first (down to one model) until the numbers have six lines, and
+        # Estimated speed keeps its place.
+        from test_serverlog import MTP_OFF, MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_OFF + MTP_ON)
+        self.gpu_answering(self.GPU)
+        ui = self.tui_app
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 2 and app.gpu))
+            for width, height in ((120, 30), (100, 30), (120, 34),
+                                  (120, 40)):
+                await pilot.resize_terminal(width, height)
+                await pilot.pause(0.4)
+                stats = app.query_one("#stats")
+                table = app.query_one("#models")
+                box = app.query_one("#speed")
+                where = "%dx%d: %s" % (width, height, [
+                    (w, app.query_one(w).outer_size.height) for w in
+                    ("#next", "#server", "#models", "#speed", "#bottom")])
+                lines = stats.content_size.height
+                if lines < ui.DASH_LINES:
+                    self.assertEqual(table.outer_size.height,
+                                     ui.MODELS_MIN, where)
+                if height >= 40:
+                    self.assertGreaterEqual(lines, ui.DASH_LINES, where)
+                self.assertLessEqual(box.region.bottom, height - 1, where)
+                self.assertEqual(app.screen.max_scroll_y, 0, where)
+        self.drive(go, FakeControl(canned_status("ready")), size=(120, 40))
+
+    def test_the_agents_line_outlasts_the_token_counts(self):
+        # With four lines of room the subagents' line stays: it is there
+        # only once conversations have shared the server.
+        from test_serverlog import MTP_ON, STARTUP, feed
+        from kiln.core import usage
+        s = usage.Session()
+        for e in feed(STARTUP + MTP_ON)[0]:
+            s.add(e)
+        now = 1000000.0
+        snap = {"session": s.view(), "caught_up": True, "read": 1.0,
+                "started": now - 60, "mtime": now - 2,
+                "alltime": {"requests": 1, "errors": 0, "prompt_tokens": 9,
+                            "gen_tokens": 9}}
+        drawn = [t.plain.split()[0] for t in self.tui_app.stats_view(
+            snap, now=now, rows=4, slots=4, suggest=4, ctx_max=262144)]
+        self.assertEqual(drawn, ["Now", "Agents", "Session", "Context"])
+
+    def server_drawn(self, app):
+        """What the mounted Server panel draws, as plain lines inside
+        its border."""
+        from textual.geometry import Region
+        box = app.query_one("#server")
+        lines = [strip.text for strip in box.render_lines(
+            Region(0, 0, box.outer_size.width, box.outer_size.height))]
+        return [line.strip(" \u2502") for line in lines[1:-1]]
+
+    def test_the_server_panel_never_breaks_a_fact_across_lines(self):
+        # "4 slots" once wrapped to a line of its own under the panel's
+        # edge, and "tunnel on" broke as "tunnel" / "on   m/l".
+        st = canned_status("ready")
+        st["server"].update(alias="muse-glimmer-1.5-30b", ctx=983040,
+                            slots=4, vision=True)
+        st["models"][0].update(label="Muse Glimmer 1.5 30B", quant="Q4_K",
+                               alias="muse-glimmer-1.5-30b", draft="DFlash",
+                               slots=4)
+
+        async def go(app, pilot):
+            for width, vision in ((120, False), (80, True)):
+                await pilot.resize_terminal(width, 40)
+                await pilot.pause(0.4)
+                drawn = self.server_drawn(app)
+                where = "%d: %s" % (width, drawn)
+                self.assertTrue(drawn[0].startswith(
+                    "\u25cf serving  muse-glimmer-1.5-30b  \u00b7  960K "
+                    "context  \u00b7  4 slots"), where)
+                self.assertEqual("vision" in drawn[0], vision, where)
+                self.assertTrue(drawn[1].startswith("URL"), where)
+                start = next(i for i, line in enumerate(drawn)
+                             if line.startswith("Start"))
+                self.assertIn("4 slots", drawn[start], where)
+                # The tunnel on the row, or whole on the next line.
+                said = drawn[start] + " / " + drawn[start + 1].strip()
+                self.assertTrue("\u00b7  tunnel on   m/l" in drawn[start]
+                                or drawn[start + 1].strip()
+                                == "tunnel on   m/l", said)
+        self.drive(go, FakeControl(st), size=(120, 40))
+
+    def test_help_and_explain_fit_their_box(self):
+        # The box is 72 wide, less its border and padding: a longer line
+        # wraps back to the left edge.
+        ui = self.tui_app
+        rows = [{"label": "Qwen4-35B-A3B abliterated", "quant": "Q4_K",
+                 "ctx": 212992, "slots_suggested": 4}]
+        for name, text in (("help", ui.help_text(())),
+                           ("explain", ui.explain_text("DFlash", rows, 4))):
+            for line in text.splitlines():
+                self.assertLessEqual(len(line), 66, (name, line))
+
+    def test_explain_says_what_the_new_rows_are(self):
+        text = self.tui_app.explain_text("MTP", (), 1)
+        for said in ("Judge", "with no answer", "Switch", "kiln switch",
+                     "Reported for the RTX 5090 32 GB", "kiln share"):
+            self.assertIn(said, text)
+
     def test_the_numbers_side_never_shows_text_from_the_log(self):
         from test_serverlog import MTP_ON, STARTUP
         secret = "please summarise my secret plan"

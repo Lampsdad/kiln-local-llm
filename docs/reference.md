@@ -415,13 +415,25 @@ command and shows its output as it happens:
 ```text
 n  next step     s  start      x  stop        d  download
 b  benchmark     k  copy key   u  copy URL    ?  every key
+s  on another model while one serves: switch to it (kiln switch)
+c  cancel what is running (a switch: asked first, c again ends it)
 h  run kiln doctor and leave the report under Activity
 D  delete the chosen model's files (Del too)
 f  make the chosen model your default (again: undo)
-e  explain Run statistics and the Intelligence column
+e  explain Run statistics, the Intelligence column and the rows
 m  start with or without the draft model (MTP head, DFlash)
 l  start with or without the tunnel
 ```
+
+**Server** names the model serving, its window and, with
+[`kiln slots`](#agents-and-subagents) above one, how many
+conversations it runs at once. On a narrow panel the line leaves out
+what does not fit, vision first, rather than wrap. With the judge on
+(`kiln enable judge`), a **Judge** row counts the tool calls it
+allowed, asked you about and denied since it started. The **Start**
+row says what `s` would start; on another model while one serves it
+is **Switch**, and `s` asks to [switch](#kiln-switch) instead of
+stopping one model and starting the other.
 
 **Models** lists what this machine runs first, the smartest of those
 at the top. Under them come the models it runs only with a short
@@ -525,7 +537,9 @@ All time 1.2k requests · 48M in · 3.1M out
 
   A line too long for the panel leaves out its last figures, and a
   panel too short for every line drops the all-time line first, then
-  the GPU's, so the speeds stay.
+  the GPU's, so the speeds stay. The Agents line, there only once
+  conversations have shared the server, outlasts the token counts and
+  the speeds.
 - **Narrow terminals:** under 100 columns, `a` switches between the log
   and the numbers.
 - **Other jobs:** a download, a benchmark or any other job still takes
@@ -569,12 +583,16 @@ nothing has measured on this machine, it asks whether to benchmark it
 first. Yes measures that model alone (a few minutes), then starts it.
 It asks once per model. The panel keeps its place in a short
 terminal: Activity gives up rows first, then the Models list, down to
-one row. The list scrolls and keeps the chosen model in view. The
-panel stays on screen down to 24 rows; under 28, the bottom of
-Activity can run off it.
+one row. While a model serves, Activity stops giving up rows at six
+lines of Run statistics, and the Models list gives up its rows
+before those (at 120x30 that is five or six lines, where it was two).
+The list scrolls and keeps the chosen model in view. The panel stays
+on screen down to 24 rows; under 28, the bottom of Activity can run
+off it.
 
-A model you start from it keeps serving after you quit. It opens no
-network port, so it works over SSH too.
+A model you start from it keeps serving after you quit, and a start
+or switch under way finishes. It opens no network port, so it works
+over SSH too.
 
 Starting a model from it, or with `kiln start`, also moves Cursor,
 OpenCode and pi onto that model, once you have connected each of them

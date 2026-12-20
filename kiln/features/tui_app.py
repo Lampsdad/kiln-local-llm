@@ -74,9 +74,17 @@ STATE_FILE = os.path.join(control.ROOT, ".kiln", "tui.json")
 # the terminal has room, down to MODELS_MIN, one model row, when it has
 # not; the list scrolls. A short terminal takes its rows from Activity
 # first, down to Activity's min-height, then from Models. Estimated
-# speed always keeps its place.
+# speed always keeps its place. While a model serves, Activity keeps
+# DASH_LINES lines of Run statistics before Models keeps more than
+# MODELS_MIN: the numbers are what is watched then, and the list is for
+# the next start. At 120x30, the usual window, it had two lines.
 MODELS_ROWS = 9
 MODELS_MIN = 4
+DASH_LINES = 6
+
+# The Server panel's label column: its widest label ("Clients",
+# "Machine", "Tunnel") and the gap after it.
+SERVER_LABELS = 8
 
 # Seconds after the terminal is resized to size the Models list again.
 # Textual lays the screen out after a short wait of its own, and the
@@ -308,6 +316,23 @@ def speed_view(m, s):
                                  "measures it."] + others), ""
     return title, "\n".join(["Not measured: it needs a newer llama.cpp "
                              "first."] + others), ""
+
+
+class ServerPanel(Static):
+    """The Server panel. Its first line and Start row are fitted to its
+    width (show_server), so they are drawn again when that changes: a
+    timer after a resize could run before the new width was laid out."""
+
+    _width = 0
+
+    def on_resize(self, event):
+        if event.size.width != self._width:
+            self._width = event.size.width
+            if self.app.status:
+                try:
+                    self.app.show_server(self.app.status)
+                except NoMatches:   # quitting, or another screen on top
+                    pass
 
 
 class Bottom(Horizontal):
@@ -621,9 +646,11 @@ SPARK_MIN = 8
 # What gives way first when Run statistics is too short for every line:
 # the lowest of these. The all-time line goes first, then the GPU's, so
 # the speeds stay. What the server is doing now, and the session's
-# counts and context, go last.
+# counts and context, go last. The Agents line is there only once
+# conversations have shared the server, and then it is what is being
+# watched, so it outlasts the token counts and the speeds.
 KEEP = {"reading": 14, "now": 13, "session": 12, "context": 11,
-        "tokens": 10, "spark": 9, "prompt": 8, "agents": 7, "cache": 6,
+        "agents": 10, "tokens": 9, "spark": 8, "prompt": 7, "cache": 6,
         "mtp": 5, "gpu": 4, "alltime": 3}
 
 
@@ -906,15 +933,18 @@ HELP = """\
 On the main screen
   n        do the next step the status suggests
   up/down  choose a model
-  s        start the chosen model or switch after active replies finish
+  s        start the chosen model. While another serves, switch
+             to it: kiln checks it, lets replies in progress
+             finish, then replaces the model on the same address
   f        make the chosen model your default: the one n and
              kiln start run, and the row this list opens on.
              On your default, f goes back to kiln's own order
   d        download the chosen model
   D / del  delete the chosen model's files (asks first)
-  x        stop the server and the tunnel
-  m        start with or without the draft model (MTP head, DFlash)
-             (without: a larger window, roughly half the speed)
+  x        stop the server and the tunnel (and the judge)
+  m        start with or without the draft model (MTP head,
+             DFlash): without, a larger window at roughly half
+             the speed
   l        start with or without the Cloudflare tunnel
   b        benchmark: measure each setup and pick one.
              Estimated speed, under Models, shows what
@@ -933,18 +963,21 @@ On the main screen
              that needs a newer build)
   U        update kiln itself
   R        rotate the API key
-  c        cancel what is running
+  c        cancel what is running. A switch is asked to stop
+             first; c again ends it at once
   r        refresh now
   a        while a model serves, what Activity shows: the
              dashboard (its log or its numbers on a narrow
              terminal), or the last job's output
   v        the dashboard's server log as written, or cleaned up
-  e        explain every line of Run statistics, and the Models
-             list's Intelligence column
-  q        quit -- a running model keeps serving
+  e        explain every line of Run statistics, the Models
+             list's Intelligence column, the Server panel's
+             slots, Judge and Switch, and others' speeds
+  q        quit -- a running model keeps serving, and a start
+             or switch under way finishes
 
 In the Models list
-  ●  being served    ◆  your default    ★  kiln's pick for this card
+  ●  served    ◆  your default    ★  kiln's pick for this card
 
 On the benchmark screen
   space    include or leave out a setup
@@ -1040,6 +1073,25 @@ Models
               has a score for every rated model here, among the
               models this machine runs. Both indexes put the
               models they share in the same order
+
+Server
+  N slots   the server runs N conversations at once (kiln slots,
+              Subagents below)
+  Judge     with kiln enable judge: OpenCode asks a small local
+              judge about each tool call that could change
+              something. How many it allowed, asked you about
+              and denied since it started. "with no answer":
+              of those asked about, how many because the model
+              gave no usable answer in time
+  Switch    in place of Start, for a model other than the one
+              serving: s replaces it on the same address and
+              key (kiln switch)
+
+Estimated speed
+  Reported for the RTX 5090 32 GB
+            what other machines with this GPU measured for the
+              model (kiln share), until the benchmark (b) has
+              measured it here
 """
 
 
@@ -1847,7 +1899,7 @@ class KilnApp(App):
         yield Header()
         yield Static(id="next")
         with Horizontal(id="top"):
-            yield Static(plain("Reading this machine..."), id="server")
+            yield ServerPanel(plain("Reading this machine..."), id="server")
             yield Static(id="machine")
         yield ModelTable(id="models", cursor_type="row")
         yield Static(id="speed")
@@ -2111,6 +2163,19 @@ class KilnApp(App):
         box.border_subtitle = when
         box.update(plain(text))
 
+    def bottom_floor(self):
+        """The rows Activity keeps before Models gives any up: its
+        min-height, and while a model serves, room for DASH_LINES of Run
+        statistics inside the panel's border (and its gap above, but in
+        a short terminal). Past MODELS_MIN the panel is what gives way."""
+        act = self.query_one("#bottom")
+        floor = act.styles.min_height
+        rows = int(floor.value if floor else 0)
+        if self.shown in DASH_VIEWS:
+            gap = 0 if act.screen.has_class("-short") else 1
+            rows = max(rows, DASH_LINES + 2 + gap)
+        return rows
+
     def fit_models(self):
         """Size the Models list to what the terminal can spare, so that
         Estimated speed and Activity keep their rows. Activity gives up
@@ -2124,10 +2189,9 @@ class KilnApp(App):
             return
         if not act.outer_size.height:
             return          # not laid out yet
-        floor = act.styles.min_height
         # Rows Activity has above its floor, less any that run off the
         # bottom of the screen: what Models may take, or must give back.
-        spare = (act.outer_size.height - int(floor.value if floor else 0)
+        spare = (act.outer_size.height - self.bottom_floor()
                  - act.screen.max_scroll_y)
         rows = max(MODELS_MIN,
                    min(MODELS_ROWS, table.outer_size.height + spare))
@@ -2143,12 +2207,20 @@ class KilnApp(App):
                  "error": theme.error or "red"}
         label, style = SERVER_STATES.get(srv["state"], (srv["state"], ""))
         head = Text(label, style=color.get(style, "dim"))
+        width = self.server_width()
         if srv["state"] == "ready" and srv["alias"]:
-            head.append("  %s  ·  %s context%s%s" % (
-                srv["alias"], kctx(srv["ctx"]),
-                "  ·  vision" if srv["vision"] else "",
-                "  ·  %d slots" % srv["slots"]
-                if srv.get("slots", 1) > 1 else ""))
+            # One line: what does not fit goes, the last first. A word
+            # wrapped alone under the panel's edge said nothing.
+            said = [srv["alias"], "%s context" % kctx(srv["ctx"])]
+            if srv.get("slots", 1) > 1:
+                said.append("%d slots" % srv["slots"])
+            if srv["vision"]:
+                said.append("vision")
+            room = width - len(label) - 2 if width else None
+            while (room is not None and len(said) > 1
+                   and len("  ·  ".join(said)) > room):
+                said.pop()
+            head.append("  " + "  ·  ".join(said))
         # Off (kiln disable tunnel), the tunnel has no rows and no keys.
         has_tunnel = self.on("tunnel")
         tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
@@ -2170,7 +2242,17 @@ class KilnApp(App):
                 start += "  ·  %d slots" % m["slots"]
             if has_tunnel:
                 public = bool(srv["tunnel"]) if switching and not self._local_chosen else not self.local
-                start += "  ·  tunnel %s" % ("on" if public else "off")
+                tunnel_said = "tunnel %s" % ("on" if public else "off")
+                # On a line of its own when the row is too long for the
+                # value column (the panel less the labels and the hint),
+                # rather than broken wherever the panel's edge falls.
+                room = (width - SERVER_LABELS - len("   m/l")
+                        if width else None)
+                one_line = start + "  ·  " + tunnel_said
+                if room is not None and len(one_line) > room:
+                    start += "\n" + tunnel_said
+                else:
+                    start = one_line
         rows = []
         for name, value, hint in (
                 ("URL", srv["local_url"], "u copy"),
@@ -2200,6 +2282,14 @@ class KilnApp(App):
             parts.append(Text(text % (srv["port"], srv["port"]),
                               style=color["error"]))
         self.query_one("#server", Static).update(Group(*parts))
+
+    def server_width(self):
+        """The Server panel's text width once it is laid out, else None:
+        before that its lines are not fitted to it."""
+        try:
+            return self.query_one("#server", Static).content_size.width or None
+        except NoMatches:
+            return None
 
     def on(self, name):
         """Whether feature name is on, as the last status read it. Before
@@ -2418,7 +2508,9 @@ class KilnApp(App):
         if changed:
             self.show_stats()
             # Again once laid out: a pane that was hidden had no height
-            # to fit its lines to.
+            # to fit its lines to. The dashboard keeps more rows than a
+            # job's log does (bottom_floor), so Models is sized again.
+            self.call_after_refresh(self.fit_models)
             self.call_after_refresh(self.show_stats)
             self.refresh_bindings()
 

@@ -154,6 +154,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`kiln tui` keeps the numbers in view while a model serves.** At
+  120x30 Run statistics showed two lines; the Models list now gives up
+  rows first, down to one model, until it has six. The Agents line
+  outlasts the token counts and the speeds. The Server panel's first
+  line and Start row no longer break a fact across lines ("4 slots"
+  once wrapped alone, "tunnel" / "on"). Help and `e` say what `s`,
+  `c` and `q` do around a switch, what the Judge and Switch rows are,
+  and what "Reported for" in Estimated speed means, and every line of
+  both fits their box.
+
 - **`kiln tui` lists the smartest model your machine runs first.**
   Models used to list what was on disk, then the rest in a fixed
   order. Now it takes the card's memory, puts the models it runs
