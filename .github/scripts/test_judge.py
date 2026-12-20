@@ -12,6 +12,7 @@ Hermetic: the model server is judge_stub.py, on a loopback port between
 18300 and 18399. Nothing here reaches kiln's own port, a GPU, or a real
 OpenCode config.
 """
+import contextlib
 import http.client
 import io
 import json
@@ -745,8 +746,26 @@ class Feature(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertEqual(lines[0], "judge is on.")
                 self.assertIn("kiln judge start", " ".join(lines))
+                # On one slot a tool call waits behind a subagent.
+                self.assertIn("(kiln slots)", lines[-1])
                 self.assertEqual(features.set_on("judge", True),
                                  (0, ["judge is already on."]))
+
+    def test_status_says_when_one_slot_keeps_it_waiting(self):
+        def status():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    mock.patch.object(judge, "is_up", lambda p: False), \
+                    mock.patch.object(features, "is_on", lambda *a: False):
+                self.assertEqual(judge.cmd_status(), 0)
+            return out.getvalue()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(features.config, "PATH",
+                                  os.path.join(tmp, "config.json")):
+            self.assertIn(" kiln slots is 1: beside subagents, a tool call "
+                          "waits behind whatever\n", status())
+            features.config.set_slots(4)
+            self.assertNotIn("kiln slots", status())
 
     def test_the_model_is_asked_on_kilns_port_with_the_key_as_it_is_now(self):
         keys = iter(["first", "second"])

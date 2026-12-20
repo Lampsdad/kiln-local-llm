@@ -35,6 +35,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
 from kiln.core import plan, platform, server  # noqa: E402
 from kiln.features import pi_agent  # noqa: E402
 

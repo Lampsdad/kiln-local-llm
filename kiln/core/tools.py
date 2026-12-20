@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""kiln clean and kiln rm, for both platforms:
+"""kiln clean, kiln rm, kiln default and kiln slots, for both platforms:
 
     tools.py clean unix|windows [DRIVE]
     tools.py rm unix|windows VARIANT [--yes]
+    tools.py default unix|windows [VARIANT|none]
+    tools.py slots unix|windows [N]
 
 Run by cleanup .sh/.bat, which pause where they always did. kiln.sh and
 kiln.bat run rm themselves. kiln bench and kiln quality, which used
@@ -366,6 +368,77 @@ def default(win, args):
     return 0
 
 
+def slots(win, args):
+    """kiln slots [N]: say or set the most conversations the server
+    runs at once (config.slots). The next start uses it, for as many as
+    its model's window has room for."""
+    from kiln.core import config, hardware, plan
+    kiln = "kiln" if win else "./kiln.sh"
+
+    def others(n):
+        return "1 subagent" if n == 1 else "%d subagents" % n
+
+    def said(n):
+        if n == 1:
+            say("", " Slots: 1. The server runs one conversation at a "
+                "time: an agent",
+                " and its subagents take turns.")
+        else:
+            say("", " Slots: %d. The server runs up to %d conversations "
+                "at once, in" % (n, n),
+                " one shared window: the main one and up to %s."
+                % others(n - 1))
+        # The model a bare start runs, and the window it opens here
+        # with one slot: what says how many there is room for.
+        fam_id = hardware.default_pick(lambda f: bool(plan.on_disk(f)),
+                                       config.default_model())
+        files = plan.on_disk(fam_id) if fam_id else None
+        vram = hardware.detect_gpu()[0]
+        whole = plan.planned_ctx(fam_id, files, vram) if files else 0
+        if not whole:
+            return
+        opens = "%s opens a %dK window here" % (
+            hardware.MODELS[fam_id]["label"], whole // 1024)
+        room = hardware.slots_for(whole)
+        use = min(n, room)
+        if n > room:
+            # More than fit make llama.cpp stop a conversation and read
+            # it again later (docs/NOTES.md, "Slots and the RAM cache").
+            say(" %s, with room for %d, so it" % (opens, room),
+                " starts with %d. A model with a larger window gets "
+                "more." % room)
+        elif n < room:
+            say(" %s, with room for %d: the main" % (opens, room),
+                " conversation and %s at once. Set it with: %s "
+                "slots %d" % (others(room - 1), kiln, room))
+        else:
+            say(" %s; kiln suggests %d for that." % (opens, room))
+        if use > 1:
+            told = hardware.session_ctx(
+                plan.planned_ctx(fam_id, files, vram, use), use)
+            say(" A client is told %dK for one conversation, so that "
+                "the others have" % (told // 1024),
+                " room beside it.")
+
+    if len(args) > 1:
+        print("usage: %s slots [N]" % kiln)
+        return 1
+    if not args:
+        said(config.slots())
+        say(" Change it with: %s slots N   (1 to %d; the next start "
+            "uses it)" % (kiln, config.SLOTS_MAX), "")
+        return 0
+    n = config.slot_count(args[0])
+    if not n:
+        print("kiln: slots takes a whole number from 1 to %d, not '%s'"
+              % (config.SLOTS_MAX, args[0]))
+        return 1
+    config.set_slots(n)
+    said(n)
+    say(" The next start uses it: %s start" % kiln, "")
+    return 0
+
+
 def main(argv):
     sys.stdout.reconfigure(line_buffering=True)
     tool, win = argv[1], argv[2] == "windows"
@@ -375,10 +448,12 @@ def main(argv):
             return rm(win, argv[3:])
         if tool == "default":
             return default(win, argv[3:])
+        if tool == "slots":
+            return slots(win, argv[3:])
         if tool == "clean":
             return clean_windows(extra) if win else clean_unix()
-        sys.stderr.write("usage: tools.py clean|rm|default unix|windows "
-                         "...\n")
+        sys.stderr.write("usage: tools.py clean|rm|default|slots "
+                         "unix|windows ...\n")
         return 2
     except Stop as stop:
         return stop.args[0]

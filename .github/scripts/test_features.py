@@ -105,6 +105,50 @@ class Config(Temp):
                 self.put(text)
                 self.assertEqual(self.quiet(config.default_model)[0], "")
 
+    def test_slots_are_kept_beside_the_rest_and_one_is_not_kept(self):
+        self.assertEqual(config.slots(), 1)
+        config.set_slots(1)
+        self.assertFalse(os.path.exists(self.path))
+        config.set_enabled("tunnel", False)
+        config.set_slots(4)
+        self.assertEqual(config.slots(), 4)
+        self.assertEqual(self.on_disk(),
+                         {"features": {"tunnel": False}, "slots": 4})
+        config.set_default_model("9b")
+        self.assertEqual(config.slots(), 4)
+        config.set_slots(1)
+        self.assertEqual(self.on_disk(), {"features": {"tunnel": False},
+                                          "default_model": "9b"})
+        self.assertEqual(config.slots(), 1)
+
+    def test_slots_that_are_not_a_count_are_one(self):
+        for text in ('{"slots": 0}', '{"slots": 9}', '{"slots": -2}',
+                     '{"slots": 2.5}', '{"slots": 4.0}', '{"slots": true}',
+                     '{"slots": "many"}', '{"slots": [4]}',
+                     '{"slots": null}', "[4]"):
+            with self.subTest(text=text):
+                self.put(text)
+                self.assertEqual(self.quiet(config.slots)[0], 1)
+        self.put('{"slots": "3"}')
+        self.assertEqual(config.slots(), 3)
+        self.assertEqual(config.SLOTS_MAX, 8)
+        self.put('{"slots": 8}')
+        self.assertEqual(config.slots(), 8)
+
+    def test_kiln_slots_in_the_environment_is_for_one_start(self):
+        # It is not the saved setting, and changes none.
+        config.set_slots(2)
+        with mock.patch.dict(os.environ, {"KILN_SLOTS": "4"}):
+            self.assertEqual((config.slots_forced(), config.slots()), (4, 2))
+        for bad in ("", "0", "four", "99", "2.0"):
+            with self.subTest(bad=bad), \
+                    mock.patch.dict(os.environ, {"KILN_SLOTS": bad}):
+                self.assertEqual(config.slots_forced(), 0)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("KILN_SLOTS", None)
+            self.assertEqual(config.slots_forced(), 0)
+        self.assertEqual(self.on_disk(), {"slots": 2})
+
     def test_missing_or_empty_is_every_default(self):
         for text in (None, "", "  \n"):
             with self.subTest(text=text):

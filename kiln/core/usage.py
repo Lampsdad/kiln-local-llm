@@ -144,6 +144,10 @@ class Session:
         self.switch_s = 0.0
         self.prompt_seen = 0
         self.prompt_cached = 0
+        # The requests in a slot now, and the most there have been at
+        # once: one, unless the server has several slots (kiln slots).
+        self.running = set()
+        self.at_once = 0
 
     def add(self, e):
         kind = e["kind"]
@@ -154,6 +158,8 @@ class Session:
         elif kind == "start":
             self.live = {"task": e["task"], "phase": "prompt", "done": 0.0,
                          "tokens": 0, "tps": 0.0}
+            self.running.add(e["task"])
+            self.at_once = max(self.at_once, len(self.running))
             if e.get("waited") is not None:
                 self.turns += 1
                 self.waited += bool(e["waited"])
@@ -184,6 +190,7 @@ class Session:
             self.errors += 1
         elif kind == "done":
             self.live = None
+            self.running.discard(e.get("task"))
             if e.get("ctx_used") is not None:
                 self.ctx_used = e["ctx_used"]
 
@@ -201,7 +208,8 @@ class Session:
         if self.turns:
             out["turns"] = {"of": self.turns, "waited": self.waited,
                             "switches": self.switches,
-                            "switch_s": self.switch_s}
+                            "switch_s": self.switch_s,
+                            "at_once": self.at_once}
         if self.prompt_seen:
             out["cache"] = self.prompt_cached * 1.0 / self.prompt_seen
         if last:

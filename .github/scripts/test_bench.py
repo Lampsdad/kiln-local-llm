@@ -25,6 +25,9 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
 from kiln.features import bench  # noqa: E402
 from kiln.core import control  # noqa: E402
 # As core_server: the tests below call their fake llama-server `server`.
@@ -570,8 +573,9 @@ class Run(unittest.TestCase):
                          [["start", "base"], ["start", "base", "--no-mtp"],
                           ["start", "9b"]])
         for c, setup in zip(starts, self.setups()):
+            # One slot, whatever kiln slots says: the figures compare.
             self.assertEqual(c[2], {"QUANT": setup.quant, "KILN_NO_TUNNEL": "1",
-                                    "KILN_NO_CLIENTS": "1"})
+                                    "KILN_NO_CLIENTS": "1", "KILN_SLOTS": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
         self.assertEqual(actions, ["stop", "start"] * 3 + ["stop"])

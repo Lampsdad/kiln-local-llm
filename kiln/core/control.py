@@ -240,10 +240,19 @@ def model_rows(vram, rec_family):
             _, head, projector = files
             for quant in hardware.installed_quants(fam_id, plan.MODELS_DIR):
                 path = os.path.join(plan.MODELS_DIR, hardware.weights_file(fam, quant))
-                ctx = plan.planned_ctx(fam_id, (path, head, projector), vram)
-                no_mtp = plan.planned_ctx(fam_id, (path, "", projector), vram) if head else 0
-                options.append({"quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp})
-        primary = options[0] if options else {"quant": "", "ctx": 0, "ctx_no_mtp": 0}
+                # The window the next start opens, and the slots that
+                # share it (kiln slots): each past the first costs a
+                # little of the window. `room` is what kiln suggests.
+                ctx, slots = plan.planned_slots(fam_id, (path, head, projector), vram)
+                room = hardware.slots_for(
+                    plan.planned_ctx(fam_id, (path, head, projector), vram))
+                no_mtp = (plan.planned_slots(fam_id, (path, "", projector), vram)[0]
+                          if head else 0)
+                options.append({"quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp,
+                                "slots": slots, "slots_suggested": room})
+        primary = options[0] if options else {
+            "quant": "", "ctx": 0, "ctx_no_mtp": 0, "slots": 1,
+            "slots_suggested": 1}
         # What `kiln get <family>` would fetch: recommend() with the
         # family named, which falls back to a short window or a low-bit
         # quant (and flags it) before it gives up.
@@ -498,11 +507,17 @@ def server_facts(plat, port, key):
         root = roots(plat, port)[-1]
     out = {"state": state, "port": port, "local_url": root + "/v1",
            "alias": "", "quant": "", "ctx": 0, "vision": False,
-           "auth": True, "tunnel": "", "shadowed": in_the_way}
+           "slots": 1, "slots_suggested": 1, "auth": True, "tunnel": "",
+           "shadowed": in_the_way}
     if info:
         out.update(auth=info.get("auth", True),
                    alias=info.get("alias", ""), ctx=info.get("ctx", 0),
-                   vision=info.get("vision", False))
+                   vision=info.get("vision", False),
+                   # How many conversations it runs at once, in the one
+                   # window (kiln slots).
+                   slots=info.get("slots", 1))
+        # What that window has room for, where one slot opened it.
+        out["slots_suggested"] = hardware.slots_for(out["ctx"])
         # From the server's own weights file, so it is what serves now,
         # whatever kiln would start; "" when that cannot be told.
         out["quant"] = hardware.served_quant(out["alias"],
@@ -947,6 +962,9 @@ class Control:
             # on disk.
             "start_default": first_on_disk(models, default),
             "default_model": default if default in hardware.MODELS else "",
+            # What kiln slots is set to: the most a start opens. Each
+            # model row says how many its own window has room for.
+            "slots": config.slots_forced() or config.slots(),
             "busy": busy.summary() if busy else None,
             # Which features are on (features.py): the TUI hides the
             # rows and keys of those that are off.

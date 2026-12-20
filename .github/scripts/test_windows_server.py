@@ -163,6 +163,103 @@ LOAD_VERBOSE = [
 ]
 
 
+SLOTS_HEAD = ":: ---- slots, and the RAM the waiting conversations may use ----"
+SLOTS_TAIL = ":: ---- end slot arguments ----"
+
+
+class SlotsWiring(unittest.TestCase):
+    """kiln slots in start.bat: the rows it reads, the block that turns
+    them into flags, and where the flags go."""
+
+    def setUp(self):
+        self.text = read("scripts", "windows", "start.bat")
+
+    def test_the_block_is_there_to_cut(self):
+        self.assertEqual(self.text.count(SLOTS_HEAD), 1)
+        self.assertLess(self.text.index(SLOTS_HEAD), self.text.index(SLOTS_TAIL))
+
+    def test_the_rows_start_at_one_slot_and_no_cache_size(self):
+        # hardware --size-model sets them; without Python they stand, and
+        # a SLOTS left in the environment is not read as kiln's.
+        for line in ('set "SLOTS=1"', 'set "SLOTS_SUGGESTED=1"',
+                     'set "SESSION_CTX=0"', 'set "CACHE_RAM="'):
+            with self.subTest(line):
+                self.assertLess(self.text.index(line + "\n"),
+                                self.text.index("hardware --size-model"))
+
+    def test_the_flags_are_what_the_block_made(self):
+        self.assertIn("set ARGS=%ARGS% %SLOT_ARGS%\n", self.text)
+        self.assertNotIn("set ARGS=%ARGS% --parallel", self.text)
+        # Asked of the build's own help, as the draft model is.
+        for flag in ("--kv-unified", "--cache-ram"):
+            self.assertIn('--help 2>&1 | findstr /C:"%s" >nul' % flag, self.text)
+
+
+@unittest.skipUnless(sys.platform == "win32", "runs start.bat's slots block under cmd.exe")
+class SlotArgs(unittest.TestCase):
+    """start.bat's slots block, cut from the file as it is, run against
+    a build that prints the help it is given."""
+    HELP = ("usage: llama-server [options]\n"
+            "-kvu,  --kv-unified, -no-kvu, --no-kv-unified\n"
+            "-cram, --cache-ram N   set the maximum cache size in MiB\n")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        lines = read("scripts", "windows", "start.bat").split("\n")
+        self.block = lines[lines.index(SLOTS_HEAD):lines.index(SLOTS_TAIL)]
+
+    def run_block(self, help_text, slots=1, cache_ram=""):
+        """(what the block says, SLOT_ARGS, SLOTS afterwards)."""
+        with open(os.path.join(self.tmp, "help.txt"), "w") as fh:
+            fh.write(help_text)
+        with open(os.path.join(self.tmp, "server.cmd"), "w", newline="") as fh:
+            fh.write("@type help.txt\r\n")
+        head = ["@echo off", "setlocal enabledelayedexpansion",
+                'set "BINARY=server.cmd"', 'set "SLOTS=%d"' % slots,
+                'set "CACHE_RAM=%s"' % cache_ram]
+        tail = ["echo ARGS=!SLOT_ARGS!", "echo SLOTS=!SLOTS!", "exit /b 0", ""]
+        with open(os.path.join(self.tmp, "drive.cmd"), "w", newline="") as fh:
+            fh.write("\r\n".join(head + self.block + tail))
+        r = subprocess.run(["cmd", "/d", "/c", "drive.cmd"], cwd=self.tmp,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        out = [line.rstrip() for line in r.stdout.splitlines()]
+        return out[:-2], out[-2][len("ARGS="):], out[-1]
+
+    def test_one_slot_unless_kiln_slots_says_more(self):
+        self.assertEqual(self.run_block(self.HELP),
+                         ([], "--parallel 1", "SLOTS=1"))
+
+    def test_more_slots_share_the_one_window(self):
+        self.assertEqual(self.run_block(self.HELP, slots=4), (
+            [], "--parallel 4 --kv-unified --slot-prompt-similarity 0.5",
+            "SLOTS=4"))
+
+    def test_a_build_that_cannot_share_the_window_starts_with_one(self):
+        said, args, slots = self.run_block(
+            "usage: llama-server [options]\n  --parallel N\n", slots=4)
+        self.assertEqual((args, slots), ("--parallel 1", "SLOTS=1"))
+        self.assertEqual(said, [
+            " [WARN] this llama.cpp cannot share one window between slots",
+            "        (no --kv-unified), so the server starts with one.",
+            "        Run: kiln update"])
+
+    def test_the_ram_cache_is_passed_where_the_build_takes_it(self):
+        for slots, lead in ((1, "--parallel 1"),
+                            (4, "--parallel 4 --kv-unified "
+                                "--slot-prompt-similarity 0.5")):
+            with self.subTest(slots=slots):
+                self.assertEqual(
+                    self.run_block(self.HELP, slots, "24576")[1],
+                    lead + " --cache-ram 24576")
+        self.assertEqual(self.run_block("usage: llama-server\n", 1,
+                                        "24576")[1], "--parallel 1")
+
+
 @unittest.skipUnless(sys.platform == "win32", "runs start.bat's :progress under cmd.exe")
 class LoadProgress(unittest.TestCase):
     """start.bat's :progress, cut from the file as it is, run against the

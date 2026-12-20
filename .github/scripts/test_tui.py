@@ -31,6 +31,9 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
 from kiln.core import control  # noqa: E402
 from kiln.features import tui  # noqa: E402
 
@@ -2268,9 +2271,78 @@ class App(unittest.TestCase):
                                 "switch_s": 0.4}), [])
         self.assertEqual(parts({"of": 9, "waited": 1, "switches": 0,
                                 "switch_s": 0.0}), ["1 waited"])
-        self.assertEqual(parts({"of": 223, "waited": 69, "switches": 76,
-                                "switch_s": 57.3}),
+        busy = {"of": 223, "waited": 69, "switches": 76, "switch_s": 57.3}
+        self.assertEqual(parts(busy), ["76 switches, 57 s", "69 waited"])
+        # kiln slots. One slot and a window with room for more: the
+        # setting that would end the waiting, once there has been some.
+        self.assertEqual(parts(busy, 1, 4), ["76 switches, 57 s",
+                                             "69 waited", "try kiln slots 4"])
+        self.assertEqual(parts(None, 1, 4), [])
+        self.assertEqual(parts({"of": 9, "waited": 0, "switches": 1,
+                                "switch_s": 0.4}, 1, 4), [])
+        # Turns taken with nobody waiting: more slots would gain nothing.
+        self.assertEqual(parts({"of": 9, "waited": 0, "switches": 5,
+                                "switch_s": 2.0}, 1, 4),
+                         ["5 switches, 2.0 s"])
+        # More slots: how many, from the first request on.
+        self.assertEqual(parts(None, 4, 4), ["4 slots"])
+        self.assertEqual(parts(busy, 4, 4), ["4 slots", "76 switches, 57 s",
+                                             "69 waited"])
+        # And the most requests that have run at once: said from two
+        # up, never more than the slots, and not with one slot.
+        self.assertEqual(parts(dict(busy, at_once=3), 4, 4),
+                         ["4 slots", "up to 3 at once", "76 switches, 57 s",
+                          "69 waited"])
+        self.assertEqual(parts(dict(busy, at_once=9), 4, 4)[1],
+                         "up to 4 at once")
+        self.assertEqual(parts(dict(busy, at_once=1), 4, 4),
+                         ["4 slots", "76 switches, 57 s", "69 waited"])
+        self.assertEqual(parts(dict(busy, at_once=2)),
                          ["76 switches, 57 s", "69 waited"])
+        quiet = {"of": 2, "waited": 0, "switches": 0, "switch_s": 0.0,
+                 "at_once": 2}
+        self.assertEqual(parts(quiet, 4, 4), ["4 slots", "up to 2 at once"])
+
+    def test_the_agents_line_says_the_servers_slots(self):
+        # One conversation so far: nothing to say with one slot, and
+        # with four, that there are four.
+        from test_serverlog import MTP_ON, STARTUP, feed
+        from kiln.core import usage
+        s = usage.Session()
+        for e in feed(STARTUP + MTP_ON)[0]:
+            s.add(e)
+        now = 1000000.0
+        snap = {"session": s.view(), "caught_up": True, "read": 1.0,
+                "started": now - 60, "mtime": now - 2,
+                "alltime": {"requests": 1, "errors": 0, "prompt_tokens": 9,
+                            "gen_tokens": 9}}
+        view = self.tui_app.stats_view
+        self.assertFalse([t for t in view(snap, now=now)
+                          if t.plain.startswith("Agents")])
+        self.assertIn("Agents   4 slots", [
+            t.plain for t in view(snap, now=now, slots=4, suggest=4)])
+
+    def test_explain_says_how_many_subagents_each_model_has_room_for(self):
+        text = self.tui_app.explain_text
+        rows = [{"label": "Qwen4-35B-A3B", "quant": "Q4_K", "ctx": 233472,
+                 "slots_suggested": 4},
+                {"label": "Gemma 4 12B", "quant": "UD-Q6_K_XL",
+                 "ctx": 155648, "slots_suggested": 2},
+                {"label": "Qwen3.8-27B", "quant": "UD-Q5_K_XL",
+                 "ctx": 114688, "slots_suggested": 1},
+                {"label": "Not downloaded", "quant": "", "ctx": 0}]
+        got = text("MTP", rows, 4).split("\n")
+        at = got.index("Subagents")
+        self.assertEqual(got[-5:], [
+            "    Qwen4-35B-A3B   228K  kiln slots 4  (3 subagents)",
+            "    Gemma 4 12B     152K  kiln slots 2  (1 subagent)",
+            "    Qwen3.8-27B     112K  one at a time",
+            "  Set now: kiln slots 4", ""])
+        self.assertLess(at, len(got) - 5)
+        # As wide as the rest of the screen, and no wider.
+        self.assertLessEqual(max(len(line) for line in got), 64)
+        self.assertEqual(text("MTP").split("\n")[-3:], [
+            "    (no model is downloaded)", "  Set now: kiln slots 1", ""])
 
     def test_help_names_the_dashboard_keys(self):
         text = self.tui_app.help_text(())

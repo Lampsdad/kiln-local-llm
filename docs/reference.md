@@ -35,6 +35,21 @@ kept and waits: until `kiln get` has fetched it, a bare start runs what
 is on disk, as it does after `kiln rm` deletes your default. Naming a
 model, as in `kiln start ablit`, always starts that one.
 
+`kiln slots N` lets the server run up to N conversations at once, so
+that an agent's subagents, or two apps, do not wait their turn. Without
+it kiln starts the server with one slot, and they do. The slots share
+the one window the server opens, where a plain `--parallel N` would
+give each a part of it. `kiln slots` alone shows the setting and what
+kiln suggests for the model a bare start runs, and `kiln slots 1` goes
+back to one at a time. It is kept in `.kiln/config.json`, and the next
+start uses it. A start opens no more slots than its model's window has
+room for, counting 96K tokens for the main conversation and 32K for
+each other slot, four at most: a 228K window gets four and a 112K
+window stays at one, whatever is set. What it gains and what it costs
+is under [Agents and subagents](#agents-and-subagents), and the
+measurements are in
+[NOTES.md](NOTES.md#slots-and-the-ram-cache).
+
 On Windows, `kiln setup` puts `kiln` on your PATH. It writes a small `kiln.cmd`
 into `%USERPROFILE%\.local\bin` and adds that folder to your user PATH,
 with no admin rights. Open a new terminal and `kiln` works from any
@@ -116,6 +131,103 @@ does a command of a feature that is off. `client_config`, the code
 features` lists it only when it is off. A `.kiln/config.json` kiln
 cannot read is named once, and kiln runs on its defaults. Without
 Python every feature counts as on.
+
+### Agents and subagents
+
+A coding agent that hands work to subagents sends the server several
+conversations: its own, and one for each subagent. llama.cpp runs each
+conversation in a slot.
+
+**One slot** is what kiln starts with. One conversation runs at a
+time and a request that arrives meanwhile waits. Each time the next
+request belongs to another conversation, the server puts the old one's
+state away in system RAM and brings the new one's back, which takes
+from a fraction of a second to a few seconds: about 4 s at 440K tokens
+on a 5090. Subagents then run one after another. What they buy is a
+shorter main conversation, not speed.
+
+**More slots** come with `kiln slots N`: the main conversation and up
+to N-1 subagents run at once, in the one window the server opens. One
+GPU writes for several conversations little faster in all than for
+one, so the gain is in the waiting more than in the speed. On an RTX
+5090, with a 70K to 100K main conversation handing work to four
+subagents, the main conversation had its answer back in about three
+quarters of the time one slot took: 44 s against 61 s for Muse
+Glimmer, 38 s against 50 s for Qwen4-35B-A3B (medians of three runs).
+With two or three subagents the gain was smaller, and for Qwen4 at
+three there was none. What changes most is a short request beside
+working subagents: with two of them writing, a judge question was
+answered in 2 to 3 s instead of 6, and another conversation's reply
+began in about 1 s instead of 5. The measurements are in
+[NOTES.md](NOTES.md#slots-and-the-ram-cache).
+
+**How many.** `kiln slots` says what the window of the model you
+start has room for, and `e` in `kiln tui` lists it for every model on
+disk. kiln counts 96K tokens for the main conversation and 32K for
+each other slot, and suggests four at most. A window with no room to
+share stays at one whatever is set, because conversations that
+together hold more than the window make llama.cpp stop one and read
+it again later, which is slower than taking turns. By model and card,
+the window kiln plans and then the slots it suggests (the subagents
+are the slots less one):
+
+| Model | 12 GB | 16 GB | 24 GB | 32 GB | 48 GB |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B | - | - | 24K · **1** | 228K · **4** | 276K · **4** |
+| Qwen4-35B-A3B abliterated | - | - | - | 208K · **4** | 268K · **4** |
+| Qwen3.8-27B | 12K · **1** | 100K · **1** | 104K · **1** | 112K · **1** | 256K · **4** |
+| Qwen3.8-27B abliterated | 12K · **1** | 100K · **1** | 100K · **1** | 116K · **1** | 256K · **4** |
+| Qwen3.8-9B distill | 112K · **1** | 168K · **3** | 256K · **4** | 256K · **4** | 256K · **4** |
+| Qwen3.8-4B distill | 212K · **4** | 256K · **4** | 256K · **4** | 256K · **4** | 256K · **4** |
+| Gemma 4 31B | - | 24K · **1** | 108K · **1** | 112K · **1** | 128K · **2** |
+| Gemma 4 26B-A4B | - | 128K · **2** | 100K · **1** | 176K · **3** | 256K · **4** |
+| Gemma 4 12B | 140K · **2** | 172K · **3** | 256K · **4** | 256K · **4** | 256K · **4** |
+| Gemma 4 E4B | 116K · **1** | 128K · **2** | 128K · **2** | 128K · **2** | 128K · **2** |
+| Inkling 2 Mini | - | - | 104K · **1** | 256K · **4** | 256K · **4** |
+| Inkling 2 Mini abliterated | - | - | 104K · **1** | 256K · **4** | 256K · **4** |
+| Muse Glimmer 1.5 30B | - | - | 268K · **4** | 960K · **4** | 1024K · **4** |
+
+Only Qwen4-35B-A3B and Muse Glimmer on the 32 GB card were run with
+subagents. Every other cell follows from the window.
+
+**What it costs.** Mostly window. The conversations share the one
+window, so kiln tells OpenCode and pi the window less 32K for each
+other slot: a main conversation that fills what it was told then
+leaves the subagents their room. On a 32 GB card with four slots,
+Qwen4-35B-A3B's main conversation is told 124K where one slot gives
+it 228K, and with two slots 192K. Muse Glimmer is told 840K of its
+960K. A client compacts a conversation as it nears what it was told,
+so set no more slots than you use. Each slot past the first also
+takes about 96 MiB of the card: with four, Glimmer's window is 936K
+and Qwen4's 220K. One conversation at a time is no slower: one
+subagent took the same time on four slots as on one, within the spread
+of three runs, and so did a judge question on an idle server (1.0 to
+1.3 s).
+
+**Where the waiting conversations are kept.** A conversation that is
+not in a slot is kept in system RAM, up to `--cache-ram`, and the
+oldest is dropped first: the main conversation, while its subagents
+work. Dropped, it is read again from its first token: 28 s for Muse
+Glimmer's 100K main conversation beside four subagents on a 5090, and
+151 s at 380K. llama.cpp keeps 8 GiB. kiln now asks for half of system
+RAM less 4 GiB, 24 GiB at most, on every start, with one slot or
+several. It is a limit and not taken up front, but subagents fill it:
+after six minutes of four of them the server held 25 to 31 GB of
+system RAM on a 52 GB machine, where at llama.cpp's limit it held
+12 GB. Restarting the server gives it back. `KILN_CACHE_RAM=0` goes
+back to llama.cpp's own, and any other number sets the limit in MiB.
+
+**With the judge on**, give the server more than one slot. The judge
+asks the served model one short question for each tool call, and on
+one slot that question waits behind whatever a subagent is writing:
+with two subagents writing short replies an answer took 6 s, and with
+replies of 2,048 tokens 36 s, past the 30 s the plugin waits, so those
+tool calls came back to you as prompts. On four slots the same took 2
+to 3 s and 2 s. Keep the subagents to one fewer than the slots, which
+is what kiln suggests: the judge's question then finds the main
+conversation's slot free while it waits for its subagents. With three
+subagents on four slots an answer took 3 to 4 s, and with four, 6 to
+7 s, as on one slot.
 
 ---
 
@@ -252,23 +364,19 @@ All time 1.2k requests · 48M in · 3.1M out
   Activity goes back to the dashboard, and `a` shows the job's output
   again. If the job fails, its output stays.
 
-**Agents and subagents.** kiln starts llama.cpp with one slot, so it
-runs one conversation at a time: an agent and its subagents, or two
-apps, take turns, and a request that arrives while another is running
-waits. Each time the next request belongs to another conversation the
-server puts the old one's state away in memory and brings the new
-one's back. That costs from a fraction of a second to a few seconds,
-more the longer the conversations are: about 4 s at 440K tokens on a
-5090. The
-Agents line counts what the log shows of this: `switches` is how many
-requests came from another conversation than the one before, with the
-time changing over took in all, and `waited` is how many arrived
-while another was running. The log does not say which app or subagent
-a request is from, so that is all kiln can count, and the line appears
-only once two conversations have shared the server. Subagents do not
-make a local model faster, because their requests still run one after
-another; what they buy is a shorter main conversation. Nothing here is
-kept for all time.
+**The Agents line** counts what the log shows of conversations sharing
+the server. `switches` is how many requests came from another
+conversation than the one before, with the time changing over took in
+all, and `waited` is how many had to wait for another to finish. With
+more than one slot the line starts with their number and the most
+requests that have run at once (`4 slots · up to 3 at once`): under
+the slots, fewer would do. The log does not say which app or subagent
+a request is from, so that is all kiln can count, and the counts
+appear only once two conversations have shared the server. With one
+slot, requests that have waited and a model whose window has room for
+more, they end with the `kiln slots N` to try. Nothing here is kept
+for all time. What slots are and what they change is under
+[Agents and subagents](#agents-and-subagents).
 
 All time is kept in `.kiln/usage.json`. It counts each request once,
 from the log. Requests served while kiln tui was closed are added the
@@ -446,6 +554,8 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 |---|---|
 | `KILN_MIN_CTX` | The context bar kiln sizes for, in tokens: 96K unless set. Lower favours quant quality, higher favours the window. See [models.md](models.md#trading-context-against-quality). |
 | `KILN_NO_TUNNEL=1` | `kiln start` opens no tunnel: no public URL, though the server still listens on your LAN, behind the key. Cursor cannot reach it then. `l` in the app does the same. For good: `kiln disable tunnel`. |
+| `KILN_SLOTS` | The slots this one start opens, 1 to 8, whatever `kiln slots` saved and whatever the window has room for. The benchmark sets it to 1. |
+| `KILN_CACHE_RAM` | What `kiln start` passes as `--cache-ram`, in MiB. `0` leaves llama.cpp's own 8 GiB. Unset, kiln sizes it from system RAM. |
 | `KILN_NO_CLIENTS=1` | `kiln start` leaves OpenCode and pi on the model they were on, and the judge's plugin where it is. The benchmark sets it. |
 | `KILN_NO_JUDGE=1` | `kiln start` starts no judge, with the `judge` feature on. |
 | `KILN_JUDGE_PORT` | The port the judge listens on, on `127.0.0.1`: 8081 unless set. Give OpenCode the same address as `KILN_JUDGE_URL`. |
@@ -470,7 +580,10 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | `--ctx-size` | detected | computed from your VRAM by `kiln/core/hardware.py` on every platform. Without Python, or if `hardware.py` fails, kiln passes `--fit on` and llama.cpp sizes it. If no GPU can be read, Windows assumes a 32 GB card (114,688 tokens) and macOS/Linux pass `--fit on` |
 | `--flash-attn` | `auto` | not `on` — gated attention at 256 head-dim falls back cleanly instead of erroring |
 | `--cache-type-k/v` | `q8_0` | halves KV vs f16; **not** `q4_0`, see the [recurrent-layer note](models.md#what-makes-qwen38-27b-different) |
-| `--parallel` | `1` | **the easy win.** The default (`-1` = auto) splits the KV cache across slots, so each request gets `ctx/N`. Single-user Cursor wants the whole window in one slot. |
+| `--parallel` | `1` | **the easy win.** A plain `--parallel N` splits the KV cache across slots, so each request gets `ctx/N`. Single-user Cursor wants the whole window in one slot. |
+| `--parallel N --kv-unified` | with `kiln slots N` | up to N conversations at once in one shared window, for subagents. Only where the build has `--kv-unified`, and no more than the window has room for; see [Agents and subagents](#agents-and-subagents) |
+| `--slot-prompt-similarity` | `0.5` with `kiln slots N` | a request takes over a slot that already holds half of its prompt, and the one idle longest otherwise. llama.cpp's own is a tenth, which a system prompt shared with the main conversation can meet |
+| `--cache-ram` | half of system RAM less 4 GiB, 24 GiB at most | the system RAM for conversations that are not in a slot. llama.cpp's own 8 GiB does not hold a long conversation and its subagents, and the one it drops is read again from its first token. Not on macOS, where the weights share that memory, and not where the build lacks the flag or that sum is under llama.cpp's 8 GiB. `KILN_CACHE_RAM` sets it |
 | `--batch-size` / `--ubatch-size` | 4096 / 1024 | larger prefill batches; a 32 GB card has the bandwidth and headroom. Windows and Linux; macOS keeps llama.cpp's 2048 / 512. Qwen4 pins 512, and Inkling 256 off NVIDIA |
 | `--spec-type` | `draft-mtp` | the model's MTP head, where it has one and the build knows the flag (b9180). Muse Glimmer's draft model is a DFlash drafter instead: `draft-dflash2`, at `--spec-draft-n-max 15`. `--no-mtp` leaves either out |
 | `--threads` | detected on Windows | Windows with Python: physical cores only — with everything on GPU, counting SMT siblings just adds contention. Windows without Python, and macOS/Linux: llama.cpp's default |
@@ -544,7 +657,7 @@ release, so old paths keep working.
 | `__main__.py` | The one entry point: runs the module that NAME stands for. `kiln.sh`, `kiln.bat`, the start scripts and kiln's own child processes all come in here. |
 | `core/hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
 | `core/download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
-| `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm` and `kiln default`, which `kiln.sh` and `kiln.bat` run directly. |
+| `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, `kiln default` and `kiln slots`, which `kiln.sh` and `kiln.bat` run directly. |
 | `core/control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `core/server.py` | The API key, what answers on kiln's port, and the URL a client on this machine should use. |
 | `core/plan.py` | What kiln would serve from this checkout: the files on disk for each model, the window `kiln start` would open, and the models a client config lists. |

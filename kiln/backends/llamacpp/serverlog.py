@@ -40,10 +40,10 @@ HTTP request itself, and no line here holds prompt or reply text.
 
 SEVERAL CONVERSATIONS, ONE SLOT
 -------------------------------
-kiln starts the server with one slot, so an agent and its subagents, or
-two clients, take turns on it. Before each launch_slot_ line the server
-says how it chose the slot (b13494; older builds log it from
-get_availabl and without n_tokens):
+kiln starts the server with one slot unless `kiln slots` says more, so
+an agent and its subagents, or two clients, take turns on it. Before
+each launch_slot_ line the server says how it chose the slot (b13494;
+older builds log it from get_availabl and without n_tokens):
 
     I slot select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.992 (> 0.100 thold), f_keep = 1.000
     I slot select: id  0 | task -1 | selected slot by LRU, n_tokens = 57796, t_last = 46199235004
@@ -62,6 +62,18 @@ outright at this verbosity (the "defer task" lines are debug), and
 nothing says which client or subagent a request is from, so these are
 counted as what they are: requests that waited, and switches between
 conversations.
+
+With more slots, sharing one window (--kv-unified), a request waits
+only when every slot is busy, so one chosen right after a release
+counts as having waited only if every slot was busy until that
+release: the line that gives the window gives the slots too
+("n_slots = 4, n_ctx_slot = 983040"). Without that, a client quick
+enough to send its next request within milliseconds of its last
+reply would count as waiting on a server with slots to spare. The
+server empties an idle slot into its RAM cache before it takes one,
+so the line says n_tokens = 0 whichever conversation comes next, and
+the time to launch_slot_ tells them apart: a millisecond for a
+conversation begun, 40 ms and up for one brought back (SWAP).
 
 How much of a prompt the server already had is not printed either, but
 follows from what is: the prompt was release's n_tokens less the tokens
@@ -134,6 +146,7 @@ DFLASH = re.compile(r"[/\\']dflash-[^/\\']*\.gguf")
 RELEASE = re.compile(r"release: id +\d+ \| task (\d+) \| stop processing: "
                      r"n_tokens = *(\d+)")
 SLOT_CTX = re.compile(r"n_ctx_slot = *(\d+)")
+N_SLOTS = re.compile(r"n_slots = *(\d+)")
 SEND_ERROR = re.compile(r"send_error: task id = (\d+), error: (.*)")
 TOO_LONG = re.compile(r"request \((\d+) tokens\) exceeds the available "
                       r"context size \((\d+) tokens\)")
@@ -327,11 +340,13 @@ class Parser:
         self.first = False      # this file's first timed line is to come
         self.chosen = {}        # slot: how it was last chosen (_select)
         self.released = None    # the clock at the last release
+        self.slots = 1          # the server's slots, as its log says
+        self.full = False       # every slot was busy until that release
 
     def new_file(self):
         # A request half-read in the old file never ends in this one.
         self.tasks = {}
-        self.chosen, self.released = {}, None
+        self.chosen, self.released, self.full = {}, None, False
         self.before, self.first = self.elapsed, True
 
     def feed(self, text, at):
@@ -352,7 +367,7 @@ class Parser:
         events, clean = self._line(level, body, at)
         if run and "run" not in [e["kind"] for e in events]:
             self.tasks = {}
-            self.chosen, self.released = {}, None
+            self.chosen, self.released, self.full = {}, None, False
             events = [usage.event("run", at)] + events
             clean = "server starting" if clean is None else clean
         return events, clean
@@ -398,14 +413,21 @@ class Parser:
         m = RELEASE.search(body)
         if m:
             self.released = self.elapsed
+            # The request being released is one of the busy slots, also
+            # where its launch came before what was read of the log.
+            self.full = (len(self.tasks) + (m.group(1) not in self.tasks)
+                         >= self.slots)
             return self._release(m.group(1), int(m.group(2)), at)
         if "llama_server: initializing" in body:
             self.tasks = {}
-            self.chosen, self.released = {}, None
+            self.chosen, self.released, self.full = {}, None, False
+            self.slots = 1
             return [usage.event("run", at)], "server starting"
         m = SLOT_CTX.search(body)
         if m:
             ctx = int(m.group(1))
+            n = N_SLOTS.search(body)
+            self.slots = max(1, int(n.group(1))) if n else 1
             return ([usage.event("context", at, ctx=ctx)],
                     "context window " + tokens(ctx) + " tokens")
         if "load_model: loading model" in body:
@@ -432,11 +454,16 @@ class Parser:
         kept, held = KEPT.search(body), HELD.search(body)
         self.chosen[slot] = {
             "at": self.elapsed,
-            "waited": (self.released is not None and self.elapsed is not None
+            "waited": (self.full and self.released is not None
+                       and self.elapsed is not None
                        and self.elapsed - self.released <= QUEUED),
             # None: the line does not say, and the time to launch will.
+            # An empty slot is one of those: a first request, or with
+            # several slots one the server emptied into its RAM cache,
+            # which the conversation may now be brought back from.
             "switched": (float(kept.group(1)) < 0.5 if how == "LCP" and kept
-                         else int(held.group(1)) > 0 if how == "LRU" and held
+                         else True if how == "LRU" and held
+                         and int(held.group(1)) > 0
                          else None if how == "LRU" else False)}
 
     def _chosen(self, slot):

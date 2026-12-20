@@ -27,7 +27,9 @@ architecture rather than guessed:
   `kiln/core/hardware.py`
 - `q8_0` KV cache precision (**not** `q4_0` — see the recurrent-layer note
   in [models.md](models.md#what-makes-qwen38-27b-different))
-- `--parallel 1`, and the 4096/1024 batch sizes
+- `--parallel 1` unless `kiln slots` says more, what a slot is counted
+  at (`SLOT_CTX`, `SLOT_MIB`) and the `--cache-ram` sizing in
+  `kiln/core/hardware.py`, and the 4096/1024 batch sizes
 
 If you change one, say what you measured. `kiln bench`
 (`benchmark.{bat,sh}`) and `kiln quality` (`quality.{bat,sh}`) exist so

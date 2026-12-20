@@ -31,6 +31,9 @@ from http_fixture import start_server
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
 from kiln.core import plan, platform, server, util  # noqa: E402
 from kiln.features import client_config  # noqa: E402
 from kiln.features import opencode  # noqa: E402
@@ -363,7 +366,7 @@ class ProbeTest(Base):
             info = server.probe(url, KEY)
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
                                 "ctx": 212992, "vision": True,
-                                "model_file": ""})
+                                "slots": 1, "model_file": ""})
 
     def test_the_weights_file_is_the_name_in_model_path(self):
         # b13019's /props says the path the server was given (-m). Only
@@ -415,7 +418,7 @@ class ProbeTest(Base):
             info = server.probe(url, KEY)
         self.assertEqual(info, {"auth": True, "alias": "qwen3.8-27b",
                                 "ctx": 212992, "vision": True,
-                                "model_file": ""})
+                                "slots": 1, "model_file": ""})
         # Its refused /health is the one 401 it costs, as /v1/models was.
         self.assertEqual([(p, a is not None) for p, a in handler.seen],
                          [("/health", False), ("/v1/models", True),
@@ -592,6 +595,27 @@ class ContextTest(Base):
     def test_output_leaves_room_for_input(self):
         limit = self.ctx_for(16384)
         self.assertLess(limit["output"], limit["context"])
+
+    def test_a_window_slots_share_lists_one_conversations_part(self):
+        # kiln slots: the server says how many share the window it
+        # opened, and a client is told that less 32K for each other one.
+        live = {"auth": True, "alias": "qwen3.8-27b", "ctx": 212992,
+                "vision": False, "slots": 4}
+        local = plan.local_models(live, [], exact=True)
+        self.assertEqual(local[0]["ctx"], 212992 - 3 * 32768)
+        # A served model that kiln has no files for is listed the same.
+        live["alias"] = "someone-elses"
+        local = plan.local_models(live, [], exact=True)
+        self.assertEqual([m["ctx"] for m in local
+                          if m["alias"] == "someone-elses"],
+                         [212992 - 3 * 32768])
+
+    def test_the_slots_the_next_start_opens_are_planned_for(self):
+        self.assertEqual(self.ctx_for(0)["context"], 114688)
+        with mock.patch.dict(os.environ, {"KILN_SLOTS": "2"}):
+            self.assertEqual(self.ctx_for(0)["context"], 114688 - 32768)
+            # The window running now is whole: one slot opened it.
+            self.assertEqual(self.ctx_for(65536)["context"], 65536)
 
 
 class DefaultModelTest(Base):

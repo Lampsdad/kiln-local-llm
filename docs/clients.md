@@ -252,8 +252,18 @@ three answers:
 
   Those times are from a server doing nothing else, on an RTX 5090.
   The judge waits its turn like any other request: beside a
-  100K-token conversation an answer took about 1 s with Muse Glimmer,
-  and about 6 s while two subagents were writing.
+  100K-token conversation an answer took about 1 s with Muse Glimmer.
+- **With subagents, give the server more than one slot.** On one slot
+  a tool call waits behind whatever a subagent is writing. With two
+  subagents writing short replies an answer took about 6 s. With two
+  writing replies of 2,048 tokens it took about 36 s, which is past
+  the 30 seconds the plugin waits, so those calls came back to you as
+  prompts. `kiln slots 4` has the server run four conversations at
+  once in one shared window, and the same cases then took 2 to 3 s
+  and 2 s. Keep the subagents to one fewer than the slots: with three
+  on four slots an answer took 3 to 4 s, and with four, 6 to 7 s, as
+  on one slot. See
+  [Agents and subagents](reference.md#agents-and-subagents).
 - **It fails closed.** No judge, a judge that takes over 30 seconds, or
   an answer it cannot read: each becomes the approval prompt, never a
   silent allow. So does a shell command or a query over 20,000

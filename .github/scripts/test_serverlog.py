@@ -101,6 +101,19 @@ FIRST_REQUEST = """\
 0.53.070.421 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
 """
 
+# Four slots sharing one window (kiln slots 4), b13494. An idle slot is
+# emptied into the RAM cache before it is taken, so each says it held
+# nothing: slot 1's conversation is begun, and slots 0 and 3 have theirs
+# brought back.
+SHARED_SLOTS = """\
+1.16.971.058 I slot       select: id  1 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 21755242507
+1.16.971.938 I slot launch_slot_: id  1 | task 721 | processing task, is_child = 0
+1.39.570.296 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 21759569047
+1.39.713.092 I slot launch_slot_: id  0 | task 1151 | processing task, is_child = 0
+1.42.042.436 I slot       select: id  3 | task -1 | selected slot by LRU, n_tokens = 0, t_last = 21762654436
+1.42.100.574 I slot launch_slot_: id  3 | task 1232 | processing task, is_child = 0
+"""
+
 # What b13494 logs once while it sizes a DFlash model's memory.
 FITTING = ("0.00.726.538 E llama_init_from_model: failed to initialize the "
            "context: dflash requires ctx_other to be set (this warning is "
@@ -402,6 +415,8 @@ class Lines(unittest.TestCase):
         self.assertEqual((v["turns"]["of"], v["turns"]["waited"],
                           v["turns"]["switches"]), (3, 2, 2))
         self.assertAlmostEqual(v["turns"]["switch_s"], 1.94798, places=5)
+        # One slot: each request was released before the next began.
+        self.assertEqual(v["turns"]["at_once"], 1)
 
     def test_what_the_server_already_had_of_a_prompt_is_worked_out(self):
         # release's n_tokens is the prompt and the reply less the last
@@ -422,6 +437,89 @@ class Lines(unittest.TestCase):
         start, = feed(FIRST_REQUEST)[0]
         self.assertEqual((start["waited"], start["switched"],
                           start["switch_s"]), (False, False, 0.0))
+
+    def test_an_emptied_slot_goes_by_the_time_to_bring_one_back(self):
+        # Several slots: the line says the slot held nothing whichever
+        # conversation comes next, so the time to the launch tells.
+        begun, back, again = feed(SHARED_SLOTS)[0]
+        self.assertEqual((begun["switched"], begun["switch_s"]), (False, 0.0))
+        self.assertTrue(back["switched"])
+        self.assertAlmostEqual(back["switch_s"], 0.142796, places=5)
+        self.assertTrue(again["switched"])
+        self.assertAlmostEqual(again["switch_s"], 0.058138, places=5)
+        # None of them waited: a slot was free each time.
+        self.assertEqual([e["waited"] for e in (begun, back, again)],
+                         [False] * 3)
+
+    def test_with_slots_to_spare_a_quick_request_did_not_wait(self):
+        # Two slots. Task 11 is chosen a millisecond after task 10's
+        # release, but the other slot was free all along: a quick
+        # client, not a queue. Task 13 is chosen as quickly after task
+        # 12's release with both slots busy until then: it had waited.
+        def log(slots):
+            return (
+                "0.23.457.406 I srv    load_model: initializing, n_slots = "
+                "%d, n_ctx_slot = 983040, kv_unified = 'true'\n" % slots
+                + "\n".join(
+                    "1.%s I slot %s" % line for line in (
+                        ("00.000.000", "      select: id  0 | task -1 | "
+                         "selected slot by LRU, n_tokens = 0, t_last = 1"),
+                        ("00.001.000", "launch_slot_: id  0 | task 10 | "
+                         "processing task, is_child = 0"),
+                        ("05.000.000", "     release: id  0 | task 10 | "
+                         "stop processing: n_tokens = 900, truncated = 0"),
+                        ("05.001.000", "      select: id  0 | task -1 | "
+                         "selected slot by LCP similarity, f_sim_best = "
+                         "0.992 (> 0.500 thold), f_keep = 1.000"),
+                        ("05.002.000", "launch_slot_: id  0 | task 11 | "
+                         "processing task, is_child = 0"),
+                        ("06.000.000", "      select: id  1 | task -1 | "
+                         "selected slot by LRU, n_tokens = 0, t_last = 2"),
+                        ("06.001.000", "launch_slot_: id  1 | task 12 | "
+                         "processing task, is_child = 0"),
+                        ("08.000.000", "     release: id  1 | task 12 | "
+                         "stop processing: n_tokens = 700, truncated = 0"),
+                        ("08.000.400", "      select: id  1 | task -1 | "
+                         "selected slot by LRU, n_tokens = 0, t_last = 3"),
+                        ("08.001.000", "launch_slot_: id  1 | task 13 | "
+                         "processing task, is_child = 0"))) + "\n")
+
+        def waited(text):
+            return [e["waited"] for e in feed(text)[0]
+                    if e["kind"] == "start"]
+        self.assertEqual(waited(log(2)), [False, False, False, True])
+        # The same lines from a server with one slot could not be, but
+        # with four nothing in them waited, and with one each request
+        # chosen at once after a release had.
+        self.assertEqual(waited(log(4)), [False] * 4)
+        self.assertEqual(waited(log(1)), [False, True, False, True])
+        # A new run starts at one slot until its log says otherwise.
+        p = serverlog.Parser()
+        for line in log(4).splitlines():
+            p.feed(line, 0)
+        self.assertEqual(p.slots, 4)
+        p.feed("0.00.335.347 I srv  llama_server: initializing ...", 0)
+        self.assertEqual((p.slots, p.full), (1, False))
+
+    def test_the_most_requests_running_at_once_are_counted(self):
+        # Three slots launched and none released yet: three at once.
+        # One of them released and another begun is still three.
+        s = usage.Session()
+        for e in feed(SHARED_SLOTS)[0]:
+            s.add(e)
+        self.assertEqual(s.view()["turns"]["at_once"], 3)
+        more = (
+            "1.50.000.000 I slot      release: id  1 | task 721 | "
+            "stop processing: n_tokens = 900, truncated = 0\n"
+            "1.50.100.000 I slot launch_slot_: id  1 | task 1300 | "
+            "processing task, is_child = 0\n")
+        for e in feed(SHARED_SLOTS + more)[0][3:]:
+            s.add(e)
+        self.assertEqual((len(s.running), s.view()["turns"]["at_once"]),
+                         (3, 3))
+        # A new server run starts the count again.
+        s.add(usage.event("run", 0))
+        self.assertEqual((s.running, s.at_once), (set(), 0))
 
     def test_part_of_what_the_slot_held_kept_is_a_switch_or_not(self):
         # MTP_ON's request keeps 0.409 of what the slot held: another

@@ -11,6 +11,7 @@
 #    ./kiln.sh rm VARIANT     delete a model's files
 #    ./kiln.sh start [VARIANT] [--no-mtp]
 #    ./kiln.sh default [VARIANT|none]  the model a bare start runs
+#    ./kiln.sh slots [N]      conversations the server runs at once
 #    ./kiln.sh stop           stop server and tunnel
 #    ./kiln.sh key [show|rotate|set KEY]
 #    ./kiln.sh cursor         point Cursor at the model, and keep it there
@@ -449,6 +450,10 @@ usage() {
                      the model start runs when you name none; no
                      argument shows it, none goes back to the first
                      model on disk in kiln's own order
+   slots [N]         how many conversations the server runs at once,
+                     in one shared window, so subagents do not wait
+                     their turn; no argument shows it and what kiln
+                     suggests here, 1 is one at a time
    stop              stop llama-server and cloudflared
    key [show|rotate|set KEY]
                      the API key Cursor needs; set KEY uses yours instead
@@ -562,6 +567,13 @@ case "$CMD" in
         need_py "to set the default model."
         shift
         exec "$PY" "$ROOT/kiln/__main__.py" tools default unix "$@"
+        ;;
+    slots)
+        # Kept in .kiln/config.json. start.sh reads it where it sizes
+        # the window (hardware --size-model): lib_select.sh.
+        need_py "to set the slots."
+        shift
+        exec "$PY" "$ROOT/kiln/__main__.py" tools slots unix "$@"
         ;;
     stop)
         # Only kiln's own server and tunnel, on the port the start script

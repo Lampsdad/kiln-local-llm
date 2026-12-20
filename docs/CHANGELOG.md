@@ -37,14 +37,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   still show their own output while they run. See
   [reference.md](reference.md#the-full-screen-app).
 
-- **Agents taking turns, counted.** kiln runs one conversation at a
-  time, so an agent and its subagents share the server by turns. Run
-  statistics now has an Agents line once two conversations have shared
-  it: how many requests came from another conversation than the one
-  before, the time changing over took in all, and how many requests
-  had to wait for another. It is read from llama.cpp's log, which does
-  not say which app or subagent a request is from, so the line counts
-  conversations and not agents by name.
+- **Agents taking turns, counted.** Unless you set more slots (next),
+  kiln runs one conversation at a time, so an agent and its subagents
+  share the server by turns. Run statistics now has an Agents line
+  once two conversations have shared it: how many requests came from
+  another conversation than the one before, the time changing over
+  took in all, and how many requests had to wait for another. It is
+  read from llama.cpp's log, which does not say which app or subagent
+  a request is from, so the line counts conversations and not agents
+  by name.
+
+- **Subagents at once, opt-in: `kiln slots N`.** The server can run
+  up to N conversations at once, the main one and N-1 subagents, in
+  the one window it opens (`--parallel N --kv-unified`), not in N
+  parts of it. On a 5090 four subagents finished in about three
+  quarters of the time they took on one slot, and a short request
+  beside them, such as the judge's, was answered in 2 to 3 s instead
+  of 6.
+  `kiln slots` alone says what the window of the model you start has
+  room for, and `e` in `kiln tui` lists it for every model on disk:
+  kiln counts 96K tokens for the main conversation and 32K for each
+  other slot, four at most, and a model whose window has no room
+  starts with one slot whatever is set. It is kept in
+  `.kiln/config.json` and the next start uses it; `kiln slots 1` goes
+  back. OpenCode and pi are told the window less 32K for each other
+  slot, so that the subagents have room beside a full main
+  conversation: 124K of Qwen4's 228K with four slots on a 32 GB card,
+  192K with two. The Agents line shows the slots and the most
+  requests that have run at once, and with one slot, a window with
+  room for more and requests that have waited, it names the setting
+  to try. `KILN_SLOTS=N` sets it for one start. The benchmark always
+  measures one slot. See
+  [reference.md](reference.md#agents-and-subagents).
 
 - **A local judge for OpenCode's tool calls, opt-in.** With a hosted
   model a coding tool can have a second model decide which tool calls
@@ -112,6 +136,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the notes first lose what a mark or the name already says, and then
   Intelligence gives way. See
   [reference.md](reference.md#the-full-screen-app).
+
+- **`kiln start` gives waiting conversations more system RAM.** A
+  conversation that is not running is kept in system RAM, and
+  llama.cpp keeps 8 GiB of them, oldest dropped first. A long main
+  conversation and its subagents do not fit in that, and the one
+  dropped is the main conversation, which is then read again from its
+  first token. On a 5090, four subagents beside Muse Glimmer's 100K
+  main conversation took 83 s, 28 s of it reading the main
+  conversation again, and 61 s when it was kept. Every start now
+  passes `--cache-ram` with half of system RAM less 4 GiB, 24 GiB at
+  most, where that is more than llama.cpp's own (over 24 GB of RAM).
+  It costs system RAM: it is a limit, not taken at the start, but
+  subagents fill it, and after six minutes of four the server held 25
+  to 31 GB on a 52 GB machine, against 12 GB before. Not on macOS,
+  where the weights share that memory. `KILN_CACHE_RAM=0` goes back to
+  llama.cpp's 8 GiB, and any other number sets it in MiB. See
+  [NOTES.md](NOTES.md#slots-and-the-ram-cache).
 
 - **The Python moved into a package, `kiln/`.** It has three layers:
   `kiln/core/` for what serving a model needs, `kiln/backends/` for

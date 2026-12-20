@@ -60,7 +60,8 @@ import urllib.error
 import urllib.request
 
 sys.dont_write_bytecode = True
-from kiln.core import features, platform, server, util  # noqa: E402
+from kiln.core import config, features, platform  # noqa: E402
+from kiln.core import server, util  # noqa: E402
 from kiln.core.paths import ENTRY, ROOT, STATE_DIR  # noqa: E402
 from kiln.features import judge_core  # noqa: E402
 
@@ -81,9 +82,13 @@ MODE = "chat"
 EFFORT = "low"
 # Under the plugin's own 30 s, so a slow model reaches the user as the
 # judge's "ask", with its reason, rather than as a judge that vanished.
-# Long, because the judge shares the server with the agents it judges:
-# with two of them writing, an answer took 6 s on one slot (measured),
-# and waiting is cheaper than stopping for a person.
+# Long, because the judge shares the server with the agents it judges,
+# and waiting is cheaper than stopping for a person. Measured with two
+# subagents writing, on one slot: 6 s behind replies of 256 tokens and
+# 36 s, which is past this, behind replies of 2,048. On four shared
+# slots (kiln slots) 2 to 3 s and 2 s, and with four subagents on
+# them, one more than kiln suggests, up to 15 s. docs/NOTES.md,
+# "Slots and the RAM cache".
 MODEL_TIMEOUT = 28.0
 START_WAIT = 10.0
 # The log is set aside as judge.log.1 once it is this large, at the next
@@ -527,6 +532,12 @@ def cmd_status():
                   "its plugin.")
         else:
             print(" OpenCode has no kiln provider: `kiln opencode` first.")
+    if config.slots() == 1:
+        # Measured: docs/NOTES.md, "Slots and the RAM cache".
+        print(" kiln slots is 1: beside subagents, a tool call waits "
+              "behind whatever")
+        print(" one of them is writing. `kiln slots` says what your "
+              "window has room for.")
     print(" Decisions are logged in %s" % LOG)
     print()
     return 0
@@ -581,7 +592,10 @@ FEATURE = features.Feature(
     on_note=("The next kiln start runs it beside the model. With a server "
              "already up: kiln judge start",
              "OpenCode asks it once kiln opencode has connected OpenCode "
-             "and OpenCode has been restarted."))
+             "and OpenCode has been restarted.",
+             "With subagents, give the server more than one slot (kiln "
+             "slots): on one, a tool call waits behind whatever a subagent "
+             "is writing."))
 
 
 if __name__ == "__main__":

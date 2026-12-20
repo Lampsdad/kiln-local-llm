@@ -486,7 +486,8 @@ class StartOrder(unittest.TestCase):
         "lib_variants.sh": 'V_LABEL=fake; V_ID=fake\n'
                            '. "$SCRIPT_DIR/lib_python.sh"\n',
         "lib_select.sh": 'MODEL=models/fake.gguf; V_ALIAS=fake\n'
-                         'kiln_model_args() { :; }\n',
+                         'kiln_model_args() { :; }\n'
+                         'kiln_slot_args() { :; }\n',
         "lib_api_key.sh": 'API_KEY_FILE=/dev/null; API_KEY=fake\n',
         "lib_tunnel.sh": 'kiln_stop_tunnel() { echo "stop tunnel" >> events; }\n'
                          'kiln_tunnel_pids() { :; }\n',
@@ -697,6 +698,139 @@ class MtpProbe(Sandbox):
         r = self.probe("usage: llama-server [options]\n" + "  --flag  padding\n" * 4000)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("MTP speculative decoding: unavailable", r.stdout)
+
+    # kiln slots: kiln_slot_args, and the rows it reads.
+    SLOT_HELP = ("usage: llama-server [options]\n"
+                 "-kvu,  --kv-unified, -no-kvu, --no-kv-unified\n"
+                 "-cram, --cache-ram N   set the maximum cache size in MiB\n"
+                 + "  --flag  padding\n" * 4000)
+
+    def slot_args(self, help_text, set_vars="", **env):
+        """(what kiln_slot_args says, SLOT_ARGS) for a build with that
+        help, with set_vars run after lib_select.sh has been read."""
+        with open(os.path.join(self.tmp, "help.txt"), "w") as fh:
+            fh.write(help_text)
+        binary = self.script("bin", 'cat "%s"' % os.path.join(self.tmp, "help.txt"))
+        env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
+                    "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
+                    "V_QUANTS": "", "V_MTP_FILES": "", "V_MMPROJ_FILES": ""}, **env)
+        cmd = ('set -euo pipefail; . "$1" >/dev/null; %s kiln_slot_args "$2"; '
+               'printf "%%s\\n" "${SLOT_ARGS[*]}" "${FIT_ARGS[*]}"' % set_vars)
+        r = subprocess.run(["bash", "-c", cmd, "-", SELECT, binary], cwd=self.tmp,
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        return lines[:-2], lines[-2], lines[-1]
+
+    def test_one_slot_unless_kiln_slots_says_more(self):
+        self.assertEqual(self.slot_args(self.SLOT_HELP),
+                         ([], "--parallel 1", "--fit on"))
+        # No help is read for it: a build that cannot print one starts.
+        self.assertEqual(self.slot_args("", "SLOTS=1;")[1], "--parallel 1")
+
+    def test_more_slots_share_the_one_window(self):
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=4; SLOTS_SUGGESTED=4; CTX=225280; "
+                            "SESSION_CTX=126976;")
+        self.assertEqual(args, "--parallel 4 --kv-unified "
+                               "--slot-prompt-similarity 0.5")
+        self.assertEqual(said, ["Slots: 4, sharing one window (a client is "
+                                "told 124K)"])
+        # --fit on: llama.cpp sizes the window, and kiln has no figure.
+        said, args, _ = self.slot_args(self.SLOT_HELP, "SLOTS=2;")
+        self.assertEqual((said, args), (
+            ["Slots: 2, sharing one window"],
+            "--parallel 2 --kv-unified --slot-prompt-similarity 0.5"))
+
+    def test_a_build_that_cannot_share_the_window_starts_with_one(self):
+        # Plain --parallel N would cut the window into N parts.
+        said, args, _ = self.slot_args(
+            "usage: llama-server [options]\n  --parallel N\n", "SLOTS=4;")
+        self.assertEqual(args, "--parallel 1")
+        self.assertEqual(said, [
+            "[WARN] this llama.cpp cannot share one window between slots",
+            "       (no --kv-unified), so the server starts with one.",
+            "       For the newest build: kiln update"])
+
+    def test_more_slots_than_the_window_has_room_for_are_said(self):
+        # KILN_SLOTS=4, which a start takes as it is.
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=4; SLOTS_SET=4; SLOTS_SUGGESTED=1; "
+                            "CTX=114688; SESSION_CTX=57344;")
+        self.assertEqual(args.split()[:2], ["--parallel", "4"])
+        self.assertEqual(said, [
+            "Slots: 4, sharing one window (a client is told 56K)",
+            "[note] kiln suggests 1 for a 112K window."])
+
+    def test_fewer_slots_than_were_set_say_why(self):
+        # kiln slots 4, and a window with room for two, or for one.
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=2; SLOTS_SET=4; SLOTS_SUGGESTED=2; "
+                            "CTX=155648; SESSION_CTX=122880;")
+        self.assertEqual(args.split()[:2], ["--parallel", "2"])
+        self.assertEqual(said, [
+            "Slots: 2, sharing one window (a client is told 120K)",
+            "Slots: 2 of the 4 set (kiln slots): this 152K window has "
+            "room for 2"])
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=1; SLOTS_SET=4; CTX=114688;")
+        self.assertEqual((said, args), (
+            ["Slots: 1 of the 4 set (kiln slots): this 112K window has "
+             "room for 1"], "--parallel 1"))
+        # No card to size a window for: llama.cpp sizes it.
+        said, args, _ = self.slot_args(self.SLOT_HELP,
+                                       "SLOTS=1; SLOTS_SET=4; CTX=0;")
+        self.assertEqual((said, args), (
+            ["Slots: 1 of the 4 set (kiln slots): kiln could not size "
+             "this window"], "--parallel 1"))
+        # A build that cannot share says that, and not this as well.
+        said, _, _ = self.slot_args("usage: llama-server\n",
+                                    "SLOTS=2; SLOTS_SET=4; CTX=155648;")
+        self.assertEqual(len(said), 3)
+        self.assertIn("[WARN]", said[0])
+
+    def test_the_ram_cache_is_passed_where_the_build_takes_it(self):
+        for slots, lead in ((1, "--parallel 1"),
+                            (4, "--parallel 4 --kv-unified "
+                                "--slot-prompt-similarity 0.5")):
+            with self.subTest(slots=slots):
+                _, args, _ = self.slot_args(
+                    self.SLOT_HELP, "SLOTS=%d; CACHE_RAM=24576;" % slots)
+                self.assertEqual(args, lead + " --cache-ram 24576")
+        _, args, _ = self.slot_args("usage: llama-server [options]\n",
+                                    "CACHE_RAM=24576;")
+        self.assertEqual(args, "--parallel 1")
+
+    def test_a_start_reads_its_slots_from_the_sizing(self):
+        # The whole of it: kiln slots (here, for one start), the card,
+        # hardware --size-model, lib_select.sh, kiln_slot_args.
+        os.makedirs(os.path.join(self.tmp, "models"))
+        split = "-00001-of-00003"
+        sizes = {"-00001-of-00003": 10948032, "-00002-of-00003": 27989660224,
+                 "-00003-of-00003": 4897230240}
+        for part, size in sizes.items():
+            with open(os.path.join(self.tmp, "models", "Qwen4-35B-A3B-Q4_K"
+                                   + part + ".gguf"), "wb") as fh:
+                fh.truncate(size)
+        smi = self.script("nvidia-smi", "echo '32607, NVIDIA GeForce RTX 5090'")
+        env = {"PATH": os.path.dirname(smi) + os.pathsep
+                       + os.environ.get("PATH", "/usr/bin:/bin"),
+               "V_PREFIX": "Qwen4-35B-A3B", "V_ID": "qwen4-35b",
+               "V_QUANTS": "Q4_K", "V_SPLIT": split, "KILN_BACKEND": "cuda",
+               "KILN_CACHE_RAM": "24576"}
+        _, one, fit_one = self.slot_args(self.SLOT_HELP, KILN_SLOTS="1", **env)
+        said, four, fit_four = self.slot_args(self.SLOT_HELP, KILN_SLOTS="4",
+                                              **env)
+        self.assertEqual(one, "--parallel 1 --cache-ram 24576")
+        self.assertEqual(four, "--parallel 4 --kv-unified "
+                               "--slot-prompt-similarity 0.5 --cache-ram 24576")
+        whole, ctx = int(fit_one.split()[1]), int(fit_four.split()[1])
+        self.assertEqual((fit_one.split()[0], fit_four.split()[0]),
+                         ("--ctx-size", "--ctx-size"))
+        # Each slot past the first takes a little off the card.
+        self.assertTrue(whole - 32768 < ctx < whole, (whole, ctx))
+        self.assertEqual(said, ["Slots: 4, sharing one window (a client is "
+                                "told %dK)" % ((ctx - 3 * 32768) // 1024)])
 
     def test_missing_weights_name_a_quant_the_family_has(self):
         # Inkling has no UD-Q5_K_XL, so the "not found" path must not

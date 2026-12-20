@@ -113,12 +113,21 @@ REC_FAMILY=""
 REC_QUANT=""
 REC_CTX=0
 TIER_LABEL=""
+# Slots (kiln slots N) and the RAM the waiting conversations may use:
+# kiln_slot_args, below.
+SLOTS=1
+SLOTS_SET=1
+SLOTS_SUGGESTED=1
+SESSION_CTX=0
+CACHE_RAM=""
 
 if [ -n "$_sel_py" ] && [ -f "$_sel_entry" ] && [ -f "$MODEL" ]; then
     kiln_read_kv CTX TIER_LABEL REC_SAME REC_FAMILY REC_QUANT REC_CTX \
+                 SLOTS SLOTS_SET SLOTS_SUGGESTED SESSION_CTX CACHE_RAM \
         < <("$_sel_py" "$_sel_entry" hardware --size-model "$MODEL" \
                 --mtp "$MTP" --mmproj "$MMPROJ" 2>/dev/null || true)
 fi
+case "$SLOTS" in ''|*[!0-9]*) SLOTS=1 ;; esac
 
 if [ "${CTX:-0}" -gt 0 ] 2>/dev/null; then
     FIT_ARGS=(--ctx-size "$CTX")
@@ -162,6 +171,21 @@ if [ "${V_UNCENSORED:-0}" = "1" ]; then
     echo "  evaluation. Keep the tunnel's API key to yourself."
 fi
 echo
+
+# ── kiln_bin_help BINARY ────────────────────────────────────
+# Reads the build's --help into KILN_BIN_HELP, once: what it can do
+# is asked of the help, not guessed from its number.
+#
+# The help is read whole, not piped into grep -q: grep quits at the
+# first match, and llama-server's SIGPIPE for the rest of its help
+# then fails the pipeline under pipefail, which turns MTP off with
+# no word about why. A smaller pipe buffer makes that likely.
+KILN_BIN_HELP=""
+kiln_bin_help() {
+    if [ -z "$KILN_BIN_HELP" ]; then
+        KILN_BIN_HELP="$("$1" --help 2>&1 || true)"
+    fi
+}
 
 # ── kiln_model_args BINARY ──────────────────────────────────
 # Fills EXTRA with the flags that depend on the family: sampling,
@@ -211,14 +235,11 @@ kiln_model_args() {
     if [ -n "${V_UBATCH:-}" ]; then
         EXTRA+=(--ubatch-size "$V_UBATCH")
     fi
-    # The help is read whole, not piped into grep -q: grep quits at the
-    # first match, and llama-server's SIGPIPE for the rest of its help
-    # then fails the pipeline under pipefail, which turns MTP off with
-    # no word about why. A smaller pipe buffer makes that likely.
     local bin_help="" mtp_ok=0
     local spec_type="${V_SPEC_TYPE:-draft-mtp}" draft="${V_DRAFT_NAME:-MTP}"
     if [ -n "$MTP" ]; then
-        bin_help="$("$bin" --help 2>&1 || true)"
+        kiln_bin_help "$bin"
+        bin_help="$KILN_BIN_HELP"
         case "$bin_help" in *"$spec_type"*) mtp_ok=1 ;; esac
     fi
     if [ "$mtp_ok" = 1 ]; then
@@ -256,6 +277,73 @@ kiln_model_args() {
     if [ -n "$MMPROJ" ]; then
         EXTRA+=(--mmproj "$MMPROJ")
         echo "Vision: enabled"
+    fi
+}
+
+# ── kiln_slot_args BINARY ───────────────────────────────────
+# Fills SLOT_ARGS: how many conversations the server holds at once,
+# and how much system RAM the ones that are waiting may use. What was
+# measured is in docs/NOTES.md ("Slots and the RAM cache").
+#
+# One slot unless `kiln slots N` says more. With more, --kv-unified
+# has them share the one window --ctx-size opened, where plain
+# --parallel N would cut it into N parts. A build without the flag
+# starts with one slot and says so.
+#
+# SLOTS is what this start opens: as many as were asked for
+# (SLOTS_SET) and the window has room for (SLOTS_SUGGESTED), which
+# kiln/core/hardware.py works out (slots_open). KILN_SLOTS=N opens N
+# whatever the window.
+#
+# --slot-prompt-similarity 0.5: a request takes over a slot that
+# already holds half of its prompt, and the one idle longest
+# otherwise. llama.cpp's own is a tenth, which the system prompt a
+# subagent shares with the conversation that started it can meet, and
+# the subagent then takes that conversation's slot.
+#
+# --cache-ram: llama.cpp's own 8 GiB does not hold a long conversation
+# and its subagents, and the one it throws out is read again from its
+# first token. kiln/core/hardware.py sizes it from system RAM
+# (cache_ram_mib); empty leaves llama.cpp's own.
+kiln_slot_args() {
+    local bin="$1" told=""
+    SLOT_ARGS=(--parallel 1)
+    if [ "$SLOTS" -gt 1 ]; then
+        kiln_bin_help "$bin"
+        case "$KILN_BIN_HELP" in
+            *--kv-unified*)
+                SLOT_ARGS=(--parallel "$SLOTS" --kv-unified
+                           --slot-prompt-similarity 0.5)
+                if [ "${SESSION_CTX:-0}" -gt 0 ] 2>/dev/null; then
+                    told=" (a client is told $((SESSION_CTX / 1024))K)"
+                fi
+                echo "Slots: $SLOTS, sharing one window$told"
+                # KILN_SLOTS. More conversations than the window has
+                # room for make llama.cpp stop one and read it again.
+                if [ "$SLOTS" -gt "${SLOTS_SUGGESTED:-1}" ] 2>/dev/null &&
+                   [ "${CTX:-0}" -gt 0 ] 2>/dev/null; then
+                    echo "[note] kiln suggests ${SLOTS_SUGGESTED} for a $((CTX / 1024))K window."
+                fi ;;
+            *)
+                echo "[WARN] this llama.cpp cannot share one window between slots"
+                echo "       (no --kv-unified), so the server starts with one."
+                echo "       For the newest build: kiln update"
+                SLOTS=1; SLOTS_SET=1 ;;
+        esac
+    fi
+    # Fewer than kiln slots asked for: say why.
+    if [ "${SLOTS_SET:-1}" -gt "$SLOTS" ] 2>/dev/null; then
+        if [ "${CTX:-0}" -gt 0 ] 2>/dev/null; then
+            echo "Slots: $SLOTS of the $SLOTS_SET set (kiln slots): this $((CTX / 1024))K window has room for $SLOTS"
+        else
+            echo "Slots: $SLOTS of the $SLOTS_SET set (kiln slots): kiln could not size this window"
+        fi
+    fi
+    if [ -n "$CACHE_RAM" ]; then
+        kiln_bin_help "$bin"
+        case "$KILN_BIN_HELP" in
+            *--cache-ram*) SLOT_ARGS+=(--cache-ram "$CACHE_RAM") ;;
+        esac
     fi
 }
 

@@ -1,15 +1,17 @@
 """kiln's own settings, in .kiln/config.json:
 
     {"features": {"cursor": false, "tunnel": true},
-     "default_model": "qwen4-35b"}
+     "default_model": "qwen4-35b",
+     "slots": 4}
 
-`kiln enable` and `kiln disable` write the features, and `kiln default`
+`kiln enable` and `kiln disable` write the features, `kiln default`
 (or f in kiln tui) the default model: the one `kiln start` runs when no
-model is named. With no file, an empty one or one that cannot be read,
-kiln runs on its defaults, which keep every feature on and start the
-first model on disk. A file that is there but is not a JSON object is
-named once on stderr and otherwise ignored, so a broken edit never
-stops kiln from starting.
+model is named, and `kiln slots` how many conversations the server
+runs at once. With no file, an empty one or one that cannot be read,
+kiln runs on its defaults, which keep every feature on, start the
+first model on disk and run one conversation at a time. A file that is
+there but is not a JSON object is named once on stderr and otherwise
+ignored, so a broken edit never stops kiln from starting.
 
 Keys this kiln does not know, written by a newer kiln or by hand, are
 skipped when read and kept when written. A feature's value counts only
@@ -122,6 +124,51 @@ def set_default_model(name, path=None):
         return
     else:
         del doc["default_model"]
+    write(doc, path)
+
+
+# The most slots `kiln slots` takes. kiln suggests four at most
+# (hardware.slots_for); past eight nothing has been tried.
+SLOTS_MAX = 8
+
+
+def slot_count(value):
+    """value as a slot count, or 0 when it is not one."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return n if 1 <= n <= SLOTS_MAX and str(value).strip() == str(n) else 0
+
+
+def slots(path=None):
+    """What `kiln slots N` saved: the most conversations `kiln start`
+    has the server run at once, or one. A model whose window has room
+    for fewer starts with fewer (hardware.slots_open). A value that is
+    not a whole number from 1 to SLOTS_MAX counts as not there."""
+    return slot_count(read(path).get("slots")) or 1
+
+
+def slots_forced():
+    """KILN_SLOTS, for one start: the slots it opens whatever is saved
+    and whatever the window has room for. 0 when it is not set, or is
+    not a whole number from 1 to SLOTS_MAX."""
+    return slot_count(os.environ.get("KILN_SLOTS"))
+
+
+def set_slots(n, path=None):
+    """Save n as the slot count, or with 1 take the setting out, keeping
+    everything else the file holds."""
+    path = path or PATH
+    doc = read(path)
+    if n > 1:
+        doc["slots"] = n
+    elif "slots" not in doc:
+        return
+    else:
+        del doc["slots"]
     write(doc, path)
 
 

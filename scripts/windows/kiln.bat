@@ -30,6 +30,7 @@ call "%~dp0lib_ui.bat"
 ::    kiln rm VARIANT      delete a model's files
 ::    kiln start [VARIANT]
 ::    kiln default [VARIANT|none]  the model a start picks first
+::    kiln slots [N]       conversations the server runs at once
 ::    kiln stop            stop server and tunnel
 ::    kiln key [show|rotate|set <key>]
 ::    kiln hardware        what this machine can run
@@ -70,6 +71,7 @@ if /I "%CMD%"=="rm"       goto :cmd_rm
 if /I "%CMD%"=="remove"   goto :cmd_rm
 if /I "%CMD%"=="delete"   goto :cmd_rm
 if /I "%CMD%"=="default"  goto :cmd_default_model
+if /I "%CMD%"=="slots"    goto :cmd_slots
 if /I "%CMD%"=="key"      goto :cmd_key
 if /I "%CMD%"=="update"   goto :cmd_update
 if /I "%CMD%"=="hardware" goto :cmd_hardware
@@ -594,6 +596,15 @@ if errorlevel 1 exit /b 1
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" tools default windows %2 %3
 exit /b %errorlevel%
 
+:: How many conversations the server runs at once. Kept in
+:: .kiln\config.json; start.bat reads it where it sizes the window
+:: (hardware --size-model).
+:cmd_slots
+call :need_python "to set the slots."
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" tools slots windows %2 %3
+exit /b %errorlevel%
+
 :cmd_stop
 call :step "Stopping llama-server and cloudflared"
 set "HIT=0"
@@ -848,6 +859,10 @@ echo                           larger context window ^(slower generation^)
 echo   %C_AC%default%C_0% [VARIANT^|none]  the model Enter picks in that picker; no
 echo                           argument shows it, %C_AC%none%C_0% goes back to
 echo                           kiln's own pick
+echo   %C_AC%slots%C_0% [N]               how many conversations the server runs at once,
+echo                           in one shared window, so subagents do not wait
+echo                           their turn; no argument shows it and what kiln
+echo                           suggests here, %C_AC%1%C_0% is one at a time
 echo   %C_AC%stop%C_0%                    stop the server and the tunnel
 echo   %C_AC%key%C_0%   [show^|rotate^|set] manage the API key
 echo   %C_AC%hardware%C_0%                what this GPU can run, and at what context

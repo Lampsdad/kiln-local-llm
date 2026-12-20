@@ -960,6 +960,216 @@ class Sizing(unittest.TestCase):
                                  names.index(p["quant"]) > floor, where)
 
 
+class Slots(unittest.TestCase):
+    """kiln slots: what kiln suggests for a window, what a client is
+    told of one that is shared, the RAM for the conversations that
+    wait, and the rows the start scripts read all of it from."""
+    K = 1024
+
+    def test_a_window_is_shared_once_the_main_one_keeps_its_minimum(self):
+        k = self.K
+        self.assertEqual((hardware.MIN_CTX, hardware.SLOT_CTX,
+                          hardware.SLOTS_SUGGESTED), (96 * k, 32 * k, 4))
+        for ctx, want in ((0, 1), (16 * k, 1), (96 * k, 1), (112 * k, 1),
+                          (128 * k, 2), (159 * k, 2), (160 * k, 3),
+                          (191 * k, 3), (192 * k, 4), (256 * k, 4),
+                          (1024 * k, 4)):
+            with self.subTest(ctx=ctx):
+                self.assertEqual(hardware.slots_for(ctx), want)
+
+    def test_a_client_is_told_the_window_less_the_others_share(self):
+        k = self.K
+        for ctx, slots, want in ((228 * k, 1, 228 * k), (228 * k, 2, 196 * k),
+                                 (220 * k, 4, 124 * k), (960 * k, 4, 864 * k),
+                                 # Too small to share: never under half.
+                                 (64 * k, 4, 32 * k), (112 * k, 2, 80 * k),
+                                 (0, 4, 0), (0, 1, 0)):
+            with self.subTest(ctx=ctx, slots=slots):
+                self.assertEqual(hardware.session_ctx(ctx, slots), want)
+
+    def test_what_kiln_suggests_leaves_the_main_one_its_minimum(self):
+        for ctx in range(hardware.MIN_CTX, 1100 * self.K, 4096):
+            told = hardware.session_ctx(ctx, hardware.slots_for(ctx))
+            self.assertGreaterEqual(told, hardware.MIN_CTX, ctx)
+
+    def test_the_slots_table_in_the_docs_is_what_kiln_suggests(self):
+        # docs/reference.md, "Agents and subagents": for each model and
+        # card, the window kiln plans and the slots it suggests for it.
+        # docs/NOTES.md has the same rows with the quant.
+        docs = {}
+        for name in ("reference.md", "NOTES.md"):
+            with open(os.path.join(ROOT, "docs", name),
+                      encoding="utf-8") as fh:
+                docs[name] = fh.read()
+        for fam_id, fam in hardware.MODELS.items():
+            plain, quants = [], []
+            for vram, _ in hardware.TABLE_CARDS:
+                plan = hardware.recommend(vram, fam_id)
+                if not plan or not plan.get("ctx"):
+                    plain.append("-")
+                    quants.append("-")
+                    continue
+                k, n = plan["ctx"] // 1024, hardware.slots_for(plan["ctx"])
+                plain.append("%dK \u00b7 **%d**" % (k, n))
+                quants.append("%dK `%s` **%d**" % (k, plan["quant"], n))
+            with self.subTest(family=fam_id):
+                self.assertIn("| %s | %s |" % (fam["label"],
+                                               " | ".join(plain)),
+                              docs["reference.md"])
+                self.assertIn("| %s | %s |" % (fam["label"],
+                                               " | ".join(quants)),
+                              docs["NOTES.md"])
+
+    def test_the_ram_cache_is_half_of_ram_less_some_and_capped(self):
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(hardware.sys, "platform", "linux"):
+            os.environ.pop("KILN_CACHE_RAM", None)
+            for ram, want in ((0, 0), (16384, 0), (24576, 0), (32768, 12288),
+                              (49152, 20480), (65536, 24576),
+                              (262144, 24576)):
+                with self.subTest(ram=ram):
+                    self.assertEqual(hardware.cache_ram_mib(ram), want)
+            # Read from the machine when none is given.
+            with mock.patch.object(hardware, "detect_ram_mib",
+                                   lambda: 32768):
+                self.assertEqual(hardware.cache_ram_mib(), 12288)
+            # The weights may live in the same memory: on a Mac, and
+            # where kiln sized no window for a card.
+            self.assertEqual(hardware.cache_ram_mib(65536, on_card=False), 0)
+            with mock.patch.object(hardware.sys, "platform", "darwin"):
+                self.assertEqual(hardware.cache_ram_mib(65536), 0)
+
+    def test_kiln_cache_ram_sets_it_outright(self):
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(hardware.sys, "platform", "darwin"):
+            for text, want in (("24576", 24576), (" 4096 ", 4096),
+                               ("49152", 49152), ("0", 0), ("-5", 0)):
+                os.environ["KILN_CACHE_RAM"] = text
+                self.assertEqual(hardware.cache_ram_mib(65536), want, text)
+                self.assertEqual(
+                    hardware.cache_ram_mib(65536, on_card=False), want)
+        with mock.patch.dict(os.environ, {"KILN_CACHE_RAM": "lots"}), \
+                mock.patch.object(hardware.sys, "platform", "linux"):
+            self.assertEqual(hardware.cache_ram_mib(65536), 24576)
+
+    def size(self, tmp, **env):
+        """--size-model's rows for Qwen4 Q4_K on a 32 GB card."""
+        fam = M["qwen4-35b"]
+        names = sorted(hardware.weights_files(fam, "Q4_K"))
+        for name in names[1:]:
+            sized(os.path.join(tmp, name), 0)
+        path = os.path.join(tmp, names[0])
+        sized(path, dict(fam["quants"])["Q4_K"])
+        with mock.patch.dict(os.environ, env):
+            return keys(["--size-model", path, "--vram", str(CARD_32)])
+
+    def test_one_slot_is_the_whole_window_and_says_what_would_share(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = self.size(tmp, KILN_CACHE_RAM="24576", KILN_SLOTS="")
+        ctx = int(got["CTX"])
+        self.assertEqual(hardware.slots_for(ctx), 4)
+        self.assertEqual((got["SLOTS"], got["SLOTS_SUGGESTED"],
+                          got["SESSION_CTX"], got["CACHE_RAM"]),
+                         ("1", "4", str(ctx), "24576"))
+
+    def test_more_slots_cost_a_little_window_and_tell_a_client_less(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = self.size(tmp, KILN_CACHE_RAM="0", KILN_SLOTS="1")
+            four = self.size(tmp, KILN_CACHE_RAM="0", KILN_SLOTS="4")
+        whole, ctx = int(one["CTX"]), int(four["CTX"])
+        fam = M["qwen4-35b"]
+        self.assertEqual(ctx, hardware.fam_context(
+            fam, CARD_32 - 3 * hardware.SLOT_MIB, int(four["WEIGHTS_MIB"])))
+        self.assertLess(ctx, whole)
+        self.assertGreater(ctx, whole - 32 * self.K)
+        self.assertEqual((four["SLOTS"], four["SLOTS_SUGGESTED"]), ("4", "4"))
+        self.assertEqual(int(four["SESSION_CTX"]),
+                         ctx - 3 * hardware.SLOT_CTX)
+        # No --cache-ram: the row is there and empty, so start.bat's
+        # `set` clears the variable.
+        self.assertEqual((one["CACHE_RAM"], four["CACHE_RAM"]), ("", ""))
+
+    def test_no_window_sized_for_a_card_leaves_the_ram_cache_alone(self):
+        # Weights that do not fit: no window, and llama.cpp may keep
+        # some of the model in system RAM.
+        fam = M["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(hardware.sys, "platform", "linux"), \
+                mock.patch.object(hardware, "detect_ram_mib", lambda: 65536):
+            os.environ.pop("KILN_CACHE_RAM", None)
+            os.environ.pop("KILN_SLOTS", None)
+            names = sorted(hardware.weights_files(fam, "Q4_K"))
+            for name in names[1:]:
+                sized(os.path.join(tmp, name), 0)
+            path = os.path.join(tmp, names[0])
+            sized(path, dict(fam["quants"])["Q4_K"])
+            got = keys(["--size-model", path, "--vram", str(CARD_32)])
+            self.assertEqual(got["CACHE_RAM"], "24576")
+            got = keys(["--size-model", path, "--vram", str(CARD_16)])
+            self.assertEqual((got["CTX"], got["CACHE_RAM"]), ("0", ""))
+
+    def test_a_saved_setting_is_what_a_start_reads(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")):
+            hardware.config.set_slots(2)
+            got = self.size(tmp, KILN_SLOTS="")
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"]), ("2", "2"))
+            got = self.size(tmp, KILN_SLOTS="3")
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"]), ("3", "3"))
+
+    def test_a_start_opens_no_more_slots_than_its_window_has_room_for(self):
+        k = self.K
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("KILN_SLOTS", None)
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+            hardware.config.set_slots(4)
+            for whole, want in ((0, 1), (112 * k, 1), (152 * k, 2),
+                                (176 * k, 3), (228 * k, 4), (1024 * k, 4)):
+                with self.subTest(whole=whole):
+                    self.assertEqual(hardware.slots_open(whole), want)
+            hardware.config.set_slots(2)
+            self.assertEqual(hardware.slots_open(1024 * k), 2)
+            # For one start, as it is: more than there is room for too.
+            os.environ["KILN_SLOTS"] = "4"
+            self.assertEqual(hardware.slots_open(112 * k), 4)
+            os.environ["KILN_SLOTS"] = "1"
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+
+    def test_a_small_window_keeps_one_slot_and_says_what_was_set(self):
+        # The 27B's 112K window on a 32 GB card has no room to share.
+        fam = M["base"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_CACHE_RAM": "0"}):
+            os.environ.pop("KILN_SLOTS", None)
+            hardware.config.set_slots(4)
+            path = os.path.join(tmp, hardware.weights_file(fam, "UD-Q5_K_XL"))
+            sized(path, dict(fam["quants"])["UD-Q5_K_XL"])
+            head = os.path.join(tmp, "head.gguf")
+            sized(head, fam["mtp_heads"]["q8_0"].bytes)
+            eyes = os.path.join(tmp, "eyes.gguf")
+            sized(eyes, fam["mmproj"]["f16"].bytes)
+            argv = ["--size-model", path, "--mtp", head, "--mmproj", eyes,
+                    "--vram", str(CARD_32)]
+            got = keys(argv)
+            ctx = int(got["CTX"])
+            self.assertEqual(ctx, 114688)
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"],
+                              got["SLOTS_SUGGESTED"], got["SESSION_CTX"]),
+                             ("1", "4", "1", str(ctx)))
+            os.environ["KILN_SLOTS"] = "4"
+            got = keys(argv)
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"],
+                              got["SLOTS_SUGGESTED"]), ("4", "4", "1"))
+            self.assertLess(int(got["CTX"]), ctx)
+
+
 class Quants(unittest.TestCase):
     def test_the_menu_default_is_the_quant_recommend_picks(self):
         # The Windows download menu marks one row as the default. Pinned to a family

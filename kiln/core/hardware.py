@@ -1534,6 +1534,107 @@ def fam_context(fam, vram_mib, weights_mib, mtp_mib=0, mmproj_mib=0,
                        fam["draft_mib"], fam["draft_ctx_bytes"])
 
 
+# ---------------------------------------------------------------
+#  Slots: conversations at once, and where the others wait
+# ---------------------------------------------------------------
+# `kiln start` gives the server one slot unless `kiln slots N` says
+# more (config.slots). With more, the start scripts pass
+#
+#     --parallel N --kv-unified --slot-prompt-similarity 0.5
+#
+# so the slots share the one window --ctx-size opened: nothing is cut
+# into N parts, and a conversation that runs alone has all of it. What
+# was measured, on the RTX 5090 at b13494, is in docs/NOTES.md ("Slots
+# and the RAM cache"); the numbers below come from there.
+#
+# SLOT_MIB: the VRAM a slot past the first costs. Four shared slots
+# loaded 205 MiB (Qwen4-35B-A3B) and 276 MiB (Muse Glimmer) over one, so
+# 70 to 90 each. Taken off the card before the window is sized.
+SLOT_MIB = 96
+# SLOT_CTX: the tokens counted for each conversation beside the main
+# one. A subagent's own conversation was 12K to 25K tokens in the
+# OpenCode sessions looked at; this leaves it room to grow.
+SLOT_CTX = 32768
+# The most slots kiln suggests: as far as was measured, and what
+# llama.cpp opens by itself with --parallel -1. Each slot adds less
+# than the one before, because one GPU writes for several conversations
+# little faster in all than for one.
+SLOTS_SUGGESTED = 4
+# llama.cpp keeps a conversation that has lost its slot in system RAM,
+# up to --cache-ram, and throws the oldest out first: the main
+# conversation, while its subagents work. Its own 8192 MiB did not hold
+# Muse Glimmer's 100K main conversation and four subagents of 12K: it
+# was read again, 28 s of an 83 s run, where with 22006 MiB it came
+# back in 1.2 s and the run took 61 s (one slot). A 380K conversation
+# took 151 s to read again. The cost is system RAM, and the cache
+# fills: after six minutes of that the server held 25 to 31 GB, against
+# 12 GB at llama.cpp's limit. 24576 is the most kiln asks for: more has
+# not been tried, and nothing here needed it.
+CACHE_RAM_LLAMA = 8192
+CACHE_RAM_MAX = 24576
+CACHE_RAM_SPARE = 4096
+
+
+def slots_for(ctx):
+    """The slots kiln suggests for a window of ctx tokens: one for the
+    main conversation, which keeps the window kiln sizes for (MIN_CTX),
+    and one for each SLOT_CTX there is beside it, SLOTS_SUGGESTED at
+    most. One when the window has no room to share.
+
+    Shared slots that hold more than the window make llama.cpp pause a
+    request and read it again later: 150K and four 25K conversations in
+    Qwen4's 233K window took 190 s on four slots, and 98 s taking turns
+    on one. So a small window is better left whole."""
+    if ctx <= 0:
+        return 1
+    return max(1, min(SLOTS_SUGGESTED, 1 + (ctx - MIN_CTX) // SLOT_CTX))
+
+
+def slots_open(whole):
+    """The slots a start opens for a model whose window, opened with one
+    slot, is `whole` tokens: as many as `kiln slots N` allows and no
+    more than the window has room for (slots_for), so that one setting
+    suits a model with a small window too. KILN_SLOTS is for one start,
+    and is taken as it is."""
+    return config.slots_forced() or min(config.slots(), slots_for(whole))
+
+
+def session_ctx(ctx, slots):
+    """The window a client is told one conversation has, when slots
+    share ctx tokens: the whole of it less SLOT_CTX for each other slot,
+    so a main conversation that fills its share leaves the subagents
+    theirs. Never under half, which only a window too small to share
+    comes to. With one slot it is the window."""
+    if slots <= 1 or ctx <= 0:
+        return ctx
+    return max(ctx - (slots - 1) * SLOT_CTX, ctx // 2)
+
+
+def cache_ram_mib(ram_mib=None, on_card=True):
+    """What `kiln start` passes as --cache-ram, in MiB, or 0 to leave
+    llama.cpp's own 8 GiB: half of system RAM less CACHE_RAM_SPARE for
+    everything else, CACHE_RAM_MAX at most. It is a limit, used as
+    conversations are put away, and not taken at the start.
+
+    0 too where that is no more than llama.cpp's, where RAM cannot be
+    read, and where the model's weights may live in the same memory:
+    on macOS, and with on_card false, which is a start whose window
+    kiln could not size for a card. KILN_CACHE_RAM sets it outright
+    (0: llama.cpp's own)."""
+    env = os.environ.get("KILN_CACHE_RAM", "").strip()
+    if env:
+        try:
+            return max(0, int(env))
+        except ValueError:
+            pass
+    if sys.platform == "darwin" or not on_card:
+        return 0
+    if ram_mib is None:
+        ram_mib = detect_ram_mib()
+    want = min(ram_mib // 2 - CACHE_RAM_SPARE, CACHE_RAM_MAX)
+    return want if want > CACHE_RAM_LLAMA else 0
+
+
 def gpu_mib(fam, quant, nbytes):
     """MiB of a weights file that ends up on the GPU: all of it, except
     what the family keeps in system RAM (E4B's per-layer embeddings)."""
@@ -1966,7 +2067,13 @@ def cmd_size_model(args):
     mtp_mib = mib(os.path.getsize(args.mtp)) if args.mtp and os.path.isfile(args.mtp) else 0
     mm_mib = mib(os.path.getsize(args.mmproj)) if args.mmproj and os.path.isfile(args.mmproj) else 0
 
-    ctx = fam_context(fam, vram, weights, mtp_mib, mm_mib)
+    # The window with one slot, which is what says how many slots there
+    # is room for, and the window this start opens: each slot past the
+    # first takes its SLOT_MIB off the card first.
+    whole = fam_context(fam, vram, weights, mtp_mib, mm_mib)
+    slots = slots_open(whole)
+    ctx = whole if slots == 1 else fam_context(
+        fam, max(0, vram - SLOT_MIB * (slots - 1)), weights, mtp_mib, mm_mib)
 
     rows = [
         ("PROBED", 1 if vram else 0),
@@ -1976,6 +2083,15 @@ def cmd_size_model(args):
         ("WEIGHTS_MIB", weights),
         ("FAMILY", fam_id),
         ("TIER_LABEL", tier_for(vram)[1]),
+        # --parallel; what kiln slots (or KILN_SLOTS) asked for, which
+        # is more where the window has no room for it; the slots kiln
+        # suggests for this window; the window a client is told one
+        # conversation has; and --cache-ram ("": llama.cpp's own).
+        ("SLOTS", slots),
+        ("SLOTS_SET", config.slots_forced() or config.slots()),
+        ("SLOTS_SUGGESTED", slots_for(whole)),
+        ("SESSION_CTX", session_ctx(ctx, slots)),
+        ("CACHE_RAM", cache_ram_mib(on_card=ctx > 0) or ""),
     ]
 
     # Would this machine have chosen a different QUANT of the same

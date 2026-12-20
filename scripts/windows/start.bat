@@ -194,6 +194,13 @@ set REC_SAME=1
 set REC_FAMILY=
 set REC_QUANT=
 set REC_CTX=0
+:: Slots (kiln slots N) and the RAM the waiting conversations may
+:: use: the slots block after :sized.
+set "SLOTS=1"
+set "SLOTS_SET=1"
+set "SLOTS_SUGGESTED=1"
+set "SESSION_CTX=0"
+set "CACHE_RAM="
 
 call "%~dp0lib_python.bat"
 set "HW_KEYS="
@@ -244,6 +251,8 @@ if %CTX% LSS 16384 (
 )
 :sized
 
+call :slot_args
+
 :: ---- tunnel authentication ----
 :: The quick-tunnel URL is public. Cursor makes you enter an API
 :: key anyway, so requiring one costs nothing and stops strangers
@@ -260,6 +269,14 @@ echo  %V_LABEL%
 echo ------------------------------------------------------------
 echo   weights : %MODEL%
 if "%CTX%"=="0" (echo   context : sized by llama.cpp ^(--fit on^)) else (echo   context : %CTX%  ^(sized to %VRAM_MIB% MiB VRAM^))
+if %SLOTS% GTR 1 (
+    set /a SESSION_K=SESSION_CTX/1024
+    if "%SESSION_CTX%"=="0" (echo   slots   : %SLOTS%  ^(one window shared^)) else (echo   slots   : %SLOTS%  ^(one window shared; a client is told !SESSION_K!K^))
+)
+:: Fewer than kiln slots asked for: say why.
+if %SLOTS_SET% GTR %SLOTS% (
+    if "%PROBED%"=="0" (echo   slots   : %SLOTS% of the %SLOTS_SET% set  ^(kiln could not size this window^)) else (echo   slots   : %SLOTS% of the %SLOTS_SET% set  ^(this window has room for %SLOTS%^))
+)
 if defined TIER_LABEL echo   hardware: %TIER_LABEL%
 if not "%CORES%"=="0" echo   threads : %CORES%  ^(physical cores^)
 :: The draft model's own name, padded to the column: MTP, or DFlash.
@@ -281,6 +298,13 @@ if "%REC_SAME%"=="0" if defined REC_QUANT (
     echo.
     echo  [note] for this GPU kiln would pick %REC_FAMILY% %REC_QUANT%
     echo         at !REC_KCTX!K context. To switch:  kiln get %REC_FAMILY%
+)
+:: KILN_SLOTS. More conversations than the window has room for make
+:: llama.cpp stop one and read it again later.
+if %SLOTS% GTR %SLOTS_SUGGESTED% if not "%CTX%"=="0" (
+    set /a CTX_K=CTX/1024
+    echo.
+    echo  [note] kiln suggests %SLOTS_SUGGESTED% for a !CTX_K!K window.
 )
 if "%V_UNCENSORED%"=="1" (
     echo.
@@ -318,10 +342,28 @@ del "%CF_LOG%" >nul 2>&1
 ::                     error along the sequence, so cheap KV precision
 ::                     hurts more on this architecture than on a
 ::                     standard transformer.
-::  -np 1              ONE server slot. With the default (-1 = auto)
-::                     llama.cpp splits the KV cache across slots and
-::                     each request gets ctx/N. Single-user Cursor use
-::                     wants the whole window in one slot.
+::  -np 1              ONE server slot, unless `kiln slots N` says
+::                     more. With the default (-1 = auto) llama.cpp
+::                     opens four, and plain --parallel N splits the
+::                     KV cache: each request gets ctx/N. Single-user
+::                     Cursor use wants the whole window in one slot.
+::  -np N --kv-unified with `kiln slots N`: the slots share the one
+::                     window, so a conversation that runs alone
+::                     still has all of it.
+::  --slot-prompt-similarity 0.5
+::                     with more than one slot. A request takes over
+::                     a slot that already holds half of its prompt,
+::                     and the one idle longest otherwise. llama.cpp's
+::                     own is a tenth, which the system prompt a
+::                     subagent shares with the conversation that
+::                     started it can meet, and the subagent then
+::                     takes that conversation's slot.
+::  --cache-ram        system RAM for the conversations that are
+::                     waiting. llama.cpp's own 8 GiB does not hold a
+::                     long conversation and its subagents, and the
+::                     one it throws out is read again from its first
+::                     token. hardware.py sizes it from system RAM
+::                     (cache_ram_mib); without one, llama.cpp's own.
 ::  -b 4096 -ub 1024   larger prefill batches; the 5090 has bandwidth
 ::                     and VRAM headroom to spare at these sizes.
 ::                     A family can pin its own ubatch (Inkling 2 Mini:
@@ -357,7 +399,7 @@ if not "%CTX%"=="0" set ARGS=%ARGS% --ctx-size %CTX%
 set ARGS=%ARGS% --flash-attn auto
 set ARGS=%ARGS% --cache-type-k q8_0
 set ARGS=%ARGS% --cache-type-v q8_0
-set ARGS=%ARGS% --parallel 1
+set ARGS=%ARGS% %SLOT_ARGS%
 set ARGS=%ARGS% --batch-size 4096
 set "UBATCH=1024"
 if defined V_UBATCH set "UBATCH=%V_UBATCH%"
@@ -620,6 +662,42 @@ if exist "models\Qwen3.8-4B-*.gguf" exit /b 0
 :: Nothing at all: fall back to base so the error message that
 :: follows names a real variant to go and download.
 set "WANT=base"
+exit /b 0
+
+:: ------------------------------------------------------------
+:: :slot_args -- SLOT_ARGS for this start: the slots and the RAM
+:: cache (kiln slots). Called after the window is sized.
+:slot_args
+:: ---- slots, and the RAM the waiting conversations may use ----
+:: One slot unless `kiln slots N` says more. With more, --kv-unified
+:: has them share the one window --ctx-size opened, where plain
+:: --parallel N would cut it into N parts. A build without the flag
+:: starts with one slot and says so. The flags are with the flag
+:: rationale below; what was measured is in docs\NOTES.md ("Slots and
+:: the RAM cache").
+::
+:: SLOTS is what this start opens: as many as were asked for
+:: (SLOTS_SET) and the window has room for (SLOTS_SUGGESTED), which
+:: kiln\core\hardware.py works out (slots_open). KILN_SLOTS=N opens N
+:: whatever the window.
+set "SLOT_ARGS=--parallel 1"
+if %SLOTS% GTR 1 (
+    "%BINARY%" --help 2>&1 | findstr /C:"--kv-unified" >nul
+    if not errorlevel 1 (
+        set "SLOT_ARGS=--parallel %SLOTS% --kv-unified --slot-prompt-similarity 0.5"
+    ) else (
+        echo  [WARN] this llama.cpp cannot share one window between slots
+        echo         ^(no --kv-unified^), so the server starts with one.
+        echo         Run: kiln update
+        set "SLOTS=1"
+        set "SLOTS_SET=1"
+    )
+)
+if defined CACHE_RAM (
+    "%BINARY%" --help 2>&1 | findstr /C:"--cache-ram" >nul
+    if not errorlevel 1 set "SLOT_ARGS=!SLOT_ARGS! --cache-ram %CACHE_RAM%"
+)
+:: ---- end slot arguments ----
 exit /b 0
 
 :: ------------------------------------------------------------

@@ -612,14 +612,24 @@ KEEP = {"reading": 14, "now": 13, "session": 12, "context": 11,
         "mtp": 5, "gpu": 4, "alltime": 3}
 
 
-def agents_parts(turns):
-    """What the Agents line says, from the session's turns. [] until
-    two conversations have shared the server: one switch is a new
-    conversation begun, and says nothing of sharing. A second is one
-    coming back, and a request that waited had another in its way."""
+def agents_parts(turns, slots=1, suggest=1):
+    """What the Agents line says. How many slots the server has, where
+    it has more than one (kiln slots), and the most requests that have
+    run in them at once. Then, from the session's turns, how
+    conversations shared it: nothing until two have, since one switch
+    is a new conversation begun and says nothing of sharing. A second
+    is one coming back, and a request that waited had another in its
+    way. Last, with one slot, requests that waited and a window that
+    has room for `suggest`, the setting that would let them run at
+    once: taking turns with nobody waiting gains nothing from it."""
+    said = ["%d slots" % slots] if slots > 1 else []
+    # Never more than the slots: a request the log lost the end of
+    # would otherwise count for good.
+    most = min((turns or {}).get("at_once", 0), slots)
+    if most > 1:
+        said.append("up to %d at once" % most)
     if not turns or not (turns["switches"] > 1 or turns["waited"]):
-        return []
-    said = []
+        return said
     if turns["switches"]:
         said.append("%s %s, %s" % (
             compact(turns["switches"]),
@@ -627,11 +637,13 @@ def agents_parts(turns):
             seconds(turns["switch_s"])))
     if turns["waited"]:
         said.append("%s waited" % compact(turns["waited"]))
+    if slots == 1 and suggest > 1 and turns["waited"]:
+        said.append("try kiln slots %d" % suggest)
     return said
 
 
 def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
-               width=None):
+               width=None, slots=1, suggest=1):
     """Run statistics, as lines of text: what each line is of, then
     what it says, as the side panels lay out theirs. At most rows of
     them (see KEEP), each fitted to width cells where a width is given
@@ -639,8 +651,9 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
     nothing from a prompt or a reply, so the screen can be shared.
     ctx_max is the window the Server panel shows; the log's own figure
     stands in when the server has not said. draft is what the served
-    model's draft model is called. EXPLAIN says what each line means,
-    in the app (e)."""
+    model's draft model is called. slots is how many conversations the
+    server runs at once, and suggest how many its window has room for
+    (agents_parts). EXPLAIN says what each line means, in the app (e)."""
     now = time.time() if now is None else now
     s = snap["session"]
     lines = []
@@ -681,7 +694,7 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
         line("mtp", draft, (joined(
             ["%.0f%% kept" % (100 * s["draft"]["accepted"]),
              "avg %.1f tokens" % s["draft"]["mean_len"]], room), ""))
-    agents = agents_parts(s.get("turns"))
+    agents = agents_parts(s.get("turns"), slots, suggest)
     if agents:
         line("agents", "Agents", (joined(agents, room), ""))
     # The time it has been up goes first when the line is too long.
@@ -938,7 +951,8 @@ Run statistics
   Numbers only: nothing from a prompt or a reply is shown.
 
   Now       what the server is doing: reading a prompt, writing
-              a reply (and how fast so far), or idle
+              a reply (and how fast so far), or idle. With
+              several slots, the request that last reported
   Speed     one bar for each of the last replies, oldest on the
               left, as tall as its speed beside the fastest.
               Then the slowest and the fastest of them, in
@@ -956,23 +970,31 @@ Run statistics
               guessed tokens the model kept, and how many at a
               time. It moves a lot from one reply to the next.
               More kept is faster; the reply is the same
-  Agents    kiln runs one conversation at a time, so an agent
-              and its subagents, or two apps, take turns.
-              switches: requests from another conversation than
-              the one before, and the time changing over took
-              in all (more the longer the conversations are).
-              waited: requests that arrived while
-              another was running. The log does not say which
-              app or subagent a request is from, so this is all
-              that can be counted. Subagents do not make a local
-              model faster: they keep the main conversation
-              short. Shown once two conversations have shared
-              the server
+  Agents    with one slot the server runs one conversation at
+              a time, so an agent and its subagents, or two
+              apps, take turns. switches: requests from another
+              conversation than the one before, and the time
+              changing over took in all (more the longer the
+              conversations are). waited: requests that arrived
+              while every slot was taken. The log does not say
+              which app or subagent a request is from, so this
+              is all that can be counted. Shown once two
+              conversations have shared the server.
+              "try kiln slots 4": requests have waited, and
+              this window has room for four conversations at
+              once (Subagents, below).
+              "4 slots": the server runs four at once.
+              "up to 3 at once": the most requests that have
+              been running at the same moment. Under the slots,
+              fewer would do; equal and with requests that
+              waited, more may help
   Session   requests answered since the server started, any
               that failed, and how long it has been up
   Tokens    read (in) and written (out) since the server started
   Context   the conversation the server holds now, against the
-              model's window
+              model's window. With several slots, the one whose
+              request finished last, against the window they
+              share
   GPU       the card now: load, memory in use, power,
               temperature
   All time  every run on this machine
@@ -1005,8 +1027,44 @@ Models
 """
 
 
-def explain_text(draft="MTP"):
-    return EXPLAIN % draft
+# What kiln slots is, under EXPLAIN. Then a line for each model on
+# disk: the slots kiln suggests for its window on this machine.
+SUBAGENTS = """\
+
+Subagents
+  kiln slots N has the server run N conversations at once, in
+  one shared window: the main one and N-1 subagents, which
+  then do not wait their turn. The next start uses it.
+  One GPU writes for several conversations little faster
+  than for one, so the gain is the waiting, not the speed:
+  on a 5090 four subagents finished in about three quarters
+  of the time, and a short request beside them was answered
+  in 2 to 3 s instead of 6.
+  A client is told the window less 32K for each other slot,
+  so that the others fit beside the main conversation. More
+  conversations than fit make llama.cpp stop one and read it
+  again, which is slower than taking turns: so a model starts
+  with as many slots as kiln slots allows and its window has
+  room for. On this machine there is room for:
+"""
+
+
+def explain_text(draft="MTP", models=(), slots=1):
+    """EXPLAIN, with what the served model's draft model is called,
+    then SUBAGENTS for the model rows that are on disk and the slots
+    the next start opens."""
+    text = EXPLAIN % draft + SUBAGENTS
+    held = [m for m in models if m.get("quant") and m.get("ctx")]
+    wide = max([len(m["label"]) for m in held] + [0])
+    for m in held:
+        n = m.get("slots_suggested", 1)
+        text += "    %s  %5s  %s\n" % (
+            m["label"].ljust(wide), kctx(m["ctx"]),
+            "one at a time" if n < 2 else
+            "kiln slots %d  (%d subagent%s)" % (n, n - 1, "s"[:n > 2]))
+    if not held:
+        text += "    (no model is downloaded)\n"
+    return text + "  Set now: kiln slots %d\n" % slots
 
 
 # The main screen's entries for each feature's keys (features.py
@@ -2067,9 +2125,11 @@ class KilnApp(App):
         label, style = SERVER_STATES.get(srv["state"], (srv["state"], ""))
         head = Text(label, style=color.get(style, "dim"))
         if srv["state"] == "ready" and srv["alias"]:
-            head.append("  %s  ·  %s context%s" % (
+            head.append("  %s  ·  %s context%s%s" % (
                 srv["alias"], kctx(srv["ctx"]),
-                "  ·  vision" if srv["vision"] else ""))
+                "  ·  vision" if srv["vision"] else "",
+                "  ·  %d slots" % srv["slots"]
+                if srv.get("slots", 1) > 1 else ""))
         # Off (kiln disable tunnel), the tunnel has no rows and no keys.
         has_tunnel = self.on("tunnel")
         tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
@@ -2085,6 +2145,9 @@ class KilnApp(App):
                    if not m["has_mtp_head"] else
                    "%s off" % draft if self.no_mtp else "%s on" % draft)
             start = "%s %s  ·  %s" % (m["label"], m["quant"], mtp)
+            # As many as kiln slots allows and its window has room for.
+            if m.get("slots", 1) > 1:
+                start += "  ·  %d slots" % m["slots"]
             if has_tunnel:
                 start += "  ·  tunnel %s" % ("off" if self.local else "on")
         rows = []
@@ -2452,10 +2515,11 @@ class KilnApp(App):
         # Before its first layout it has no size: show every line, whole.
         rows = stats.content_size.height or None
         width = stats.content_size.width or None
-        stats.update(Group(*stats_view(self.usage, self.gpu,
-                                       srv.get("ctx") or 0, rows=rows,
-                                       draft=self.draft_name(),
-                                       width=width)))
+        stats.update(Group(*stats_view(
+            self.usage, self.gpu, srv.get("ctx") or 0, rows=rows,
+            draft=self.draft_name(), width=width,
+            slots=srv.get("slots", 1),
+            suggest=srv.get("slots_suggested", 1))))
         # The running request's line belongs to the log shown alone, on
         # a narrow terminal. Beside the numbers it would say what their
         # first line says.
@@ -2903,7 +2967,9 @@ class KilnApp(App):
                      if m["alias"] == alias), "MTP")
 
     def action_explain(self):
-        self.push_screen(Help(explain_text(self.draft_name())))
+        s = self.status or {}
+        self.push_screen(Help(explain_text(
+            self.draft_name(), s.get("models") or (), s.get("slots", 1))))
 
     async def action_quit(self):
         # Anywhere in the stack: ctrl+q still quits from the help

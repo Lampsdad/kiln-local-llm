@@ -56,6 +56,8 @@ fi
 # Before the stop below: a build too old for this family exits
 # here, and should leave whatever is serving now alone.
 kiln_model_args "$BINARY"
+# Slots and the RAM cache (lib_select.sh): SLOT_ARGS.
+kiln_slot_args "$BINARY"
 
 # ── stop any running instances ───────────────────────────────
 # KILN_NO_TUNNEL=1 gives this start no tunnel: no public URL, though
@@ -121,7 +123,7 @@ echo "Starting llama-server..."
     --flash-attn   auto \
     --cache-type-k q8_0 \
     --cache-type-v q8_0 \
-    --parallel     1 \
+    ${SLOT_ARGS[@]+"${SLOT_ARGS[@]}"} \
     ${BATCH_ARGS[@]+"${BATCH_ARGS[@]}"} \
     --jinja \
     --reasoning-format deepseek \

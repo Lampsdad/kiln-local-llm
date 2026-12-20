@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for kiln/core/tools.py, the steps of kiln clean, kiln rm and
-kiln default.
+"""Tests for kiln/core/tools.py, the steps of kiln clean, kiln rm,
+kiln default and kiln slots.
 
 clean deletes only when DELETE is typed. rm asks first, keeps what
 another model on disk uses, and leaves a model being served alone.
@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from kiln.core import config, tools  # noqa: E402
+from kiln.core import config, hardware, plan, tools  # noqa: E402
 
 
 class Sandbox(unittest.TestCase):
@@ -252,6 +252,175 @@ class Default(Sandbox):
         self.assertEqual(self.default("--kv"), (0, ["DEFAULT_MODEL=9b", ""]))
         config.set_default_model("some-future-model")
         self.assertEqual(self.default("--kv"), (0, [""]))
+
+
+def name_of(path):
+    return os.path.basename(path)
+
+
+class Slots(Sandbox):
+    """kiln slots: says and sets how many conversations the server runs
+    at once, and what kiln suggests for the window the model a bare
+    start runs opens on this card. Its settings file, its models folder
+    and its card are its own."""
+    QWEN4 = "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"
+    CARD = 32607
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        self.models = os.path.join(os.getcwd(), "models")
+        os.makedirs(self.models)
+        self.path = os.path.join(os.getcwd(), ".kiln", "config.json")
+        self.vram = self.CARD
+        self.sizes = {}
+        for p in (mock.patch.object(config, "PATH", self.path),
+                  mock.patch.object(plan, "MODELS_DIR", self.models),
+                  mock.patch.object(hardware, "detect_gpu",
+                                    lambda: (self.vram, "a card", "nvidia")),
+                  mock.patch.object(hardware, "weights_bytes",
+                                    lambda path: self.sizes[name_of(path)]),
+                  mock.patch.dict(os.environ)):
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("KILN_SLOTS", None)
+
+    def have(self, fam_id, quant):
+        """Put that quant of fam_id in models/, empty but counted at its
+        own size, and say the window it opens with n slots (n=1: the
+        whole one)."""
+        fam = hardware.MODELS[fam_id]
+        for name in hardware.weights_files(fam, quant):
+            open(os.path.join(self.models, name), "wb").close()
+        self.sizes[name_of(plan.on_disk(fam_id)[0])] = dict(
+            fam["quants"])[quant]
+
+        def window(n=1):
+            return plan.planned_ctx(fam_id, plan.on_disk(fam_id),
+                                    self.vram, n)
+        return window
+
+    def slots(self, *args, win=False):
+        rc, out = self.quiet(tools.slots, win, list(args))
+        return rc, out.split("\n")
+
+    def test_with_nothing_downloaded_it_says_only_the_setting(self):
+        self.assertEqual(self.slots(), (0, [
+            "", " Slots: 1. The server runs one conversation at a time: "
+            "an agent",
+            " and its subagents take turns.",
+            " Change it with: ./kiln.sh slots N   (1 to 8; the next start "
+            "uses it)", "", ""]))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_it_suggests_what_the_window_has_room_for(self):
+        window = self.have("qwen4-35b", "Q4_K")
+        whole = window()
+        self.assertEqual(hardware.slots_for(whole), 4)
+        rc, out = self.slots()
+        self.assertEqual(rc, 0)
+        self.assertEqual(out[3:5], [
+            " Qwen4-35B-A3B opens a %dK window here, with room for 4: "
+            "the main" % (whole // 1024),
+            " conversation and 3 subagents at once. Set it with: "
+            "./kiln.sh slots 4"])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_setting_it_saves_it_and_says_what_a_client_is_told(self):
+        window = self.have("qwen4-35b", "Q4_K")
+        told = hardware.session_ctx(window(4), 4)
+        self.assertLess(window(4), window())
+        self.assertEqual(self.slots("4", win=True), (0, [
+            "", " Slots: 4. The server runs up to 4 conversations at "
+            "once, in",
+            " one shared window: the main one and up to 3 subagents.",
+            " Qwen4-35B-A3B opens a %dK window here; kiln suggests 4 for "
+            "that." % (window() // 1024),
+            " A client is told %dK for one conversation, so that the "
+            "others have" % (told // 1024),
+            " room beside it.",
+            " The next start uses it: kiln start", "", ""]))
+        self.assertEqual(config.slots(), 4)
+        rc, out = self.slots("2")
+        self.assertEqual(out[2], " one shared window: the main one and up "
+                                 "to 1 subagent.")
+        # Room for more than was set: it says so, and what two tell.
+        self.assertIn("with room for 4: the main", out[3])
+        self.assertEqual(out[5], " A client is told %dK for one "
+                         "conversation, so that the others have"
+                         % (hardware.session_ctx(window(2), 2) // 1024))
+        self.assertEqual(config.slots(), 2)
+
+    def test_one_takes_the_setting_out(self):
+        config.set_enabled("tunnel", False)
+        self.slots("4")
+        rc, out = self.slots("1")
+        self.assertEqual((rc, out[1], out[-3]), (
+            0, " Slots: 1. The server runs one conversation at a time: "
+               "an agent",
+            " The next start uses it: ./kiln.sh start"))
+        self.assertEqual(config.slots(), 1)
+        self.assertEqual(config.read(), {"features": {"tunnel": False}})
+
+    def test_a_window_with_room_for_fewer_starts_with_fewer(self):
+        # A 12 GB card: the window is too small to share. The setting
+        # is kept, for a model with a larger one.
+        self.vram = 12288
+        window = self.have("9b", "Q5_K_M")
+        whole = window()
+        self.assertEqual(hardware.slots_for(whole), 1, whole)
+        self.assertEqual(self.slots("4"), (0, [
+            "", " Slots: 4. The server runs up to 4 conversations at "
+            "once, in",
+            " one shared window: the main one and up to 3 subagents.",
+            " Qwen3.8-9B distill opens a %dK window here, with room for "
+            "1, so it" % (whole // 1024),
+            " starts with 1. A model with a larger window gets more.",
+            " The next start uses it: ./kiln.sh start", "", ""]))
+        self.assertEqual(config.slots(), 4)
+        # Room for two of the four: a client is told what two leave.
+        self.vram = 12288
+        os.remove(os.path.join(self.models, "Qwen3.8-9B-Q5_K_M.gguf"))
+        window = self.have("9b", "Q4_K_M")
+        self.assertEqual(hardware.slots_for(window()), 2)
+        rc, out = self.slots()
+        self.assertEqual(out[3:7], [
+            " Qwen3.8-9B distill opens a %dK window here, with room for "
+            "2, so it" % (window() // 1024),
+            " starts with 2. A model with a larger window gets more.",
+            " A client is told %dK for one conversation, so that the "
+            "others have" % (hardware.session_ctx(window(2), 2) // 1024),
+            " room beside it."])
+
+    def test_the_default_model_is_the_one_it_sizes_for(self):
+        self.have("qwen4-35b", "Q4_K")
+        small = self.have("9b", "Q5_K_M")
+        config.set_default_model("9b")
+        self.assertIn(" Qwen3.8-9B distill opens a %dK window here"
+                      % (small() // 1024), self.slots()[1][3])
+
+    def test_a_card_that_cannot_be_read_says_only_the_setting(self):
+        self.have("qwen4-35b", "Q4_K")
+        self.vram = 0
+        self.assertEqual(len(self.slots()[1]), 6)
+        self.assertEqual(len(self.slots("4")[1]), 6)
+
+    def test_what_is_not_a_count_changes_nothing(self):
+        self.slots("2")
+        for bad in ("0", "9", "-1", "2.5", "many", ""):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.slots(bad), (1, [
+                    "kiln: slots takes a whole number from 1 to 8, not "
+                    "'%s'" % bad, ""]))
+        self.assertEqual(self.slots("2", "3"),
+                         (1, ["usage: ./kiln.sh slots [N]", ""]))
+        self.assertEqual(config.slots(), 2)
+
+    def test_the_tool_is_reached_by_its_name(self):
+        with mock.patch.object(tools, "slots", return_value=7) as verb, \
+                mock.patch.object(sys.stdout, "reconfigure", create=True):
+            self.assertEqual(tools.main(["tools.py", "slots", "windows",
+                                         "4"]), 7)
+        verb.assert_called_once_with(True, ["4"])
 
 
 class Serving(unittest.TestCase):

@@ -42,10 +42,12 @@ def on_disk(fam_id):
     return weights, mtp, mm
 
 
-def planned_ctx(fam_id, files, vram):
-    """The window `kiln start` would open for these files on this card."""
+def planned_ctx(fam_id, files, vram, slots=1):
+    """The window `kiln start` would open for these files on this card,
+    with that many slots sharing it (kiln slots)."""
     if not vram:
         return 0
+    vram = max(0, vram - hardware.SLOT_MIB * (slots - 1))
     fam = hardware.MODELS[fam_id]
 
     def size(path):
@@ -61,6 +63,17 @@ def planned_ctx(fam_id, files, vram):
     except OSError:
         on_gpu = 0
     return hardware.fam_context(fam, vram, on_gpu, size(mtp), size(mm))
+
+
+def planned_slots(fam_id, files, vram):
+    """(window, slots) `kiln start` would open for these files on this
+    card: as many slots as kiln slots allows and the window, opened with
+    one, has room for (hardware.slots_open)."""
+    whole = planned_ctx(fam_id, files, vram)
+    slots = hardware.slots_open(whole)
+    if slots == 1:
+        return whole, 1
+    return planned_ctx(fam_id, files, vram, slots), slots
 
 
 def output_budget(ctx):
@@ -93,15 +106,25 @@ def local_models(live, notes, exact=False):
     for fam_id in fams:
         fam = hardware.MODELS[fam_id]
         files = on_disk(fam_id)
-        ctx = planned_ctx(fam_id, files, vram) if files else 0
+        # What the next start opens. Slots share the window, so a client
+        # is told less than all of it for one conversation.
+        ctx, slots = planned_slots(fam_id, files, vram) if files else (0, 1)
+        ctx = hardware.session_ctx(ctx, slots)
         vision = bool(files and files[2])
         if live_alias == fam["alias"] and live.get("ctx"):
             # The running window can be larger than the planned one
             # (start --no-mtp), and the client keeps whichever is
             # written here across restarts -- so take the smaller,
-            # unless the next start will write it again.
-            ctx = (live["ctx"] if exact or not ctx
-                   else min(ctx, live["ctx"]))
+            # unless the next start will write it again. The server
+            # says how many slots share the window it opened: with
+            # kiln's own flags /props gives the whole window and the
+            # count (seen on b13494: n_ctx 983040, total_slots 4). It
+            # does not say whether they share it, so a server someone
+            # started with a plain --parallel N, whose n_ctx is already
+            # one slot's part, is listed with less than it has.
+            running = hardware.session_ctx(live["ctx"],
+                                           live.get("slots") or 1)
+            ctx = running if exact or not ctx else min(ctx, running)
             vision = vision or live.get("vision", False)
         if not ctx:
             ctx = FALLBACK_CTX
@@ -123,7 +146,8 @@ def local_models(live, notes, exact=False):
     if (live_alias and live.get("ctx")
             and live_alias not in [m["alias"] for m in models]):
         models.append({"alias": live_alias, "name": live_alias + " (local)",
-                       "ctx": live["ctx"],
+                       "ctx": hardware.session_ctx(live["ctx"],
+                                                   live.get("slots") or 1),
                        "vision": live.get("vision", False), "effort": False})
 
     if guessed:

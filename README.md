@@ -194,6 +194,7 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Serve a model | `kiln start` | `./kiln.sh start` |
 | Serve a named model | `kiln start ablit` | `./kiln.sh start ablit` |
 | Make a model your default for `kiln start` | `kiln default ablit` | `./kiln.sh default ablit` |
+| Let subagents run at once, not in turn | `kiln slots 4` | `./kiln.sh slots 4` |
 | Trade the MTP head for a larger window | `kiln start --no-mtp` | `./kiln.sh start --no-mtp` |
 | Stop the server and the tunnel | `kiln stop` | `./kiln.sh stop` |
 | Print the API key | `kiln key show` | `./kiln.sh key show` |

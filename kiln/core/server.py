@@ -114,8 +114,9 @@ def forget(base):
 
 def probe(base, key, asked=False):
     """What answers at base (ending /v1): None if it is not llama-server,
-    else a dict with "auth" and, when authorised, "alias", "ctx", "vision"
-    and "model_file", the name of the weights file it was started with
+    else a dict with "auth" and, when authorised, "alias", "ctx", "vision",
+    "slots" (how many conversations it runs at once, sharing ctx) and
+    "model_file", the name of the weights file it was started with
     ("" when it does not say).
 
     Checking the response rather than the port is the point: anything can
@@ -160,7 +161,7 @@ def probe(base, key, asked=False):
     if status == 401:
         return {"auth": False}
     info = {"auth": True, "alias": alias, "ctx": 0, "vision": False,
-            "model_file": ""}
+            "slots": 1, "model_file": ""}
     props = parse_json(body) if status == 200 else None
     if isinstance(props, dict):
         gen = props.get("default_generation_settings")
@@ -168,6 +169,10 @@ def probe(base, key, asked=False):
         try:
             info["ctx"] = int(gen.get("n_ctx") or props.get("n_ctx") or 0)
         except (TypeError, ValueError):
+            pass
+        try:
+            info["slots"] = max(1, int(props.get("total_slots") or 1))
+        except (TypeError, ValueError, OverflowError):
             pass
         modalities = props.get("modalities")
         if isinstance(modalities, dict):

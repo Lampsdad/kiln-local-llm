@@ -28,6 +28,9 @@ sys.dont_write_bytecode = True
 # hardware.py sizes Inkling by backend, picked at import from nvidia-smi
 # on PATH. Pin it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
 from kiln.core import control, features  # noqa: E402
 from kiln.features import cursor  # noqa: E402
 
@@ -348,11 +351,13 @@ class Llama(http.server.BaseHTTPRequestHandler):
     """llama-server b13494 as kiln tui's poll meets it: /health answers
     without the key, the rest want it, and with named every reply says
     "Server: llama.cpp". As a stranger, it is some other program on the
-    port. heard gets each request's (path, whether it carried a key)."""
+    port. heard gets each request's (path, whether it carried a key).
+    more_props is JSON to add to what /props says."""
     named = True
     guarded = ("/v1/models", "/props")
     stranger = False
     heard = None
+    more_props = ""
 
     def version_string(self):
         # send_response's own Server header: a second one would go unread.
@@ -377,7 +382,7 @@ class Llama(http.server.BaseHTTPRequestHandler):
                                '"owned_by": "llamacpp"}]}')
         elif self.path == "/props":
             code, body = 200, ('{"default_generation_settings": '
-                               '{"n_ctx": 4096}}')
+                               '{"n_ctx": 4096}%s}' % self.more_props)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -417,6 +422,22 @@ class NoRefusals(unittest.TestCase):
         h, port = self.serve()
         self.assertEqual(self.poll(port, 3), ["ready"] * 3)
         self.assertEqual(h.heard, self.POLL * 3)
+
+    def test_the_server_says_how_many_slots_share_its_window(self):
+        # kiln slots: /props counts them, and one is what a server that
+        # does not say, or says nonsense, has.
+        for more, want in (("", 1), (', "total_slots": 4', 4),
+                           (', "total_slots": 1', 1),
+                           (', "total_slots": 0', 1),
+                           (', "total_slots": "many"', 1),
+                           (', "total_slots": null', 1)):
+            with self.subTest(more=more):
+                control._KEYED.clear()
+                control.server._AUTHED.clear()
+                h, port = self.serve(more_props=more)
+                facts = control.server_facts("linux", port, KEY)
+                self.assertEqual((facts["state"], facts["ctx"],
+                                  facts["slots"]), ("ready", 4096, want))
 
     def test_without_its_name_the_key_waits_for_its_refusal(self):
         h, port = self.serve(named=False)
@@ -816,6 +837,20 @@ class Clients(unittest.TestCase):
             control.config.set_default_model("some-future-model")
             self.assertEqual(ctl.status()["default_model"], "")
 
+    def test_status_says_the_slots_the_next_start_opens(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
+            ctl = control.Control()
+            self.assertEqual(ctl.status()["slots"], 1)
+            # The pin at the top of this file is one start's; without
+            # it, what kiln slots saved.
+            control.config.set_slots(4)
+            self.assertEqual(ctl.status()["slots"], 1)
+            del os.environ["KILN_SLOTS"]
+            self.assertEqual(ctl.status()["slots"], 4)
+
     def test_each_tool_is_read_from_its_own_config(self):
         import json
         with tempfile.TemporaryDirectory() as tmp:
@@ -1126,6 +1161,39 @@ class ModelRows(unittest.TestCase):
             self.assertEqual(control.build_args(req)[1], {"QUANT": "Q4_K"})
             with self.assertRaises(ValueError):
                 control.build_args(dict(req, quant="unlisted"))
+
+    def test_each_model_says_the_slots_its_window_has_room_for(self):
+        # kiln slots: a row has the slots the next start opens for it,
+        # and what kiln suggests for its window.
+        fam = control.hardware.MODELS["qwen4-35b"]
+        nbytes = dict(fam["quants"])["Q4_K"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.plan, "MODELS_DIR", tmp), \
+                mock.patch.object(control.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.object(control.hardware, "weights_bytes",
+                                  lambda path: nbytes), \
+                mock.patch.dict(os.environ):
+            del os.environ["KILN_SLOTS"]
+            for name in control.hardware.weights_files(fam, "Q4_K"):
+                open(os.path.join(tmp, name), "wb").close()
+
+            def rows():
+                got = dict((m["id"], m) for m in control.model_rows(32607, "base"))
+                return got["qwen4-35b"], got["gemma-12b"]
+            row, absent = rows()
+            whole = row["ctx"]
+            self.assertEqual((row["slots"], row["slots_suggested"]), (1, 4))
+            self.assertEqual((absent["slots"], absent["slots_suggested"]), (1, 1))
+            control.config.set_slots(2)
+            row, _ = rows()
+            self.assertEqual((row["slots"], row["slots_suggested"]), (2, 4))
+            self.assertLess(row["ctx"], whole)
+            self.assertEqual(row["quant_options"][0]["slots"], 2)
+            control.config.set_slots(8)
+            row, absent = rows()
+            self.assertEqual((row["slots"], row["slots_suggested"]), (4, 4))
+            self.assertEqual(absent["slots"], 1)
 
     def test_what_delete_would_remove_is_listed_with_its_size(self):
         base = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
