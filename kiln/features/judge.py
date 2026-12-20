@@ -355,6 +355,12 @@ def on_ready(ctx):
 
 
 def on_stop(ctx):
+    """The server or its public URL has gone. The start scripts say so
+    when only the URL went, too: right after ready on a start without a
+    tunnel, and on kiln disable tunnel. OpenCode on this machine needs
+    no tunnel, so the judge stays while the model answers."""
+    if server.listening(server.PORT):
+        return
     if stop():
         print(" stopped the judge")
 

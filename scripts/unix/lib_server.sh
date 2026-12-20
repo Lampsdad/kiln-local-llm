@@ -97,10 +97,22 @@ kiln_wait_tunnel_url() {
 }
 
 kiln_shutdown() {
+    local end
     echo
     echo "Shutting down..."
     kill "$1" 2>/dev/null || true
     if [ -n "${2:-}" ]; then kill "$2" 2>/dev/null || true; fi
+    # The judge's stop hook keeps the judge while the model still
+    # answers, so let the server go first: up to 5 s, looking every
+    # 0.2 s, as kiln_stop_server does. An exited process its parent has
+    # not collected yet (state Z) has gone too.
+    end=$((SECONDS + 5))
+    while [ "$SECONDS" -lt "$end" ]; do
+        case "$(ps -o stat= -p "$1" 2>/dev/null)" in
+            "" | *Z*) break ;;
+        esac
+        sleep 0.2 2>/dev/null || sleep 1
+    done
     # As kiln stop does (lib_features.sh): Cursor would otherwise keep
     # pointing at a tunnel that has just gone.
     if command -v kiln_hooks >/dev/null 2>&1; then

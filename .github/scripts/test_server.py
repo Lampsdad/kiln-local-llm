@@ -396,6 +396,21 @@ class TunnelRefused(Sandbox):
         # The stop hooks, Cursor's unfollow among them (lib_features.sh).
         self.assertIn("HOOKS stop", r.stdout)
 
+    def test_the_stop_hooks_run_once_the_server_has_gone(self):
+        # The judge's hook keeps the judge while the model still answers,
+        # so a server slow to exit must not still be there for the hooks.
+        server = self.spawn("server", "sh", "-c",
+                            'trap "sleep 1; exit 0" TERM; '
+                            'while :; do sleep 0.1; done')
+        time.sleep(0.3)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'pid=$2; kiln_hooks() { echo "HOOKS [$(ps -o '
+                            'stat= -p "$pid" 2>/dev/null || true)]"; }; '
+                            'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"HOOKS \[(Z\S*)?\]")
+
 
 class StartScripts(unittest.TestCase):
     SCRIPTS = ("start.sh",)

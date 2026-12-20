@@ -794,6 +794,9 @@ class Sandbox(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="judge-feature-")
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.port = free_port()
+        # The model's port, where nothing listens unless a test says so:
+        # never the user's 8080.
+        self.model_port = free_port()
         self.cfg_dir = os.path.join(self.tmp, "xdg", "opencode")
         env = {"KILN_JUDGE_PORT": str(self.port),
                "XDG_CONFIG_HOME": os.path.join(self.tmp, "xdg")}
@@ -801,6 +804,7 @@ class Sandbox(unittest.TestCase):
                      "KILN_JUDGE_MODE", "KILN_JUDGE_EFFORT"):
             env[name] = ""
         for p in (mock.patch.dict(os.environ, env),
+                  mock.patch.object(server, "PORT", self.model_port),
                   mock.patch.object(judge, "STATE_DIR", self.tmp),
                   mock.patch.object(judge, "STATE",
                                     os.path.join(self.tmp, "judge.json")),
@@ -990,6 +994,23 @@ class Hooks(Sandbox):
         self.assertIn("up on 127.0.0.1:%d" % self.port, out)
         self.assertIn("OpenCode plugin written", out)
         self.assertTrue(os.path.isfile(judge.plugin_path()))
+        _, out, _ = self.quiet(judge.on_stop, {"url": ""})
+        self.assertIn("stopped the judge", out)
+        self.assertFalse(judge.is_up())
+
+    def test_stop_keeps_it_while_the_model_still_answers(self):
+        # A start without a tunnel sends stop right after ready: the URL
+        # has gone, the server has not.
+        self.quiet(judge.on_ready, {"url": ""})
+        self.assertTrue(judge.is_up())
+        model = socket.socket()
+        self.addCleanup(model.close)
+        model.bind(("127.0.0.1", self.model_port))
+        model.listen(1)
+        _, out, _ = self.quiet(judge.on_stop, {"url": ""})
+        self.assertEqual(out, "")
+        self.assertTrue(judge.is_up())
+        model.close()
         _, out, _ = self.quiet(judge.on_stop, {"url": ""})
         self.assertIn("stopped the judge", out)
         self.assertFalse(judge.is_up())
