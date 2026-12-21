@@ -347,8 +347,9 @@ exit /b 0
     def start(self, maximum, error="CUDA out of memory", **env):
         events = self.root / "events"
         events.write_text("")
-        # Alone a start takes a second or two; beside seven other test files
-        # on Windows one took over 30 s, so the limit only catches a hang.
+        # A start takes a second or two. The ones that took over 30 s on
+        # Windows ran while test_hardware wrote a real 33 GB file, which
+        # it no longer does, so the limit is only there to catch a hang.
         r = subprocess.run(self.argv, cwd=self.root, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=120, errors="replace",
                            env=dict(os.environ, KILN_NO_TUNNEL="1", MAX_CTX=str(maximum),
