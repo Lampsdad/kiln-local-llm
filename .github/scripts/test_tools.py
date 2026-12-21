@@ -73,9 +73,9 @@ class CleanUnix(Sandbox):
 
 
 
-class Remove(Sandbox):
-    """kiln rm: lists what it would delete, asks unless --yes, and never
-    deletes while the server may be serving the model."""
+class RemoveSandbox(Sandbox):
+    """A models folder with two builds of one model, which share an MTP
+    head, and a file that is not a model."""
     BASE = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
     ABLIT = "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"
     HEAD = "mtp-Qwen3.8-27B-Q8_0.gguf"
@@ -94,6 +94,11 @@ class Remove(Sandbox):
 
     def left(self):
         return sorted(os.listdir("models"))
+
+
+class Remove(RemoveSandbox):
+    """kiln rm: lists what it would delete, asks unless --yes, and never
+    deletes while the server may be serving the model."""
 
     def test_yes_deletes_the_model_and_keeps_what_another_uses(self):
         rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
@@ -166,12 +171,12 @@ class Remove(Sandbox):
             self.assertIn(name, self.left())
 
 
-class RemoveHardLinks(Remove):
+class RemoveHardLinks(RemoveSandbox):
     """A model hard-linked into models is only deleted, and its space
     freed, once its other names go too. Looks only in the sandbox."""
 
     def setUp(self):
-        Remove.setUp(self)
+        RemoveSandbox.setUp(self)
         self.here = os.path.realpath(os.getcwd())
         os.makedirs("scratch")
         self.copy = os.path.join(self.here, "scratch", "copy.gguf")
@@ -204,9 +209,13 @@ class RemoveHardLinks(Remove):
         if sys.platform == "win32":     # Windows lists every name
             self.assertFalse(os.path.exists(self.copy))
             return
-        self.assertEqual(rc, 0, out)
         self.assertIn("1 other name was not found, and keeps its space "
                       "in use: this frees 0.0 GB.", out)
+        # Said again at the end, and not a success: the space is not free.
+        self.assertEqual(rc, 1, out)
+        self.assertIn("1 other name of these files is still on disk, so "
+                      "0.0 GB stays in use.", out)
+        self.assertNotIn("To get it back", out)
         self.assertTrue(os.path.exists(self.copy))
 
     def test_another_models_file_that_is_the_same_file_is_kept(self):
@@ -220,11 +229,32 @@ class RemoveHardLinks(Remove):
         self.assertFalse(os.path.exists(self.copy))
 
     def test_yes_alone_leaves_other_names_and_says_so(self):
-        with mock.patch.dict(os.environ, {"KILN_RM_LINKS": ""}):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("KILN_RM_LINKS", None)
             rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
-        self.assertEqual(rc, 0, out)
-        self.assertIn("the same file has another name", out)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Without --yes, kiln rm finds those", out)
+        self.assertIn("1 other name of these files is still on disk", out)
         self.assertTrue(os.path.exists(self.copy))
+
+    def test_the_app_looked_and_found_none_to_give(self):
+        # Its dialog said why; kiln rm only says what is left.
+        with mock.patch.dict(os.environ, {"KILN_RM_LINKS": "[]"}):
+            rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("Without --yes", out)
+        self.assertIn("1 other name of these files is still on disk", out)
+
+    def test_a_name_it_was_not_given_is_said_at_the_end(self):
+        second = os.path.join(self.here, "scratch", "second.gguf")
+        os.link(self.copy, second)
+        with mock.patch.dict(os.environ,
+                             {"KILN_RM_LINKS": json.dumps([self.copy])}):
+            rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[deleted] " + self.copy, out)
+        self.assertIn("1 other name of these files is still on disk", out)
+        self.assertTrue(os.path.exists(second))
 
     def test_yes_deletes_exactly_the_names_it_is_given(self):
         other = os.path.join(self.here, "scratch", "not-the-same.gguf")
@@ -235,7 +265,8 @@ class RemoveHardLinks(Remove):
         with mock.patch.dict(os.environ,
                              {"KILN_RM_LINKS": json.dumps(given)}):
             rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
-        self.assertEqual(rc, 1, out)
+        # Every name of the model's file is gone: its space is free.
+        self.assertEqual(rc, 0, out)
         self.assertIn("[deleted] " + self.copy, out)
         self.assertFalse(os.path.exists(self.copy))
         # Not one of the model's files, or kiln's own folder: kept.
@@ -243,7 +274,7 @@ class RemoveHardLinks(Remove):
         self.assertTrue(os.path.exists(other))
         self.assertIn("[kept] %s: in models" % ablit, out)
         self.assertIn(self.ABLIT, self.left())
-        self.assertIn("2 other names of these files are still there", out)
+        self.assertNotIn("still on disk", out)
 
     def test_a_name_that_will_not_go_is_said(self):
         real = os.remove
@@ -256,7 +287,7 @@ class RemoveHardLinks(Remove):
             rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
         self.assertEqual(rc, 1, out)
         self.assertIn("[FAIL] %s: Permission denied" % self.copy, out)
-        self.assertIn("1 other name of these files is still there", out)
+        self.assertIn("1 other name of these files is still on disk", out)
         self.assertNotIn(self.BASE, self.left())
 
 

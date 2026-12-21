@@ -690,13 +690,15 @@ def build_args(req):
         # listed go in the environment, never on the command line:
         # kiln rm deletes each only while it is still one of the
         # model's files.
-        names = req.get("links") or []
+        # An empty list says the front end looked and found none.
+        if "links" not in req:
+            return args + [variant, "--yes"], {}
+        names = req["links"]
         if not (isinstance(names, list) and len(names) <= 256 and all(
                 isinstance(p, str) and os.path.isabs(p) and "\0" not in p
                 for p in names)):
             raise ValueError("links must be a list of full paths")
-        env = {"KILN_RM_LINKS": json.dumps(names)} if names else {}
-        return args + [variant, "--yes"], env
+        return args + [variant, "--yes"], {"KILN_RM_LINKS": json.dumps(names)}
     if variant and action != "get":
         raise ValueError("%s takes no variant" % action)
     return args + ([variant] if variant else []), {}

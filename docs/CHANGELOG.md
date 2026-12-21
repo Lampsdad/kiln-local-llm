@@ -177,8 +177,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   names itself. On Linux and macOS kiln looks through your home folder
   and then the rest of that disk, for 30 s at most, and says how many
   it did not find. A name another model in `models/` uses is kept, and
-  each name is deleted only while it is still the same file. `--yes`
-  alone still leaves the other names, and says so.
+  each name is deleted only while it is still the same file. If any
+  name is left, it says how many and how much space stays in use, and
+  exits with an error. `--yes` alone still leaves the other names.
 - **`kiln tui` keeps the numbers in view while a model serves.** At
   120x30 Run statistics showed two lines; the Models list now gives up
   rows first, down to one model, until it has six. The Agents line is

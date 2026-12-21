@@ -1511,7 +1511,7 @@ class App(unittest.TestCase):
         st = canned_status()
         st["models"][0]["disk"]["linked"] = True
         ctl = FakeControl(st)
-        copy = os.path.abspath(os.path.join("scratch", "copy.gguf"))
+        copy = os.path.join(os.path.abspath(os.sep), "srv", "copy.gguf")
         ctl.found = {"delete": [copy], "kept": [], "missing": 0,
                      "frees": 21400000000}
 
@@ -1548,7 +1548,56 @@ class App(unittest.TestCase):
             await pilot.press("y")
             await pilot.pause(0.2)
         self.drive(go, ctl)
-        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base"}])
+        # It looked: kiln rm then says what is left, not how to look.
+        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base",
+                                         "links": []}])
+
+    def test_delete_sends_only_the_other_names_it_shows(self):
+        # Six files and three long names still fit 80x24, buttons too.
+        st = canned_status()
+        disk = st["models"][0]["disk"]
+        disk["linked"] = True
+        disk["files"] = ["Qwen4-35B-A3B-Q4_K-%05d-of-00007.gguf" % i
+                         for i in range(1, 8)]
+        ctl = FakeControl(st)
+        far = os.path.join(os.path.abspath(os.sep), "srv", "shared-models",
+                           "a-folder-name-long-enough-to-wrap", "x" * 30)
+        names = [os.path.join(far, "copy-%d.gguf" % i) for i in range(4)]
+        ctl.found = {"delete": names, "kept": [], "missing": 0, "frees": 0}
+
+        async def go(app, pilot):
+            await pilot.press("D")
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, self.tui_app.Confirm):
+                    break
+            body = app.screen.body
+            for path in names[:3]:
+                self.assertIn(path, body)
+            self.assertNotIn(names[3], body)
+            self.assertIn("and 1 more, left for kiln rm base in a terminal",
+                          body)
+            # Room for the names: three lines of the files in models.
+            self.assertIn("and 5 more\n", body)
+            # The heading, every line of the body and both buttons are
+            # on screen.
+            for part in ("#dialog-title", "#dialog Static", "#yes", "#no"):
+                region = app.screen.query_one(part).region
+                self.assertGreaterEqual(region.y, 0, part)
+                self.assertLessEqual(region.bottom, 24, part)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        self.drive(go, ctl, size=(80, 24))
+        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base",
+                                         "links": names[:3]}])
+
+    def test_delete_shows_the_home_folder_as_a_tilde(self):
+        self.assertEqual(
+            self.tui_app.short_home(os.path.join(os.path.expanduser("~"),
+                                                 "scratch", "a.gguf")),
+            os.path.join("~", "scratch", "a.gguf"))
+        self.assertEqual(self.tui_app.short_home(os.sep + "srv"),
+                         os.sep + "srv")
 
     def test_delete_still_asks_when_looking_fails(self):
         st = canned_status()

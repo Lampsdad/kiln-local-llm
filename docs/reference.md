@@ -107,7 +107,8 @@ macOS kiln looks through your home folder and then the rest of that
 disk, for 30 s at most, and says how many names it did not find. It
 keeps a name another model in `models/` uses, and deletes each name
 only while it is still the same file. With `--yes`, the other names
-stay, and it says so.
+stay. Whenever a name is left, found or not, it ends by saying how
+many and how much space stays in use, and exits with an error.
 
 Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
@@ -617,8 +618,9 @@ Delete the file to start again from zero.
 `D` takes `d`'s place on the footer once a model is on disk. It lists
 the files it would delete and asks, with Cancel as the default, and
 runs `kiln rm`. Where a file is hard-linked, it first looks for the
-file's other names, as `kiln rm` does, lists them in the same question,
-and deletes them too, so the space is freed. It will not delete the
+file's other names, as `kiln rm` does, lists up to three in the same
+question, and deletes the ones it lists, so the space is freed; the
+job's output says if any name is left. It will not delete the
 model being served; stop it first with `x`.
 
 Under the models, **Estimated speed** gives the highlighted model's

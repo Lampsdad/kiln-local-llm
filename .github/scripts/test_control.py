@@ -78,8 +78,9 @@ class BuildArgs(unittest.TestCase):
                  os.path.abspath("copy (1).gguf")]
         self.ok({"action": "rm", "variant": "base", "links": names},
                 ["rm", "base", "--yes"], {"KILN_RM_LINKS": json.dumps(names)})
+        # Looked, and found none: kiln rm then only says what is left.
         self.ok({"action": "rm", "variant": "base", "links": []},
-                ["rm", "base", "--yes"])
+                ["rm", "base", "--yes"], {"KILN_RM_LINKS": "[]"})
         for bad in ("/a/b", ["relative/a.gguf"], [1], ["/a\0b"],
                     ["/a"] * 257):
             self.bad({"action": "rm", "variant": "base", "links": bad})

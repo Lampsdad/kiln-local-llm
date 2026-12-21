@@ -985,6 +985,14 @@ class Confirm(ModalScreen):
         self.dismiss(value)
 
 
+def short_home(path):
+    """path with the home folder as ~, to fit a dialog."""
+    home = os.path.expanduser("~")
+    if home and path.startswith(home.rstrip(os.sep) + os.sep):
+        return "~" + path[len(home.rstrip(os.sep)):]
+    return path
+
+
 HELP = """\
 On the main screen
   n        do the next step the status suggests
@@ -3065,8 +3073,11 @@ class KilnApp(App):
                                            "variant": variant}),
                  yes="Download")
 
-    # A dialog this tall still fits a 24-row terminal.
+    # A dialog this tall still fits a 24-row terminal: six files, or
+    # three and three of their other names, which can each take two
+    # rows (tried at 80x24 with seven files and four long names).
     DELETE_LIST = 6
+    LINKS_LIST = 3
 
     def action_delete_model(self):
         m = self.selected()
@@ -3108,26 +3119,30 @@ class KilnApp(App):
         self._looking = False
         disk = m["disk"]
         files = disk["files"]
-        shown = files[:self.DELETE_LIST]
+        room = self.DELETE_LIST if not (found and found["delete"]) else 3
+        shown = files[:room]
         if len(files) > len(shown):
-            shown = files[:self.DELETE_LIST - 1] + [
-                "and %d more" % (len(files) - self.DELETE_LIST + 1)]
+            shown = files[:room - 1] + [
+                "and %d more" % (len(files) - room + 1)]
         body = ["%s GB in %d file%s, from models:" % (
             disk["gb"], len(files), "" if len(files) == 1 else "s")]
         body += ["  " + f for f in shown]
-        links_ = []
+        req = {"action": "rm", "variant": m["id"]}
         if found:
-            links_ = found["delete"]
+            # Only the names shown go: kiln rm says what is left.
+            links_ = found["delete"][:self.LINKS_LIST]
+            req["links"] = links_
             if links_:
                 body.append("Also their other names, so the space is "
                             "freed:")
-                body += ["  " + p for p in links_[:self.DELETE_LIST]]
-                if len(links_) > self.DELETE_LIST:
-                    body.append("  and %d more" % (
-                        len(links_) - self.DELETE_LIST))
+                body += ["  " + short_home(p) for p in links_]
+            more = len(found["delete"]) - len(links_)
+            if more:
+                body.append("  and %d more, left for kiln rm %s in a "
+                            "terminal" % (more, m["id"]))
             for path in found["kept"]:
                 body.append("Keeps %s: another name of the same file, "
-                            "in models." % path)
+                            "in models." % os.path.basename(path))
             if found.get("error"):
                 body.append("Could not look for their other names (%s), "
                             "so this frees less than that."
@@ -3141,9 +3156,6 @@ class KilnApp(App):
         for name, label in disk["kept"]:
             body.append("Keeps %s: %s uses it too." % (name, label))
         body.append("Getting it back means downloading it again (d).")
-        req = {"action": "rm", "variant": m["id"]}
-        if links_:
-            req["links"] = links_
         self.push_screen(
             Confirm("Delete %s?" % m["label"], "\n".join(body),
                     yes="Delete", danger=True),

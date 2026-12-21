@@ -275,13 +275,27 @@ def rm(win, args):
             say("", " Cancelled. Nothing was deleted.")
             return 0
     print()
-    # Each other name must still be one of these files when it goes:
-    # what they are now, before the names in models are gone.
-    ids = set(filter(None, (links.identity(p) for p in paths)))
+    # How many names each file has now, before any goes: each other
+    # name must still be one of these files when it is deleted, and at
+    # the end any name left (not found, not given, or that would not
+    # go) is said, since its file still holds the space.
+    count = {}                      # (dev, ino) -> [names left, size]
+    for path in paths:
+        ident = links.identity(path)
+        if ident:
+            count[ident] = [os.lstat(path).st_nlink,
+                            os.lstat(path).st_size]
+
+    def gone(ident):
+        if ident in count:
+            count[ident][0] -= 1
+
     failed = ""
     for n, path in zip(names, paths):
+        ident = links.identity(path)
         try:
             os.remove(path)
+            gone(ident)
         except FileNotFoundError:
             pass
         except OSError as e:
@@ -291,36 +305,40 @@ def rm(win, args):
             print(" [FAIL] %s: %s" % (n, e.strerror or e))
             break
         print(" [deleted] " + n)
-    left = []
     if not failed:
         for path in others:
+            ident = links.identity(path)
             if links.inside(path, "models"):
-                left.append(path)
                 print(" [kept] %s: in models, where another model may "
                       "use it" % path)
                 continue
-            if links.identity(path) not in ids:
-                left.append(path)
+            if ident not in count:
                 print(" [kept] %s: no longer one of these files" % path)
                 continue
             try:
                 os.remove(path)
             except OSError as e:
-                left.append(path)
                 print(" [FAIL] %s: %s" % (path, e.strerror or e))
                 continue
+            gone(ident)
             print(" [deleted] " + path)
+        # Another model's file in models that is the same file is kept
+        # on purpose, and said above.
+        for n in os.listdir("models"):
+            if n not in names:
+                gone(links.identity(os.path.join("models", n)))
     say("", " Free space here: %s GB  (was %s GB)" % (free_gb("models"),
                                                     before))
     if failed:
         say(" Stopped at %s, and left the rest. Is something using it?"
             % failed)
         return 1
-    if left:
-        say(" %d other name%s of these files %s still there, and keep%s "
-            "their space in use." % (len(left), "" if len(left) == 1 else "s",
-                                     "is" if len(left) == 1 else "are",
-                                     "s" if len(left) == 1 else ""))
+    still = sum(n for n, _ in count.values() if n > 0)
+    if still:
+        held = sum(size for n, size in count.values() if n > 0)
+        say(" %d other name%s of these files %s still on disk, so %.1f GB "
+            "stays in use." % (still, "" if still == 1 else "s",
+                               "is" if still == 1 else "are", held / 1e9))
         return 1
     say(" To get it back: %s get %s" % (kiln, fam_id))
     return 0
@@ -338,18 +356,19 @@ def elsewhere(names, linked, yes):
     if not linked:
         return []
     if yes:
+        raw = os.environ.get("KILN_RM_LINKS")
+        if raw is None:
+            say("", " Some are hard links: the same file has another name, "
+                    "which keeps", " its space in use. Without --yes, "
+                    "kiln rm finds those and deletes", " them too.")
+            return []
         try:
-            given = json.loads(os.environ.get("KILN_RM_LINKS") or "[]")
+            given = json.loads(raw)
         except ValueError:
             given = []
         if not isinstance(given, list):
             given = []
-        given = [p for p in given if isinstance(p, str)]
-        if not given:
-            say("", " Some are hard links: the same file has another name, "
-                    "which keeps", " its space in use. Without --yes, "
-                    "kiln rm finds those and deletes", " them too.")
-        return given
+        return [p for p in given if isinstance(p, str)]
     say("", " Some are hard links: the same file has other names. Looking "
             "for them (%d s at most)..." % links.LOOK_S)
     found = links.plan(names, "models")
