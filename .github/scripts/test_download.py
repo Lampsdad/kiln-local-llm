@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -372,17 +373,25 @@ class Progress(unittest.TestCase):
         finally:
             os.close(slave)
         self.addCleanup(os.close, master)
+        # Read while it runs: macOS drops what is left unread once the
+        # last writer closes the terminal.
+        chunks = []
+
+        def drain():
+            while True:
+                try:
+                    more = os.read(master, 65536)
+                except OSError:     # Linux: the other end has closed
+                    return
+                if not more:        # macOS
+                    return
+                chunks.append(more)
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
         proc.communicate(download.FETCH)
         self.assertEqual(proc.returncode, 0)
-        drawn = b""
-        while True:
-            try:
-                more = os.read(master, 65536)
-            except OSError:     # Linux: the other end has closed
-                break
-            if not more:
-                break
-            drawn += more
+        reader.join(30)
+        drawn = b"".join(chunks)
         # Drawn as tqdm draws it: down a row for the second bar, and up.
         self.assertIn(b"reconstructing file:  25%\x1b[A", drawn)
 

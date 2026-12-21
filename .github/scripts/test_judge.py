@@ -1455,6 +1455,18 @@ class Hooks(Sandbox):
         self.assertIn("stopped the judge", out)
         self.assertFalse(judge.is_up())
 
+    def test_a_service_that_dies_at_once_says_why(self):
+        dies = os.path.join(self.tmp, "dies.py")
+        with open(dies, "w") as fh:
+            fh.write("import sys\nsys.stderr.write('Traceback\\n"
+                     "OSError: cannot bind here\\n')\nsys.exit(1)\n")
+        with mock.patch.object(judge, "ENTRY", dies):
+            ok, line = judge.start()
+        self.assertFalse(ok)
+        self.assertIn("did not start on 127.0.0.1:%d (it said: OSError: "
+                      "cannot bind here)" % self.port, line)
+        self.assertFalse(judge.is_up())
+
     def test_ready_leaves_an_opencode_kiln_was_never_given_alone(self):
         os.makedirs(self.cfg_dir)
         with mock.patch.object(features, "is_on", lambda name, *a: True):

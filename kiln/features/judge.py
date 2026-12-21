@@ -242,17 +242,29 @@ def start(quiet=False):
                        "is listening on 127.0.0.1:%d (KILN_JUDGE_PORT picks "
                        "another port)." % p)
     token = secrets.token_urlsafe(24)
+    # What the service says on its way down, for the line below when it
+    # never answers. It writes nothing there while it runs.
+    errors = os.path.join(STATE_DIR, "judge.err")
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        err = open(errors, "wb")
+    except OSError:
+        err = None
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
-          "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": ROOT,
-          "env": dict(os.environ, KILN_JUDGE_TOKEN=token)}
+          "stderr": err or subprocess.DEVNULL, "close_fds": True,
+          "cwd": ROOT, "env": dict(os.environ, KILN_JUDGE_TOKEN=token)}
     if os.name == "nt":
         # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: no console, and it
         # outlives the window kiln start runs in.
         kw["creationflags"] = 0x00000008 | 0x00000200
     else:
         kw["start_new_session"] = True
-    proc = subprocess.Popen([sys.executable, ENTRY, "judge", "serve",
-                             "--port", str(p), "--log", LOG], **kw)
+    try:
+        proc = subprocess.Popen([sys.executable, ENTRY, "judge", "serve",
+                                 "--port", str(p), "--log", LOG], **kw)
+    finally:
+        if err:
+            err.close()
     _started.append(proc)
     _write_state({"pid": proc.pid, "port": p, "token": token})
     end = time.time() + START_WAIT
@@ -271,8 +283,20 @@ def start(quiet=False):
         except subprocess.TimeoutExpired:
             pass
     _forget_state()
-    return False, ("kiln: the judge did not start on 127.0.0.1:%d. Run it "
-                   "in the foreground to see why: kiln judge serve" % p)
+    said = _last_line(errors)
+    return False, ("kiln: the judge did not start on 127.0.0.1:%d%s. Run it "
+                   "in the foreground to see why: kiln judge serve"
+                   % (p, " (it said: %s)" % said if said else ""))
+
+
+def _last_line(path):
+    """The last line a file holds, at most 300 characters, or ""."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh if ln.strip()]
+    except OSError:
+        return ""
+    return lines[-1][:300] if lines else ""
 
 
 def stop():

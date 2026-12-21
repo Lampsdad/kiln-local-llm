@@ -409,7 +409,9 @@ class TunnelRefused(Sandbox):
                             'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertRegex(r.stdout, r"HOOKS \[(Z\S*)?\]")
+        # Gone, or a zombie its parent has not reaped. macOS pads the
+        # column: "Z<  ".
+        self.assertRegex(r.stdout, r"HOOKS \[\s*(Z\S*)?\s*\]")
 
 
 class StartScripts(unittest.TestCase):
@@ -828,7 +830,8 @@ class MtpProbe(Sandbox):
             with open(os.path.join(self.tmp, "models", "Qwen4-35B-A3B-Q4_K"
                                    + part + ".gguf"), "wb") as fh:
                 fh.truncate(size)
-        smi = self.script("nvidia-smi", "echo '32607, NVIDIA GeForce RTX 5090'")
+        smi = self.script("nvidia-smi", "echo '32607, NVIDIA GeForce RTX 5090'",
+                          exe="nvidia-smi")
         env = {"PATH": os.path.dirname(smi) + os.pathsep
                        + os.environ.get("PATH", "/usr/bin:/bin"),
                "V_PREFIX": "Qwen4-35B-A3B", "V_ID": "qwen4-35b",

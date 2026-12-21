@@ -43,13 +43,18 @@ GLIMMER = ["glimmer-30b"]
 OPT_IN = [f for f in M if M[f]["group"] not in ("qwen", "qwen4")]
 
 
+# Read once: a test that patches sys.platform (hardware.sys is sys)
+# must not make sized() write out every byte on Windows.
+WINDOWS = sys.platform == "win32"
+
+
 def sized(path, size):
     """A file of `size` bytes that takes no disk space. truncate() makes
     a sparse file on Linux and macOS, but on Windows CPython extends a
     file by writing out every zero: minutes for a 33 GB model on a CI
     runner. So on Windows, mark the file sparse and write its last byte."""
     with open(path, "wb") as fh:
-        if size and sys.platform == "win32":
+        if size and WINDOWS:
             import ctypes
             import msvcrt
             from ctypes import wintypes
