@@ -780,7 +780,7 @@ class MtpProbe(Sandbox):
             "Slots: 4, sharing one window (a client is told 56K)",
             "[note] kiln suggests 1 for a 112K window."])
 
-    def test_fewer_slots_than_were_set_say_why(self):
+    def test_fewer_slots_than_were_wanted_say_why(self):
         # kiln slots 4, and a window with room for two, or for one.
         said, args, _ = self.slot_args(
             self.SLOT_HELP, "SLOTS=2; SLOTS_SET=4; SLOTS_SUGGESTED=2; "
@@ -788,19 +788,16 @@ class MtpProbe(Sandbox):
         self.assertEqual(args.split()[:2], ["--parallel", "2"])
         self.assertEqual(said, [
             "Slots: 2, sharing one window (a client is told 120K)",
-            "Slots: 2 of the 4 set (kiln slots): this 152K window has "
-            "room for 2"])
+            "Slots: 2 of the 4 wanted: this 152K window has room for 2"])
         said, args, _ = self.slot_args(
             self.SLOT_HELP, "SLOTS=1; SLOTS_SET=4; CTX=114688;")
         self.assertEqual((said, args), (
-            ["Slots: 1 of the 4 set (kiln slots): this 112K window has "
-             "room for 1"], "--parallel 1"))
+            ["Slots: 1 of the 4 wanted: this 112K window has room for 1"], "--parallel 1"))
         # No card to size a window for: llama.cpp sizes it.
         said, args, _ = self.slot_args(self.SLOT_HELP,
                                        "SLOTS=1; SLOTS_SET=4; CTX=0;")
         self.assertEqual((said, args), (
-            ["Slots: 1 of the 4 set (kiln slots): kiln could not size "
-             "this window"], "--parallel 1"))
+            ["Slots: 1 of the 4 wanted: kiln could not size this window"], "--parallel 1"))
         # A build that cannot share says that, and not this as well.
         said, _, _ = self.slot_args("usage: llama-server\n",
                                     "SLOTS=2; SLOTS_SET=4; CTX=155648;")

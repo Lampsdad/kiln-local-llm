@@ -292,10 +292,10 @@ kiln_model_args() {
 # --parallel N would cut it into N parts. A build without the flag
 # starts with one slot and says so.
 #
-# SLOTS is what this start opens: as many as were asked for
-# (SLOTS_SET) and the window has room for (SLOTS_SUGGESTED), which
-# kiln/core/hardware.py works out (slots_open). KILN_SLOTS=N opens N
-# whatever the window.
+# SLOTS is what this start opens: as many as are wanted (SLOTS_SET:
+# kiln slots, or two while the judge is on) and the window has room
+# for (SLOTS_SUGGESTED), which kiln/core/hardware.py works out
+# (slots_open). KILN_SLOTS=N opens N whatever the window.
 #
 # --slot-prompt-similarity 0.5: a request takes over a slot that
 # already holds half of its prompt, and the one idle longest
@@ -333,12 +333,12 @@ kiln_slot_args() {
                 SLOTS=1; SLOTS_SET=1 ;;
         esac
     fi
-    # Fewer than kiln slots asked for: say why.
+    # Fewer than were wanted: say why.
     if [ "${SLOTS_SET:-1}" -gt "$SLOTS" ] 2>/dev/null; then
         if [ "${CTX:-0}" -gt 0 ] 2>/dev/null; then
-            echo "Slots: $SLOTS of the $SLOTS_SET set (kiln slots): this $((CTX / 1024))K window has room for $SLOTS"
+            echo "Slots: $SLOTS of the $SLOTS_SET wanted: this $((CTX / 1024))K window has room for $SLOTS"
         else
-            echo "Slots: $SLOTS of the $SLOTS_SET set (kiln slots): kiln could not size this window"
+            echo "Slots: $SLOTS of the $SLOTS_SET wanted: kiln could not size this window"
         fi
     fi
     if [ -n "$CACHE_RAM" ]; then

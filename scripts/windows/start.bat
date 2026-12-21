@@ -273,9 +273,9 @@ if %SLOTS% GTR 1 (
     set /a SESSION_K=SESSION_CTX/1024
     if "%SESSION_CTX%"=="0" (echo   slots   : %SLOTS%  ^(one window shared^)) else (echo   slots   : %SLOTS%  ^(one window shared; a client is told !SESSION_K!K^))
 )
-:: Fewer than kiln slots asked for: say why.
+:: Fewer than were wanted: say why.
 if %SLOTS_SET% GTR %SLOTS% (
-    if "%PROBED%"=="0" (echo   slots   : %SLOTS% of the %SLOTS_SET% set  ^(kiln could not size this window^)) else (echo   slots   : %SLOTS% of the %SLOTS_SET% set  ^(this window has room for %SLOTS%^))
+    if "%PROBED%"=="0" (echo   slots   : %SLOTS% of the %SLOTS_SET% wanted  ^(kiln could not size this window^)) else (echo   slots   : %SLOTS% of the %SLOTS_SET% wanted  ^(this window has room for %SLOTS%^))
 )
 if defined TIER_LABEL echo   hardware: %TIER_LABEL%
 if not "%CORES%"=="0" echo   threads : %CORES%  ^(physical cores^)
@@ -729,10 +729,10 @@ exit /b 0
 :: rationale below; what was measured is in docs\NOTES.md ("Slots and
 :: the RAM cache").
 ::
-:: SLOTS is what this start opens: as many as were asked for
-:: (SLOTS_SET) and the window has room for (SLOTS_SUGGESTED), which
-:: kiln\core\hardware.py works out (slots_open). KILN_SLOTS=N opens N
-:: whatever the window.
+:: SLOTS is what this start opens: as many as are wanted (SLOTS_SET:
+:: kiln slots, or two while the judge is on) and the window has room
+:: for (SLOTS_SUGGESTED), which kiln\core\hardware.py works out
+:: (slots_open). KILN_SLOTS=N opens N whatever the window.
 set "SLOT_ARGS=--parallel 1"
 if %SLOTS% GTR 1 (
     "%BINARY%" --help 2>&1 | findstr /C:"--kv-unified" >nul
