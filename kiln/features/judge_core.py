@@ -146,6 +146,12 @@ _SECRET_HINT = re.compile(
 _SAFE_ENV_EXAMPLE = re.compile(
     r"(^|[\\/])\.env\.(example|sample|template)$", re.I)
 _SHELL_SAFE_CHARS = re.compile(r"^[A-Za-z0-9 _./=:@,+%~^-]+$")
+# echo <base64> | base64 -d, and nothing else: no second pipe, no file
+# (-o), no $( ) or backticks. Spaces and tabs only, since a newline
+# would start a second command.
+_BASE64_PRINT = re.compile(
+    r"echo[ \t]+(?:-n[ \t]+)?(['\"]?)[A-Za-z0-9+/]+={0,2}\1"
+    r"[ \t]*\|[ \t]*base64[ \t]+(?:-d|-D|--decode)")
 _GIT_READ = {"status", "diff", "log", "show", "blame"}
 _GIT_BRANCH_FLAGS = {"-a", "-r", "-v", "-vv", "--list", "--show-current",
                      "--all", "--remotes"}
@@ -224,6 +230,9 @@ def _rule_shell(req):
             for k in inp):
         return None
     cmd = cmd.strip()
+    if len(cmd) <= 2000 and _BASE64_PRINT.fullmatch(cmd):
+        return {"verdict": "allow",
+                "reason": "Decoding base64 only prints it; nothing runs."}
     if not cmd or len(cmd) > 300 or not _SHELL_SAFE_CHARS.match(cmd):
         return None
     toks = cmd.split()
