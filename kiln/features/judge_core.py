@@ -25,6 +25,7 @@ import os
 import posixpath
 import re
 import socket
+import socketserver
 import threading
 import time
 import urllib.error
@@ -858,6 +859,17 @@ def _log_line(path, lock, req, reply):
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 
 
+class _Server(ThreadingHTTPServer):
+    """No lookup of its own address's name before it listens: Python's
+    HTTPServer asks socket.getfqdn, which on a Mac can take longer than
+    kiln waits for the judge to answer. Nothing here reads the name."""
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def make_server(cfg, host="127.0.0.1", port=8081, token=None):
     """Build (not start) the threaded HTTP server. token: what POST /stop
     must carry to end it; without one nothing can stop it over HTTP."""
@@ -977,9 +989,7 @@ def make_server(cfg, host="127.0.0.1", port=8081, token=None):
                           req if isinstance(req, dict) else {}, reply)
             self._send(200, reply)
 
-    srv = ThreadingHTTPServer((host, port), Handler)
-    srv.daemon_threads = True
-    return srv
+    return _Server((host, port), Handler)
 
 
 def serve(cfg, host="127.0.0.1", port=8081, token=None):

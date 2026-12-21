@@ -477,6 +477,18 @@ class Rules(unittest.TestCase):
 #  HTTP service
 # ---------------------------------------------------------------
 
+class Listening(unittest.TestCase):
+    def test_it_listens_without_looking_up_its_own_name(self):
+        # Python's HTTPServer asks socket.getfqdn before it listens,
+        # which on a Mac outlasted kiln's wait for the judge.
+        with mock.patch.object(judge_core.socket, "getfqdn",
+                               side_effect=AssertionError("looked up")):
+            srv = judge_core.make_server({"base_url": "http://127.0.0.1:1",
+                                          "model": "x"}, "127.0.0.1", 0)
+        srv.server_close()
+        self.assertEqual(srv.server_name, "127.0.0.1")
+
+
 class Service(Base):
     @classmethod
     def setUpClass(cls):
