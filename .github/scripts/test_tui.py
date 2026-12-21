@@ -405,6 +405,23 @@ class App(unittest.TestCase):
             app.show_status(s)
         self.drive(go)
 
+    def test_job_output_that_arrives_while_quitting_is_dropped(self):
+        # poll_job runs every 0.4 s and can fire after quitting has begun
+        # taking the widgets down; a job's output then must not crash
+        # the app (NoMatches '#log' once failed CI).
+        async def go(app, pilot):
+            await pilot.press("o")
+            for _ in range(40):
+                await pilot.pause(0.05)
+                if app.job_id:
+                    break
+            self.assertTrue(app.job_id)
+            await app.query_one("#log").remove()
+            app.job_offset = 0
+            app.poll_job()
+            await pilot.pause(0.5)
+        self.drive(go)
+
     def test_a_dflash_drafter_is_called_that(self):
         # Muse Glimmer's draft model is no MTP head. Its row and the
         # Server panel say what it is, where the 27B's say MTP; m still

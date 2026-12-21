@@ -2501,15 +2501,17 @@ class KilnApp(App):
         self.refresh_bindings()
 
     def poll_job(self):
+        # Every 0.4 s, so it can fire while quitting takes the widgets
+        # down: then there is nowhere to show the output.
         try:
             live = self.query_one("#live", Static)
+            log = self.query_one("#log", RichLog)
         except NoMatches:
-            return  # quitting has begun taking the widgets down
+            return
         job = self.ctl.jobs.get(self.job_id) if self.job_id else None
         if job is None:
             return
         v = job.view(self.job_offset)
-        log = self.query_one("#log", RichLog)
         if v["truncated"]:
             say(log, "[earlier output trimmed]")
         if v["text"]:
