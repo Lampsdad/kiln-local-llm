@@ -979,6 +979,10 @@ class App(unittest.TestCase):
             {"quant": "UD-Q4_K_XL", "ctx": 131072, "ctx_no_mtp": 233472}]
         async def go(app, pilot):
             await pilot.press("b")
+            # Let the screen settle first, as a person would: closed
+            # while it mounts, Textual's Header can still update its
+            # title afterwards and fail (NoMatches, once on CI).
+            await pilot.pause(0.1)
             choice = next(s for s in app.screen.setups if s.id == "base:UD-Q4_K_XL")
             app.screen.use(vars(choice))
             await pilot.pause()
@@ -1105,6 +1109,7 @@ class App(unittest.TestCase):
 
         async def go(app, pilot):
             await pilot.press("b")
+            await pilot.pause(0.1)
             app.screen.selected_result = lambda: {
                 "id": "base:UD-Q4_K_XL", "variant": "base", "label": "Qwen3.8-27B",
                 "quant": "UD-Q4_K_XL", "mtp": True, "gen_tps": 80.0}
