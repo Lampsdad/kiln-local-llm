@@ -168,6 +168,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Deleting a model frees its space when it is hard-linked.** A model
+  file with another name (a hard link from a second checkout, a scratch
+  folder or another app's model folder) kept its bytes after `kiln rm`
+  or `D` in `kiln tui` deleted its name in `models/`, and both only
+  warned that this "frees less". Now they find its other names, list
+  them in the question, and delete them too. Windows lists a file's
+  names itself. On Linux and macOS kiln looks through your home folder
+  and then the rest of that disk, for 30 s at most, and says how many
+  it did not find. A name another model in `models/` uses is kept, and
+  each name is deleted only while it is still the same file. `--yes`
+  alone still leaves the other names, and says so.
 - **`kiln tui` keeps the numbers in view while a model serves.** At
   120x30 Run statistics showed two lines; the Models list now gives up
   rows first, down to one model, until it has six. The Agents line is

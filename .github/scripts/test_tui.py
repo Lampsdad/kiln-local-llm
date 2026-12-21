@@ -235,9 +235,18 @@ class FakeControl:
         self.requests = []
         self.defaults = []
         self.output = output
+        # What other_names finds for a hard-linked model (D).
+        self.found = {"delete": [], "kept": [], "missing": 0, "frees": 0}
+        self.looked = []
 
     def status(self):
         return self._status
+
+    def other_names(self, fam_id):
+        self.looked.append(fam_id)
+        if isinstance(self.found, Exception):
+            raise self.found
+        return self.found
 
     def set_default(self, variant):
         # As the real one: saved at once, and in the next status.
@@ -1469,7 +1478,7 @@ class App(unittest.TestCase):
             self.assertIsInstance(app.screen, self.tui_app.Confirm)
             self.assertIn("21.4 GB in 1 file", app.screen.body)
             self.assertIn("Qwen3.8-27B-UD-Q5_K_XL.gguf", app.screen.body)
-            self.assertNotIn("hard links", app.screen.body)
+            self.assertNotIn("other names", app.screen.body)
             await pilot.press("enter")
             await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
@@ -1481,6 +1490,8 @@ class App(unittest.TestCase):
         ctl = FakeControl()
         self.drive(go, ctl)
         self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base"}])
+        # One name per file: nothing to look for.
+        self.assertEqual(ctl.looked, [])
 
     def test_the_model_being_served_is_not_deleted(self):
         async def go(app, pilot):
@@ -1496,15 +1507,64 @@ class App(unittest.TestCase):
         _, ctl = self.drive(go, FakeControl(canned_status("ready")))
         self.assertEqual(ctl.requests, [])
 
-    def test_delete_says_when_it_frees_less(self):
+    def test_delete_lists_a_hard_links_other_names_and_deletes_them(self):
         st = canned_status()
         st["models"][0]["disk"]["linked"] = True
+        ctl = FakeControl(st)
+        copy = os.path.abspath(os.path.join("scratch", "copy.gguf"))
+        ctl.found = {"delete": [copy], "kept": [], "missing": 0,
+                     "frees": 21400000000}
 
         async def go(app, pilot):
             await pilot.press("D")
-            await pilot.pause(0.1)
-            self.assertIn("hard links", app.screen.body)
-        self.drive(go, FakeControl(st))
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, self.tui_app.Confirm):
+                    break
+            self.assertIn("Also their other names, so the space is freed:",
+                          app.screen.body)
+            self.assertIn(copy, app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        self.drive(go, ctl)
+        self.assertEqual(ctl.looked, ["base"])
+        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base",
+                                         "links": [copy]}])
+
+    def test_delete_says_what_it_could_not_find(self):
+        st = canned_status()
+        st["models"][0]["disk"]["linked"] = True
+        ctl = FakeControl(st)
+        ctl.found = {"delete": [], "kept": [], "missing": 2, "frees": 0}
+
+        async def go(app, pilot):
+            await pilot.press("D")
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, self.tui_app.Confirm):
+                    break
+            self.assertIn("2 other names were not found in 30 s of "
+                          "looking, so this frees 0.0 GB.", app.screen.body)
+            await pilot.press("y")
+            await pilot.pause(0.2)
+        self.drive(go, ctl)
+        self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base"}])
+
+    def test_delete_still_asks_when_looking_fails(self):
+        st = canned_status()
+        st["models"][0]["disk"]["linked"] = True
+        ctl = FakeControl(st)
+        ctl.found = OSError("Permission denied")
+
+        async def go(app, pilot):
+            await pilot.press("D")
+            for _ in range(20):
+                await pilot.pause(0.05)
+                if isinstance(app.screen, self.tui_app.Confirm):
+                    break
+            self.assertIn("Could not look for their other names "
+                          "(Permission denied)", app.screen.body)
+        self.drive(go, ctl)
 
     def test_delete_follows_the_row(self):
         st = canned_status()

@@ -11,6 +11,7 @@ would actually see go wrong.
 Hermetic: jobs run a Python one-liner rather than kiln.
 """
 import http.server
+import json
 import os
 import socket
 import sys
@@ -69,6 +70,19 @@ class BuildArgs(unittest.TestCase):
         self.assertEqual(control.title_for({"action": "rm",
                                             "variant": "base"}),
                          "Delete Qwen3.8-27B")
+
+    def test_the_other_names_to_delete_stay_off_the_command_line(self):
+        # cmd.exe would split a path with a space or an &; kiln rm
+        # reads them from its environment and checks each itself.
+        names = [os.path.abspath(os.path.join("scratch", "a b&c.gguf")),
+                 os.path.abspath("copy (1).gguf")]
+        self.ok({"action": "rm", "variant": "base", "links": names},
+                ["rm", "base", "--yes"], {"KILN_RM_LINKS": json.dumps(names)})
+        self.ok({"action": "rm", "variant": "base", "links": []},
+                ["rm", "base", "--yes"])
+        for bad in ("/a/b", ["relative/a.gguf"], [1], ["/a\0b"],
+                    ["/a"] * 257):
+            self.bad({"action": "rm", "variant": "base", "links": bad})
 
     def test_start_options(self):
         self.ok({"action": "switch", "variant": "base", "no_mtp": True,

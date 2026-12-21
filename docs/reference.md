@@ -99,6 +99,16 @@ builds share theirs). It lists the files and asks first; `--yes` skips
 the question. It refuses while the server is serving that model, or is
 still loading one. `kiln get` brings it back.
 
+A file with another name, a hard link made to save space, keeps its
+space in use until every name is gone. So when one of the files has
+other names, `kiln rm` looks for them, lists them in its question and
+deletes them too. Windows lists a file's names itself; on Linux and
+macOS kiln looks through your home folder and then the rest of that
+disk, for 30 s at most, and says how many names it did not find. It
+keeps a name another model in `models/` uses, and deletes each name
+only while it is still the same file. With `--yes`, the other names
+stay, and it says so.
+
 Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
 `kiln/core/hardware.py` sizes the context window on all of them.
@@ -606,8 +616,10 @@ Delete the file to start again from zero.
 
 `D` takes `d`'s place on the footer once a model is on disk. It lists
 the files it would delete and asks, with Cancel as the default, and
-runs `kiln rm`. It will not delete the model being served; stop it
-first with `x`.
+runs `kiln rm`. Where a file is hard-linked, it first looks for the
+file's other names, as `kiln rm` does, lists them in the same question,
+and deletes them too, so the space is freed. It will not delete the
+model being served; stop it first with `x`.
 
 Under the models, **Estimated speed** gives the highlighted model's
 writing and prefill speed, with and without its MTP head, as the
@@ -925,6 +937,7 @@ release, so old paths keep working.
 | `core/hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
 | `core/download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
 | `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, `kiln default` and `kiln slots`, which `kiln.sh` and `kiln.bat` run directly. |
+| `core/links.py` | Every name of a hard-linked file, so that `kiln rm` frees a model's space and not just its name in `models/`. Asks Windows for them; looks through the disk elsewhere. |
 | `core/control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `core/server.py` | The API key, what answers on kiln's port, and the URL a client on this machine should use. |
 | `core/plan.py` | What kiln would serve from this checkout: the files on disk for each model, the window `kiln start` would open, and the models a client config lists. |

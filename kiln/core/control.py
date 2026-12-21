@@ -39,6 +39,7 @@ care who else holds it.
 
 import codecs
 import glob
+import json
 import os
 import re
 import signal
@@ -57,6 +58,7 @@ sys.dont_write_bytecode = True
 from kiln.core import config  # noqa: E402
 from kiln.core import features  # noqa: E402
 from kiln.core import hardware  # noqa: E402
+from kiln.core import links  # noqa: E402
 from kiln.core import plan  # noqa: E402
 from kiln.core import server  # noqa: E402
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
@@ -212,8 +214,9 @@ def _exists(name):
 def removable(fam_id):
     """What `kiln rm` would delete for this family, or None when it has
     nothing on disk: the file names, their size together, whether any
-    is a hard link to a copy elsewhere (deleting it frees nothing), and
-    the shared files it would keep, as (name, family label)."""
+    has another name (a hard link), whose space stays in use until that
+    name goes too (other_names finds them), and the shared files it
+    would keep, as (name, family label)."""
     names, kept = hardware.removable(fam_id, plan.MODELS_DIR)
     if not names:
         return None
@@ -227,6 +230,15 @@ def removable(fam_id):
         linked = linked or st.st_nlink > 1
     return {"files": names, "gb": round(size / 1e9, 1), "linked": linked,
             "kept": [(n, hardware.MODELS[f]["label"]) for n, f in kept]}
+
+
+def other_names(fam_id):
+    """The other names of the hard-linked files `kiln rm` would delete
+    for this family, for D in kiln tui to list before it asks
+    (links.plan). Slow: it may look through the disk for up to
+    links.LOOK_S, so it is never part of status()."""
+    names, _ = hardware.removable(fam_id, plan.MODELS_DIR)
+    return links.plan(names, plan.MODELS_DIR)
 
 
 def model_rows(vram, rec_family):
@@ -674,8 +686,17 @@ def build_args(req):
         return args, env
     if action == "rm":
         # The front end has asked already; the verb would wait for a
-        # yes that a closed stdin cannot give.
-        return args + [variant, "--yes"], {}
+        # yes that a closed stdin cannot give. The other names it
+        # listed go in the environment, never on the command line:
+        # kiln rm deletes each only while it is still one of the
+        # model's files.
+        names = req.get("links") or []
+        if not (isinstance(names, list) and len(names) <= 256 and all(
+                isinstance(p, str) and os.path.isabs(p) and "\0" not in p
+                for p in names)):
+            raise ValueError("links must be a list of full paths")
+        env = {"KILN_RM_LINKS": json.dumps(names)} if names else {}
+        return args + [variant, "--yes"], env
     if variant and action != "get":
         raise ValueError("%s takes no variant" % action)
     return args + ([variant] if variant else []), {}
@@ -996,6 +1017,9 @@ class Control:
         if variant and variant not in hardware.MODELS:
             raise ValueError("unknown variant %r" % variant)
         config.set_default_model(variant)
+
+    def other_names(self, fam_id):
+        return other_names(fam_id)
 
     def blocking(self, state=None):
         """The job that stops another from starting, or None. A start

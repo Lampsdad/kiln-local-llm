@@ -47,6 +47,7 @@ from kiln.features import bench  # noqa: E402
 from kiln.core import community  # noqa: E402
 from kiln.core import control  # noqa: E402
 from kiln.core import hardware  # noqa: E402
+from kiln.core import links  # noqa: E402
 from kiln.core import server  # noqa: E402
 from kiln.core import usage  # noqa: E402
 from kiln.features import fidelity  # noqa: E402
@@ -1951,6 +1952,8 @@ class KilnApp(App):
         self.preferred_quant = None
         self._prefs_applied = False
         self._refreshing = False
+        # D is finding a model's other names (hard links).
+        self._looking = False
         self.row_ids = []
         self._rows_sig = None
         self.job_id = None
@@ -3067,7 +3070,7 @@ class KilnApp(App):
 
     def action_delete_model(self):
         m = self.selected()
-        if not (m and m.get("disk")):
+        if not (m and m.get("disk")) or self._looking:
             return
         srv = self.status["server"]
         if srv["state"] == "ready" and srv["alias"] == m["alias"]:
@@ -3078,6 +3081,31 @@ class KilnApp(App):
             self.notify("The server is loading a model. Wait for it, or "
                         "stop it (x), then delete.", severity="warning")
             return
+        if not m["disk"].get("linked"):
+            self.confirm_delete(m, None)
+            return
+        # A hard link: the space is only freed once the file's other
+        # names go too, so find them first, to list them in the dialog.
+        self._looking = True
+        self.notify("Some of its files have other names (hard links). "
+                    "Looking for them, %d s at most." % links.LOOK_S,
+                    timeout=4)
+        self.find_other_names(m)
+
+    @work(thread=True, group="links", exit_on_error=False)
+    def find_other_names(self, m):
+        try:
+            found = self.ctl.other_names(m["id"])
+        except Exception as e:  # keep the app alive; say what broke
+            found = {"delete": [], "kept": [], "missing": 0, "frees": 0,
+                     "error": str(e)}
+        try:
+            self.call_from_thread(self.confirm_delete, m, found)
+        except RuntimeError:     # the app has gone
+            pass
+
+    def confirm_delete(self, m, found):
+        self._looking = False
         disk = m["disk"]
         files = disk["files"]
         shown = files[:self.DELETE_LIST]
@@ -3087,17 +3115,39 @@ class KilnApp(App):
         body = ["%s GB in %d file%s, from models:" % (
             disk["gb"], len(files), "" if len(files) == 1 else "s")]
         body += ["  " + f for f in shown]
-        if disk.get("linked"):
-            body.append("Some are hard links to a copy kept elsewhere, so "
-                        "this frees less than that.")
+        links_ = []
+        if found:
+            links_ = found["delete"]
+            if links_:
+                body.append("Also their other names, so the space is "
+                            "freed:")
+                body += ["  " + p for p in links_[:self.DELETE_LIST]]
+                if len(links_) > self.DELETE_LIST:
+                    body.append("  and %d more" % (
+                        len(links_) - self.DELETE_LIST))
+            for path in found["kept"]:
+                body.append("Keeps %s: another name of the same file, "
+                            "in models." % path)
+            if found.get("error"):
+                body.append("Could not look for their other names (%s), "
+                            "so this frees less than that."
+                            % found["error"])
+            elif found["missing"]:
+                n = found["missing"]
+                body.append("%d other name%s not found in %d s of "
+                            "looking, so this frees %.1f GB." % (
+                                n, " was" if n == 1 else "s were",
+                                links.LOOK_S, found["frees"] / 1e9))
         for name, label in disk["kept"]:
             body.append("Keeps %s: %s uses it too." % (name, label))
         body.append("Getting it back means downloading it again (d).")
+        req = {"action": "rm", "variant": m["id"]}
+        if links_:
+            req["links"] = links_
         self.push_screen(
             Confirm("Delete %s?" % m["label"], "\n".join(body),
                     yes="Delete", danger=True),
-            lambda ok: ok and self.run_request({"action": "rm",
-                                                "variant": m["id"]}))
+            lambda ok: ok and self.run_request(req))
 
     def action_stop(self):
         self.ask("Stop the server?", "Stops llama-server and the Cloudflare "

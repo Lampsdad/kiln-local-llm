@@ -10,11 +10,13 @@ Run by cleanup .sh/.bat, which pause where they always did. kiln.sh and
 kiln.bat run rm themselves. kiln bench and kiln quality, which used
 these helpers too, are the bench feature's: kiln/features/sweep.py.
 """
+import json
 import os
 import shutil
 import subprocess
 import sys
 
+from kiln.core import links
 from kiln.core.download import ask
 
 RULE = "=" * 60
@@ -256,9 +258,7 @@ def rm(win, args):
         print("    %-*s  %5.1f GB" % (width, n, size / 1e9))
     print("    %.1f GB in %d file%s" % (sum(sizes) / 1e9, len(names),
                                         "" if len(names) == 1 else "s"))
-    if linked:
-        say("", " Some are hard links to a copy kept elsewhere, so deleting"
-                " them frees", " less than that.")
+    others = elsewhere(names, linked, yes)
     for n, other in kept:
         say("", " Kept: %s" % n,
             "   %s uses it too." % hardware.MODELS[other]["label"])
@@ -275,6 +275,9 @@ def rm(win, args):
             say("", " Cancelled. Nothing was deleted.")
             return 0
     print()
+    # Each other name must still be one of these files when it goes:
+    # what they are now, before the names in models are gone.
+    ids = set(filter(None, (links.identity(p) for p in paths)))
     failed = ""
     for n, path in zip(names, paths):
         try:
@@ -288,14 +291,84 @@ def rm(win, args):
             print(" [FAIL] %s: %s" % (n, e.strerror or e))
             break
         print(" [deleted] " + n)
+    left = []
+    if not failed:
+        for path in others:
+            if links.inside(path, "models"):
+                left.append(path)
+                print(" [kept] %s: in models, where another model may "
+                      "use it" % path)
+                continue
+            if links.identity(path) not in ids:
+                left.append(path)
+                print(" [kept] %s: no longer one of these files" % path)
+                continue
+            try:
+                os.remove(path)
+            except OSError as e:
+                left.append(path)
+                print(" [FAIL] %s: %s" % (path, e.strerror or e))
+                continue
+            print(" [deleted] " + path)
     say("", " Free space here: %s GB  (was %s GB)" % (free_gb("models"),
                                                     before))
     if failed:
         say(" Stopped at %s, and left the rest. Is something using it?"
             % failed)
         return 1
+    if left:
+        say(" %d other name%s of these files %s still there, and keep%s "
+            "their space in use." % (len(left), "" if len(left) == 1 else "s",
+                                     "is" if len(left) == 1 else "are",
+                                     "s" if len(left) == 1 else ""))
+        return 1
     say(" To get it back: %s get %s" % (kiln, fam_id))
     return 0
+
+
+def elsewhere(names, linked, yes):
+    """The other names of these files of models that kiln rm deletes
+    with them, so that their space is freed, after saying so.
+
+    Asked at a terminal, it looks for them (links.plan) and lists them
+    before the question. With --yes it deletes only the names the app
+    looked for and listed in its own dialog, passed in KILN_RM_LINKS
+    (one JSON list, kept off the command line, which cmd.exe would
+    split), and any it was not given stay."""
+    if not linked:
+        return []
+    if yes:
+        try:
+            given = json.loads(os.environ.get("KILN_RM_LINKS") or "[]")
+        except ValueError:
+            given = []
+        if not isinstance(given, list):
+            given = []
+        given = [p for p in given if isinstance(p, str)]
+        if not given:
+            say("", " Some are hard links: the same file has another name, "
+                    "which keeps", " its space in use. Without --yes, "
+                    "kiln rm finds those and deletes", " them too.")
+        return given
+    say("", " Some are hard links: the same file has other names. Looking "
+            "for them (%d s at most)..." % links.LOOK_S)
+    found = links.plan(names, "models")
+    if found["delete"]:
+        say("", " Their other names, deleted with them so the space is "
+                "freed:", "")
+        for path in found["delete"]:
+            print("    " + path)
+    for path in found["kept"]:
+        say("", " Kept: %s" % path,
+            "   another name of the same file, in models.")
+    if found["missing"]:
+        n = found["missing"]
+        say("", " %d other name%s %s not found, and keep%s %s space in use: "
+                "this frees %.1f GB." % (
+                    n, "" if n == 1 else "s", "was" if n == 1 else "were",
+                    "s" if n == 1 else "", "its" if n == 1 else "their",
+                    found["frees"] / 1e9))
+    return found["delete"]
 
 
 def default(win, args):

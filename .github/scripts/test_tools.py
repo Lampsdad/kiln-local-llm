@@ -8,6 +8,7 @@ kiln bench and kiln quality are kiln/features/sweep.py: test_sweep.py.
 """
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -163,6 +164,100 @@ class Remove(Sandbox):
         # Still a model that starts, not two parts of one.
         for name in parts:
             self.assertIn(name, self.left())
+
+
+class RemoveHardLinks(Remove):
+    """A model hard-linked into models is only deleted, and its space
+    freed, once its other names go too. Looks only in the sandbox."""
+
+    def setUp(self):
+        Remove.setUp(self)
+        self.here = os.path.realpath(os.getcwd())
+        os.makedirs("scratch")
+        self.copy = os.path.join(self.here, "scratch", "copy.gguf")
+        os.link(os.path.join("models", self.BASE), self.copy)
+        patch = mock.patch.object(tools.links, "search_roots",
+                                  lambda paths: [self.here])
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_its_other_names_are_listed_and_go_with_it(self):
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Their other names, deleted with them", out)
+        self.assertIn("[deleted] " + self.copy, out)
+        self.assertFalse(os.path.exists(self.copy))
+        self.assertNotIn(self.BASE, self.left())
+
+    def test_no_leaves_every_name(self):
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"n\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn(self.copy, out)
+        self.assertTrue(os.path.exists(self.copy))
+        self.assertIn(self.BASE, self.left())
+
+    def test_a_name_it_cannot_find_is_said(self):
+        with mock.patch.object(tools.links, "search_roots",
+                               lambda paths: [os.path.join(self.here,
+                                                           "models")]):
+            rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
+        if sys.platform == "win32":     # Windows lists every name
+            self.assertFalse(os.path.exists(self.copy))
+            return
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 other name was not found, and keeps its space "
+                      "in use: this frees 0.0 GB.", out)
+        self.assertTrue(os.path.exists(self.copy))
+
+    def test_another_models_file_that_is_the_same_file_is_kept(self):
+        os.remove(os.path.join("models", self.ABLIT))
+        os.link(os.path.join("models", self.BASE),
+                os.path.join("models", self.ABLIT))
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("another name of the same file, in models", out)
+        self.assertIn(self.ABLIT, self.left())
+        self.assertFalse(os.path.exists(self.copy))
+
+    def test_yes_alone_leaves_other_names_and_says_so(self):
+        with mock.patch.dict(os.environ, {"KILN_RM_LINKS": ""}):
+            rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("the same file has another name", out)
+        self.assertTrue(os.path.exists(self.copy))
+
+    def test_yes_deletes_exactly_the_names_it_is_given(self):
+        other = os.path.join(self.here, "scratch", "not-the-same.gguf")
+        with open(other, "wb") as fh:
+            fh.write(b"x")
+        ablit = os.path.join(self.here, "models", self.ABLIT)
+        given = [self.copy, other, ablit]
+        with mock.patch.dict(os.environ,
+                             {"KILN_RM_LINKS": json.dumps(given)}):
+            rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[deleted] " + self.copy, out)
+        self.assertFalse(os.path.exists(self.copy))
+        # Not one of the model's files, or kiln's own folder: kept.
+        self.assertIn("[kept] %s: no longer one of these files" % other, out)
+        self.assertTrue(os.path.exists(other))
+        self.assertIn("[kept] %s: in models" % ablit, out)
+        self.assertIn(self.ABLIT, self.left())
+        self.assertIn("2 other names of these files are still there", out)
+
+    def test_a_name_that_will_not_go_is_said(self):
+        real = os.remove
+
+        def locked(path):
+            if path == self.copy:
+                raise PermissionError(13, "Permission denied")
+            real(path)
+        with mock.patch.object(tools.os, "remove", locked):
+            rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("[FAIL] %s: Permission denied" % self.copy, out)
+        self.assertIn("1 other name of these files is still there", out)
+        self.assertNotIn(self.BASE, self.left())
 
 
 class Default(Sandbox):
