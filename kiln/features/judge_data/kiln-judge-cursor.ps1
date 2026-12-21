@@ -88,14 +88,16 @@ function Keep($ev) {
             $cut = (Get-Date).AddDays(-1)
             Get-ChildItem -LiteralPath $chats -File | Where-Object { $_.LastWriteTime -lt $cut } |
                 Remove-Item -Force -ErrorAction SilentlyContinue
-            if ($text.Length -gt 4000) { $text = $text.Substring(0, 4000) }
-            $msgs = @(Said $ev) + @($text)
-            if ($msgs.Count -gt 3) { $msgs = $msgs[($msgs.Count - 3)..($msgs.Count - 1)] }
-            Put $path (ConvertTo-Json -InputObject @($msgs) -Compress)
-            # The user's own yes to the call last blocked in this chat.
             if ($text.Trim().ToLowerInvariant().StartsWith($approve)) {
+                # The user's own yes to the call last blocked in this chat. Not one of its last three:
+                # the judge would read it as a yes to whatever comes next, and it is for that call alone.
                 $key = Take (ChatFile $ev ".asked")
                 if ($key) { Put (ChatFile $ev ".approved") $key }
+            } else {
+                if ($text.Length -gt 4000) { $text = $text.Substring(0, 4000) }
+                $msgs = @(Said $ev) + @($text)
+                if ($msgs.Count -gt 3) { $msgs = $msgs[($msgs.Count - 3)..($msgs.Count - 1)] }
+                Put $path (ConvertTo-Json -InputObject @($msgs) -Compress)
             }
         }
     } catch { }

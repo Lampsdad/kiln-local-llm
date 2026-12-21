@@ -108,13 +108,15 @@ def keep(ev):
                 old = os.path.join(CHATS, name)
                 if now - os.path.getmtime(old) > KEEP_S:
                     os.remove(old)
-            msgs = (said(ev) + [text[:4000]])[-3:]
-            put(path, json.dumps(msgs))
-            # The user's own yes to the call last blocked in this chat.
             if text.strip().lower().startswith(APPROVE):
+                # The user's own yes to the call last blocked in this chat.
+                # Not one of its last three: the judge would read it as a
+                # yes to whatever comes next, and it is for that call alone.
                 key = take(chat_file(ev, ".asked"))
                 if key:
                     put(chat_file(ev, ".approved"), key)
+            else:
+                put(path, json.dumps((said(ev) + [text[:4000]])[-3:]))
     except (OSError, ValueError):
         pass
     answer({"continue": True})

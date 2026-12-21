@@ -1397,6 +1397,9 @@ class CursorHookScript(Sandbox):
                 self.assertEqual(call("~/.gitconfig"), "deny")
                 prompt("Kiln approve")
                 self.assertEqual(call("~/.gitconfig"), "allow")
+                # The judge never reads it as the user's words.
+                self.assertEqual(self.fake.requests[-1]["user"],
+                                 ["yes, go ahead"])
                 # Once.
                 self.assertEqual(call("~/.gitconfig"), "deny")
                 # For that call alone: another call spends it.

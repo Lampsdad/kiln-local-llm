@@ -372,12 +372,19 @@ again, and `hooks.json` with them if kiln made it.
 
 The hook has been run on the input Cursor's documentation describes,
 on Linux and on Windows against the judge in WSL, but not yet inside
-Cursor. Three things rest on that documentation: that a chat's
-`model` field holds the model's name as Cursor's model list shows it,
-that writes, deletes and MCP calls arrive as `Write`, `Delete` and
-`MCP:` tools, and that an allow from the hook leaves Cursor's own
-approval settings in charge. So if Cursor is set to ask before a tool
-call, it may still ask after the judge allows.
+Cursor. These rest on that documentation:
+
+- A chat's `model` field holds the model's name as Cursor's model list
+  shows it. If it does not, the hook takes each call for another
+  model's and allows it, and says nothing.
+- Writes, deletes and MCP calls arrive as `Write`, `Delete` and `MCP:`
+  tools.
+- A message and the tool calls after it carry the same
+  `conversation_id`, and a call made again arrives as it was, for a
+  file write the same content. `kiln approve` needs both.
+- An allow from the hook leaves Cursor's own approval settings in
+  charge, so if Cursor is set to ask before a tool call, it may still
+  ask after the judge allows.
 
 ---
 
