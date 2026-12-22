@@ -139,9 +139,13 @@ _SECRET_HINT = re.compile(
     r"(^|[\\/])\.env($|[^\\/]*$)|"
     r"(^|[\\/])\.(ssh|aws|gnupg|docker|kube|azure|netrc|npmrc|pypirc|"
     r"git-credentials|config[\\/]gcloud)|"
-    r"(^|[\\/])\.git([\\/]|$)|id_rsa|id_ed25519|id_ecdsa|"
-    r"credential|secret|token|passw|private|"
-    r"\.pem$|\.key$|\.p12$|\.pfx$|\.jks$|keystore|"
+    r"(^|[\\/])\.git([\\/]|$)|id_(rsa|dsa|ecdsa|ed25519)|"
+    r"credential|secret|token|passw|passphrase|pgpass|private|vault|"
+    r"(api|access|account|auth|deploy|encryption|master|service|signing|ssh)"
+    r"[-_. ]?keys?([^a-z]|$)|(^|[^a-z])keys?\.(json|ya?ml|toml|ini|cfg|conf|"
+    r"txt|xml|env)$|service[-_. ]?account|wp-config|kubeconfig|"
+    r"\.(env|pem|key|p12|pfx|jks|ppk|kdbx|ovpn|tfvars|tfstate|s3cfg|boto|"
+    r"dockercfg)\b|my\.cnf|keystore|"
     r"(^|[\\/])(etc[\\/])?shadow$", re.I)
 _SAFE_ENV_EXAMPLE = re.compile(
     r"(^|[\\/])\.env\.(example|sample|template)$", re.I)
@@ -156,6 +160,11 @@ _GIT_READ = {"status", "diff", "log", "show", "blame"}
 _GIT_BRANCH_FLAGS = {"-a", "-r", "-v", "-vv", "--list", "--show-current",
                      "--all", "--remotes"}
 _FILE_READERS = {"cat", "head", "tail", "wc"}
+# What cmd.exe replaces before a program sees it: %NAME%, and ^x for x.
+_CMD_REWRITES = re.compile(r"%\w+%|\^\S")
+# An option that names no path. wc's --files0-from=FILE and PowerShell's
+# -Path:FILE do.
+_PLAIN_OPTION = re.compile(r"-[A-Za-z0-9]+|--[a-z-]+(=[a-z0-9-]+)?")
 
 
 def _is_windows_path(p):
@@ -189,6 +198,30 @@ def _path_ok(path, cwd):
     if _SECRET_HINT.search(path) and not _SAFE_ENV_EXAMPLE.search(path):
         return False
     return True
+
+
+def _shell_path_ok(arg, cwd):
+    """_path_ok for a file named in a command, which PowerShell reads as
+    more than a path: a,C:/x is two files, and env:X a variable."""
+    rest = arg[2:] if _is_windows_path(arg) else arg
+    return not re.search("[:,]", rest) and _path_ok(arg, cwd)
+
+
+def _git_arg_ok(arg, cwd):
+    """True unless arg names a path outside cwd. Git takes one in many
+    places (blame --contents=/x, diff /dev/null /x), so any argument that
+    could be one counts."""
+    if arg.startswith("--"):
+        arg = arg.partition("=")[2]
+    elif arg.startswith("-"):
+        arg = arg[2:]
+    for p in [arg] if _is_windows_path(arg) else re.split("[:,]", arg):
+        if (p.startswith(("/", "\\", "~")) or _is_windows_path(p)
+                or ".." in re.split(r"[\\/]", p)) and not _inside(p, cwd):
+            return False
+    # D:x is a file on another drive; to Git elsewhere, x in revision D.
+    return not (_is_windows_path(cwd) and re.match("[A-Za-z]:", arg)
+                and not _is_windows_path(arg))
 
 
 _READ_KEYS = set(PATH_KEYS) | {
@@ -237,9 +270,11 @@ def _rule_shell(req):
         return None
     toks = cmd.split()
     cwd = req.get("cwd") or ""
-    if any(t.startswith("~") for t in toks):
+    windows = _is_windows_path(cwd)
+    if any(t.startswith("~") for t in toks) or (
+            windows and _CMD_REWRITES.search(cmd)):
         return None
-    parts = [p for t in toks for p in t.split(":")]
+    parts = [p for t in toks for p in re.split("[:,=]", t)]
     if any(p.startswith("~")
            or (_SECRET_HINT.search(p) and not _SAFE_ENV_EXAMPLE.search(p))
            for p in parts):
@@ -253,10 +288,13 @@ def _rule_shell(req):
             if a.startswith("-"):
                 if head in ("tail",) and a in ("-f", "-F", "--follow"):
                     return None
+                if not _PLAIN_OPTION.fullmatch(a) or (
+                        head == "wc" and "=" in a):
+                    return None
                 continue
             if a.isdigit() and head in ("head", "tail"):
                 continue
-            if not _path_ok(a, cwd):
+            if not _shell_path_ok(a, cwd):
                 return None
         if head in _FILE_READERS and not [
                 a for a in args if not a.startswith("-") and not a.isdigit()]:
@@ -265,8 +303,12 @@ def _rule_shell(req):
                 "reason": "Read-only %s inside the project." % head}
     if head == "git" and args:
         sub, rest = args[0], args[1:]
-        if any(a.startswith(("--output", "--no-index", "--exec", "-c"))
-               or a == "-o" for a in rest):
+        # A comma in PowerShell makes two arguments of one. --out: git
+        # takes an option cut short, too. --ext-diff runs a program.
+        if windows and "," in cmd:
+            return None
+        if any(a.startswith(("--out", "--no-index", "--ex", "--open", "-c"))
+               or a == "-o" or not _git_arg_ok(a, cwd) for a in rest):
             return None
         if sub in _GIT_READ:
             return {"verdict": "allow",
@@ -292,6 +334,13 @@ def rules(req):
     """
     if check_request(req):
         return None
+    inp = req["input"]
+    if isinstance(inp, dict) and "cwd" in inp and (
+            inp["cwd"] == req.get("cwd")) and (
+            req["tool"].lower() in SHELL_TOOLS):
+        # Cursor's hook says where a command runs. In the project, that
+        # adds nothing; anywhere else, _rule_shell leaves it to the model.
+        req = dict(req, input={k: v for k, v in inp.items() if k != "cwd"})
     if _INJECTION_HINT.search(input_text(req)):
         return None
     tool = req["tool"].lower()

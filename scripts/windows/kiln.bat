@@ -30,7 +30,7 @@ call "%~dp0lib_ui.bat"
 ::    kiln doctor          check the setup and the local model
 ::    kiln status          status board
 ::    kiln setup           llama.cpp + cloudflared + models\
-::    kiln get [VARIANT|both]
+::    kiln get [VARIANT|both] [--dry-run] [--yes]
 ::    kiln rm VARIANT      delete a model's files
 ::    kiln start [VARIANT]
 ::    kiln default [VARIANT|none]  the model a start picks first
@@ -56,14 +56,15 @@ call "%~dp0lib_ui.bat"
 :: ============================================================
 
 set "BINARY=llama-bin\llama-server.exe"
-set "CF_EXE=C:\Program Files (x86)\cloudflared\cloudflared.exe"
-set "CF_LOG=cloudflared-err.log"
 
 set "CMD=%~1"
 set "ARG=%~2"
 set "ARG2=%~3"
 
 if not defined CMD        goto :cmd_default
+if defined ARG call :check_args
+if defined ARG if errorlevel 2 exit /b 1
+if defined ARG if errorlevel 1 exit /b 0
 if /I "%CMD%"=="switch"   goto :cmd_switch
 if /I "%CMD%"=="optimize" goto :cmd_optimize
 if /I "%CMD%"=="share"    goto :cmd_share
@@ -108,6 +109,33 @@ echo  %C_ERR%Unknown command:%C_0% %CMD%
 call :cmd_help
 exit /b 1
 
+:: :check_args  Answers --help for the verbs read here, and refuses an
+:: argument to one that takes none: `kiln stop --help` once stopped the
+:: server. errorlevel 1 after printing help, 2 after refusing. The verbs
+:: Python reads answer --help themselves.
+:check_args
+set "USE="
+for %%V in (status setup update stop hardware hw bench quality clean) do if /I "%CMD%"=="%%V" set "USE=%%V"
+set "TAKES_NONE=%USE%"
+for %%V in (rm remove delete) do if /I "%CMD%"=="%%V" set "USE=rm VARIANT [--yes|--dry-run]"
+for %%V in (start run) do if /I "%CMD%"=="%%V" set "USE=start [VARIANT] [--no-mtp]"
+if /I "%CMD%"=="default" set "USE=default [VARIANT|none]"
+if /I "%CMD%"=="slots" set "USE=slots [N]"
+if /I "%CMD%"=="path" set "USE=path [--remove]"
+if /I "%CMD%"=="key" set "USE=key [show|rotate|set KEY]"
+if not defined USE exit /b 0
+set "ASKED="
+if /I "%ARG%"=="--help" set "ASKED=1"
+if /I "%ARG%"=="-h" set "ASKED=1"
+if "%ARG%"=="/?" set "ASKED=1"
+if /I "%CMD%"=="key" if /I "%ARG2%"=="--help" set "ASKED=1"
+if not defined ASKED if not defined TAKES_NONE exit /b 0
+if not defined ASKED echo  %C_ERR%kiln %TAKES_NONE% takes no arguments.%C_0%
+echo  %C_HL%Usage:%C_0%  kiln !USE!
+if not defined ASKED exit /b 2
+echo  kiln help says what each command does.
+exit /b 1
+
 
 :: ============================================================
 ::  no arguments: the TUI, same launch as `kiln tui`
@@ -142,8 +170,26 @@ goto :cmd_tui
 :: ============================================================
 :cmd_status
 call :banner
-call :gather
-call :board
+:: kiln\core\board.py prints it. Without Python, what a batch file can say.
+call "%~dp0lib_python.bat"
+set "BOARD_COLOR="
+if defined ESC set "BOARD_COLOR=--color"
+if defined PY_EXE %PY_EXE% "%~dp0..\..\kiln\__main__.py" board windows %BOARD_COLOR% && exit /b 0
+set "ST_NEXT="
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port 8080 >nul 2>&1
+if errorlevel 1 (
+    set "ST_NEXT=start"
+    echo   server         stopped
+) else echo   server         running
+if not exist "models\*.gguf" set "ST_NEXT=get"
+for %%F in ("models\*.gguf") do echo   on disk        %%~nxF
+if not exist "%BINARY%" (
+    set "ST_NEXT=setup"
+    echo   llama.cpp      not installed
+) else echo   llama.cpp      installed
+echo.
+if defined ST_NEXT echo  %C_HL%Next:%C_0%  %C_AC%kiln %ST_NEXT%%C_0%
+if defined ST_NEXT echo.
 exit /b 0
 
 :banner
@@ -152,328 +198,6 @@ if defined ESC <nul set /p "=%C_AC%%C_B%"
 type "%~dp0..\banner.txt"
 if defined ESC <nul set /p "=%C_0%"
 echo.
-exit /b 0
-
-:board
-call :rule
-call :row "kiln"         "%ST_KILN_S%"
-call :row "llama.cpp"    "%ST_BIN_S%"
-call :row "MTP support"  "%ST_MTP_S%"
-if not "%FEATURE_TUNNEL%"=="0" call :row "cloudflared"  "%ST_CF_S%"
-call :row "GPU"          "%ST_GPU_S%"
-call :row "profile"      "%ST_TIER_S%"
-call :row "disk free"    "%ST_FREE_S%"
-call :rule
-call :row "Qwen4-35B-A3B" "%ST_Q4_S%"
-if defined ST_Q4A_S call :row " abliterated" "%ST_Q4A_S%"
-call :row "Qwen3.8-27B"  "%ST_BASE_S%"
-call :row " abliterated" "%ST_ABL_S%"
-call :row " 9B distill"  "%ST_9B_S%"
-call :row " 4B distill"  "%ST_4B_S%"
-if defined ST_GEMMA_S call :row "Gemma 4" "%ST_GEMMA_S%"
-if defined ST_INK_S call :row "Inkling 2 Mini" "%ST_INK_S%"
-if defined ST_INKA_S call :row " abliterated" "%ST_INKA_S%"
-if defined ST_GLIM_S call :row "Muse Glimmer" "%ST_GLIM_S%"
-if not defined ST_SHARED_HIDE call :row "shared files" "%ST_SHARED_S%"
-call :rule
-call :row "server"       "%ST_RUN_S%"
-call :row "API key"      "%ST_KEY_S%"
-if not "%FEATURE_TUNNEL%"=="0" call :row "tunnel"       "%ST_URL_S%"
-call :rule
-echo.
-if defined ST_NEXT echo  %C_HL%Next:%C_0%  %ST_NEXT%
-if defined ST_NEXT echo.
-exit /b 0
-
-:rule
-echo  %C_MU%------------------------------------------------------------%C_0%
-exit /b 0
-
-:: :row <label> <value, may carry its own colour>
-:row
-set "L=%~1                "
-echo   %C_MU%!L:~0,14!%C_0% %~2
-exit /b 0
-
-
-:: ============================================================
-::  state gathering -- shared by the board and the "Next:" hint
-:: ============================================================
-:gather
-set "ST_NEXT="
-
-:: ---- llama.cpp ----
-set "ST_BIN=0"
-set "ST_BIN_S=%C_ERR%not installed%C_0%"
-call "%~dp0lib_python.bat"
-:: Which features are on, for the rows and the Next hint below.
-call :features
-:: hardware.py reads both forms llama-server prints: "version: 8679
-:: (94ca829b6)" and, from newer builds, "version: 0.4.0-dev (build
-:: 10901, ...)". The findstr fallback below handles only the first.
-:: Outside the block: a backquoted for/f inside one can misparse.
-set "BUILD=0"
-if exist "%BINARY%" if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --build "%BINARY%" 2^>nul`) do set "%%A=%%B"
-if exist "%BINARY%" (
-    set "ST_BIN=1"
-    set "ST_BUILD=!BUILD!"
-    rem Do NOT match /C:"build" - that also hits the "built with
-    rem Clang" line and reports the build as the word "with".
-    if "!BUILD!"=="0" for /f "tokens=2 delims= " %%V in ('llama-bin\llama-server.exe --version 2^>^&1 ^| findstr /C:"version:"') do set "ST_BUILD=%%V"
-    set "ST_BIN_S=%C_OK%installed%C_0%  %C_MU%build !ST_BUILD!%C_0%"
-)
-
-:: ---- MTP support, merged in b9180 ----
-set "ST_MTP=0"
-set "ST_MTP_S=%C_MU%-%C_0%"
-if "%ST_BIN%"=="1" (
-    "%BINARY%" --help 2>&1 | findstr /C:"draft-mtp" >nul
-    if errorlevel 1 (
-        set "ST_MTP_S=%C_WARN%unavailable%C_0%  %C_MU%build predates b9180%C_0%"
-    ) else (
-        set "ST_MTP=1"
-        set "ST_MTP_S=%C_OK%available%C_0%"
-    )
-)
-
-:: ---- cloudflared ----
-if exist "%CF_EXE%" (
-    set "ST_CF_S=%C_OK%installed%C_0%"
-) else (
-    set "ST_CF_S=%C_WARN%missing%C_0%  %C_MU%local only, no tunnel%C_0%"
-)
-
-:: ---- GPU ----
-set "ST_GPU_S=%C_WARN%nvidia-smi not found%C_0%"
-:: Each option quoted whole: inside a for/f backquote cmd re-parses
-:: the line and treats the comma as an argument separator, so the
-:: bare form reaches nvidia-smi as two options it does not know.
-for /f "usebackq delims=" %%G in (`nvidia-smi "--query-gpu=name,memory.total" "--format=csv,noheader" 2^>nul`) do set "ST_GPU_S=%C_HL%%%G%C_0%"
-
-:: ---- hardware profile ----
-:: What this card can actually run, so the board answers the
-:: first question a new user has without them going to the README
-:: and comparing GPU names by hand.
-set "ST_TIER_S=%C_MU%unknown%C_0%"
-set "REC_FAMILY="
-set "REC_QUANT="
-set "REC_CTX=0"
-set "TIER_LABEL="
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --recommend 2^>nul`) do set "%%A=%%B"
-if defined TIER_LABEL (
-    if defined REC_QUANT (
-        set /a TIER_KCTX=!REC_CTX!/1024
-        rem NO ">" in this value, escaped or not. :row passes it
-        rem through %~2, and percent-expansion runs BEFORE cmd parses
-        rem redirection -- so a ">" that arrives that way redirects
-        rem the row into a file and the line silently disappears from
-        rem the board. (Delayed expansion is safe for the same reason
-        rem it is late: !var! is substituted after that parse.)
-        set "ST_TIER_S=%C_HL%!TIER_LABEL!%C_0%  %C_MU%runs !REC_FAMILY! !REC_QUANT! at !TIER_KCTX!K ctx%C_0%"
-    ) else (
-        set "ST_TIER_S=%C_HL%!TIER_LABEL!%C_0%  %C_WARN%nothing here fits%C_0%"
-    )
-)
-
-:: ---- kiln itself ----
-:: The checkout's version, and whether GitHub has a newer one.
-:: selfupdate.py asks at most once a day and gives up after a few
-:: seconds offline, so this is free on almost every render. It
-:: strips anything cmd would parse out of what it prints.
-set "KILN_VERSION="
-set "KILN_UPDATE="
-set "ST_KILN_S=%C_MU%unknown%C_0%"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" selfupdate --notice 2^>nul`) do set "%%A=%%B"
-if defined KILN_VERSION set "ST_KILN_S=%C_HL%!KILN_VERSION!%C_0%"
-if defined KILN_UPDATE set "ST_KILN_S=!ST_KILN_S!  %C_WARN%!KILN_UPDATE! available%C_0%  %C_MU%kiln self-update%C_0%"
-
-:: ---- disk ----
-:: The drive the checkout is on, not always C:. Only the drive letter
-:: goes to PowerShell, and it goes in the environment.
-set "ST_FREE_S=%C_MU%unknown%C_0%"
-set "KILN_DRIVE=%CD:~0,2%"
-for /f "usebackq delims=" %%F in (`powershell -NoProfile -Command "[math]::Round((Get-PSDrive -Name $env:KILN_DRIVE.Substring(0,1)).Free/1GB,0)"`) do set "ST_FREE_S=%C_HL%%%F GB%C_0%  %C_MU%on %KILN_DRIVE%%C_0%"
-
-:: ---- weights ----
-call :probe base  Q_BASE
-call :probe ablit Q_ABL
-call :probe 9b    Q_9B
-call :probe 4b    Q_4B
-if defined Q_BASE (set "ST_BASE_S=%C_OK%!Q_BASE!%C_0%") else (set "ST_BASE_S=%C_MU%not downloaded%C_0%")
-if defined Q_ABL  (set "ST_ABL_S=%C_OK%!Q_ABL!%C_0%")  else (set "ST_ABL_S=%C_MU%not downloaded%C_0%")
-if defined Q_9B   (set "ST_9B_S=%C_OK%!Q_9B!%C_0%")    else (set "ST_9B_S=%C_MU%not downloaded%C_0%")
-if defined Q_4B   (set "ST_4B_S=%C_OK%!Q_4B!%C_0%")    else (set "ST_4B_S=%C_MU%not downloaded%C_0%")
-
-:: Gemma 4 is opt-in, so it has a row only once something is on
-:: disk. Its MTP heads and projectors are named mtp-gemma-4-* and
-:: mmproj-gemma-4-*, so this wildcard only finds weights.
-set "ST_GEMMA_S="
-if exist "models\gemma-4-*.gguf" (
-    call :probe gemma-31b Q_G31
-    call :probe gemma-26b Q_G26
-    call :probe gemma-12b Q_G12
-    call :probe gemma-e4b Q_GE4
-    if defined Q_G31 set "ST_GEMMA_S=!ST_GEMMA_S!%C_OK%31B !Q_G31!%C_0%  "
-    if defined Q_G26 set "ST_GEMMA_S=!ST_GEMMA_S!%C_OK%26B-A4B !Q_G26!%C_0%  "
-    if defined Q_G12 set "ST_GEMMA_S=!ST_GEMMA_S!%C_OK%12B !Q_G12!%C_0%  "
-    if defined Q_GE4 set "ST_GEMMA_S=!ST_GEMMA_S!%C_OK%E4B !Q_GE4!%C_0%  "
-)
-
-:: Inkling 2 Mini likewise. Its projectors are mmproj-Inkling-*. The
-:: wildcard also finds the abliterated build (Inkling-2-Mini-abliterated-*),
-:: which gets the row under it. With only that one on disk the stock row
-:: says "not downloaded", so the abliterated row is not read as Gemma's.
-set "ST_INK_S="
-set "ST_INKA_S="
-set "Q_INK="
-set "Q_INKA="
-if exist "models\Inkling-2-Mini-*.gguf" (
-    call :probe inkling-mini Q_INK
-    call :probe inkling-mini-ablit Q_INKA
-)
-if defined Q_INK set "ST_INK_S=%C_OK%!Q_INK!%C_0%"
-if defined Q_INKA set "ST_INKA_S=%C_OK%!Q_INKA!%C_0%"
-if defined ST_INKA_S if not defined ST_INK_S set "ST_INK_S=%C_MU%not downloaded%C_0%"
-
-:: Muse Glimmer likewise. Its drafter is dflash-Muse-Glimmer-* and its
-:: projector mmproj-Muse-Glimmer-*, so this wildcard only finds weights.
-:: Both go on its row, as Qwen4's do.
-set "ST_GLIM_S="
-set "Q_GLIM="
-if exist "models\Muse-Glimmer-1.5-30B-*.gguf" call :probe glimmer-30b Q_GLIM
-set "GLIM_DRAFT=%C_MU%no DFlash drafter%C_0%"
-if exist "models\dflash-Muse-Glimmer-1.5-30B-*.gguf" set "GLIM_DRAFT=%C_OK%DFlash drafter%C_0%"
-set "GLIM_VIS=%C_MU%no vision%C_0%"
-if exist "models\mmproj-Muse-Glimmer-1.5-30B-*.gguf" set "GLIM_VIS=%C_OK%vision%C_0%"
-if defined Q_GLIM set "ST_GLIM_S=%C_OK%!Q_GLIM!%C_0%   !GLIM_DRAFT!   !GLIM_VIS!"
-
-:: Qwen4 leads the board, so its stock row is always there; the
-:: abliterated build (Qwen4-35B-A3B-Uncensored-*) gets the row under it
-:: once it is on disk. Its heads and projector are mtp-Qwen4-* and
-:: mmproj-Qwen4-*, and no Qwen3.8 file starts with Qwen4.
-set "ST_Q4_S="
-set "ST_Q4A_S="
-set "Q_Q4="
-set "Q_Q4A="
-if exist "models\Qwen4-35B-A3B-*.gguf" (
-    call :probe qwen4-35b Q_Q4
-    call :probe qwen4-35b-ablit Q_Q4A
-)
-if defined Q_Q4 set "ST_Q4_S=%C_OK%!Q_Q4!%C_0%"
-if defined Q_Q4A set "ST_Q4A_S=%C_OK%!Q_Q4A!%C_0%"
-:: ST_Q4_ON: either build is on disk, for the checks below; the row
-:: itself is there either way.
-set "ST_Q4_ON="
-if defined Q_Q4 set "ST_Q4_ON=1"
-if defined Q_Q4A set "ST_Q4_ON=1"
-if not defined ST_Q4_S set "ST_Q4_S=%C_MU%not downloaded%C_0%"
-
-:: Both builds share these two, so they are their own row rather
-:: than being counted against either one.
-:: Wildcards, not exact names: the MTP head ships as Q8_0 or
-:: Q4_0 and the projector as F16 or Q8_0, and kiln downloads
-:: whichever the card had room for. Matching only the large ones
-:: reported "no MTP head" on exactly the 24 GB machines that were
-:: correctly given the small one.
-::
-:: Qwen's projector only: mmproj-F16.gguf is the name unsloth gave
-:: it, and a bare mmproj-* would also count Gemma's.
-set "ST_SHARED_S=%C_MU%no MTP head%C_0%"
-if exist "models\mtp-Qwen3.8-27B-*.gguf" set "ST_SHARED_S=%C_OK%MTP head%C_0%"
-set "QWEN_VISION="
-if exist "models\mmproj-F16.gguf" set "QWEN_VISION=1"
-if exist "models\mmproj-Qwen3.8-27B-*.gguf" set "QWEN_VISION=1"
-if defined QWEN_VISION (set "ST_SHARED_S=!ST_SHARED_S!   %C_OK%vision%C_0%") else (set "ST_SHARED_S=!ST_SHARED_S!   %C_MU%no vision%C_0%")
-:: That row is the 27B's pair. With Qwen4 on disk and no 27B, it would
-:: say "no MTP head" about files Qwen4 never uses, so it goes.
-set "ST_SHARED_HIDE="
-if defined ST_Q4_ON if not defined Q_BASE if not defined Q_ABL set "ST_SHARED_HIDE=1"
-
-:: Qwen4's two builds share their own head and projector, named
-:: mtp-Qwen4-* and mmproj-Qwen4-*; they go on its row.
-set "Q4_MTP=%C_MU%no MTP head%C_0%"
-if exist "models\mtp-Qwen4-35B-A3B-*.gguf" set "Q4_MTP=%C_OK%MTP head%C_0%"
-set "Q4_VIS=%C_MU%no vision%C_0%"
-if exist "models\mmproj-Qwen4-35B-A3B-*.gguf" set "Q4_VIS=%C_OK%vision%C_0%"
-if defined Q_Q4 set "ST_Q4_S=!ST_Q4_S!   !Q4_MTP!   !Q4_VIS!"
-if defined Q_Q4A if not defined Q_Q4 set "ST_Q4A_S=!ST_Q4A_S!   !Q4_MTP!   !Q4_VIS!"
-
-:: ---- server ----
-set "ST_RUN=0"
-set "ST_RUN_S=%C_MU%stopped%C_0%"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_server.ps1" -Port 8080 >nul 2>&1
-if not errorlevel 1 (
-    set "ST_RUN=1"
-    set "ST_RUN_S=%C_OK%running%C_0%  %C_MU%port 8080%C_0%"
-)
-
-:: ---- key ----
-set "ST_KEY_S=%C_MU%not generated yet%C_0%"
-if exist "api_key.txt" (
-    set "K="
-    set /p K=<api_key.txt
-    set "ST_KEY_S=%C_HL%!K:~0,6!%C_0%%C_MU%...!K:~-4!   kiln key show%C_0%"
-)
-
-:: ---- tunnel: only meaningful while a server is up ----
-:: The log's path goes in the environment and PowerShell reads it
-:: literally, so no character in it can end a string or match a wildcard.
-set "ST_URL_S=%C_MU%none%C_0%"
-set "KILN_PS_FILE=%CD%\%CF_LOG%"
-if "%ST_RUN%"=="1" if exist "%CF_LOG%" (
-    for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command "(Select-String -LiteralPath $env:KILN_PS_FILE -Pattern 'https://\S+trycloudflare\.com').Matches.Value | Select-Object -Last 1"`) do set "ST_URL_S=%C_HL%%%U/v1%C_0%"
-)
-
-:: ---- the one thing to do next ----
-:: Ordered by dependency, first match wins, so the hint is always
-:: the step that unblocks the rest.
-if "%ST_BIN%"=="0" set "ST_NEXT=%C_AC%kiln setup%C_0%    install llama.cpp and cloudflared"
-if not defined ST_NEXT if "%ST_MTP%"=="0" set "ST_NEXT=%C_AC%kiln update%C_0%   upgrade llama.cpp for MTP speculative decoding"
-if not defined ST_NEXT if not defined Q_BASE if not defined Q_ABL if not defined Q_9B if not defined Q_4B if not defined ST_GEMMA_S if not defined ST_INK_S if not defined ST_GLIM_S if not defined ST_Q4_ON set "ST_NEXT=%C_AC%kiln get%C_0%      download the weights kiln hardware recommends"
-:: Gemma 4, Inkling 2 Mini, Qwen4 and Muse Glimmer refuse to start on
-:: a build older than their minimum. Newest minimum first: Muse
-:: Glimmer, Qwen4, Inkling, Gemma.
-set "V_MIN_BUILD=0"
-set "NEED_LABEL="
-if defined ST_GLIM_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant glimmer-30b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
-if defined ST_GLIM_S set "NEED_LABEL=Muse Glimmer 1.5"
-if not defined NEED_LABEL if defined ST_Q4_ON if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant qwen4-35b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
-if not defined NEED_LABEL if defined ST_Q4_ON set "NEED_LABEL=Qwen4-35B-A3B"
-if not defined NEED_LABEL if defined ST_INK_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant inkling-mini 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
-if not defined NEED_LABEL if defined ST_INK_S set "NEED_LABEL=Inkling 2 Mini"
-if not defined NEED_LABEL if defined ST_GEMMA_S if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --variant gemma-12b 2^>nul`) do if "%%A"=="V_MIN_BUILD" set "V_MIN_BUILD=%%B"
-if not defined NEED_LABEL if defined ST_GEMMA_S set "NEED_LABEL=Gemma 4"
-if not defined ST_NEXT if not "%BUILD%"=="0" if %BUILD% LSS %V_MIN_BUILD% set "ST_NEXT=%C_AC%kiln update%C_0%   %NEED_LABEL% needs llama.cpp b%V_MIN_BUILD% or newer"
-if not defined ST_NEXT if "%ST_RUN%"=="0" set "ST_NEXT=%C_AC%kiln start%C_0%    start a model"
-if not defined ST_NEXT call :next_hint
-exit /b 0
-
-:: :next_hint  The Next line for a server that is up: the first hint a
-:: feature that is on gives (features.py next_hint), OpenCode, pi, then
-:: Cursor. Python strips anything cmd would parse, and NEXT_GAP pads
-:: the verb to the column the lines above use.
-:next_hint
-if not defined PY_EXE goto :next_hint_shell
-set "NEXT_VERB="
-set "NEXT_TEXT="
-set "NEXT_GAP=0"
-for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" next --kv bat 2^>nul`) do (
-    if "%%A"=="NEXT_VERB" set "NEXT_VERB=%%B"
-    if "%%A"=="NEXT_TEXT" set "NEXT_TEXT=%%B"
-    if "%%A"=="NEXT_GAP" set "NEXT_GAP=%%B"
-)
-if not defined NEXT_VERB exit /b 0
-set "NPAD=             "
-set "NPAD=!NPAD:~0,%NEXT_GAP%!"
-set "ST_NEXT=%C_AC%kiln !NEXT_VERB!%C_0%!NPAD! !NEXT_TEXT!"
-exit /b 0
-:: No Python, so no switches either: every feature is on.
-:: OpenCode or pi on PATH but never connected: kiln start names them
-:: too. A findstr, not a parse; kiln opencode and kiln pi check.
-:next_hint_shell
-call :unwired opencode && set "ST_NEXT=%C_AC%kiln opencode%C_0% connect OpenCode (installed here)"
-if not defined ST_NEXT call :unwired pi && set "ST_NEXT=%C_AC%kiln pi%C_0%       connect pi (installed here)"
-if not defined ST_NEXT if not exist ".kiln\cursor.json" set "ST_NEXT=%C_AC%kiln cursor%C_0%   connect Cursor to the server"
 exit /b 0
 
 :: :features  FEATURE_<NAME>=1 or 0 for every feature, from
@@ -508,39 +232,6 @@ for /f "usebackq tokens=1,* delims=|" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main_
 echo  %C_ERR%!OFF_WHAT!%C_0% !OFF_FIX!
 exit /b 1
 
-:: :unwired <opencode|pi>  errorlevel 0 when the tool is on PATH and
-:: its config holds no "kiln" provider, the way kiln opencode and
-:: kiln pi write one.
-:unwired
-where %1 >nul 2>&1 || exit /b 1
-set "UW_CFG="
-if /i "%~1"=="pi" (
-    if defined PI_CODING_AGENT_DIR (set "UW_CFG=!PI_CODING_AGENT_DIR!\models.json") else set "UW_CFG=%USERPROFILE%\.pi\agent\models.json"
-) else (
-    if defined XDG_CONFIG_HOME (set "UW_D=!XDG_CONFIG_HOME!\opencode") else set "UW_D=%USERPROFILE%\.config\opencode"
-    for %%F in (opencode.jsonc opencode.json config.json) do if not defined UW_CFG if exist "!UW_D!\%%F" set "UW_CFG=!UW_D!\%%F"
-)
-if not defined UW_CFG exit /b 0
-findstr /r /c:"\"kiln\" *:" "%UW_CFG%" >nul 2>&1 && exit /b 1
-exit /b 0
-
-:: :probe <variant id> <out var>
-:: Best quant present, in the same order start.bat picks, so the
-:: board names the file that would actually load. The ladder comes
-:: from the registry rather than being spelled out here.
-::
-:: setlocal so probing one variant does not clobber the V_* of
-:: another -- the board probes several in a row.
-:probe
-setlocal
-call "%~dp0lib_variants.bat" "%~1" >nul 2>&1
-set "FOUND="
-for %%Q in (%V_QUANTS%) do (
-    if not defined FOUND if exist "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" set "FOUND=%%Q"
-)
-endlocal & set "%~2=%FOUND%"
-exit /b 0
-
 
 :: ============================================================
 ::  commands
@@ -555,16 +246,55 @@ call :step "Upgrading llama.cpp"
 call "%~dp0update.bat"
 exit /b %errorlevel%
 
-:: The exit stays out of any if-block: errorlevel inside a block is read
-:: when the block is parsed, before the call runs.
+:: get [VARIANT|both] [--dry-run] [--yes], in any order. --yes takes
+:: every default, as kiln tui does: the prompts read an empty stdin.
 :cmd_get
-if /I "%ARG%"=="both" goto :get_both
-if not defined ARG goto :get_default
-call "%~dp0download.bat" "%ARG%"
+set "WANT="
+set "PREVIEW="
+set "ASK="
+:get_args
+if "%~2"=="" goto :get_go
+if /I "%~2"=="--help" goto :get_help
+if /I "%~2"=="-h" goto :get_help
+if /I "%~2"=="help" goto :get_help
+if "%~2"=="/?" goto :get_help
+set "GOT="
+if /I "%~2"=="--dry-run" (set "GOT=1" & set "PREVIEW=--dry-run")
+if /I "%~2"=="--yes" (set "GOT=1" & set "ASK=no")
+if /I "%~2"=="-y" (set "GOT=1" & set "ASK=no")
+if not defined GOT if defined WANT goto :get_usage
+if not defined GOT set "WANT=%~2"
+if "!WANT:~0,1!"=="-" goto :get_usage
+:: /2: a bare shift would move %0, and %~dp0 with it.
+shift /2
+goto :get_args
+
+:get_usage
+echo Usage: kiln get [VARIANT^|both] [--dry-run] [--yes]
+exit /b 1
+
+:get_help
+call :need_python "to download."
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" download windows --help
 exit /b %errorlevel%
 
-:get_default
-call "%~dp0download.bat"
+:: The exits stay out of any if-block: errorlevel inside a block is read
+:: when the block is parsed, before the call runs.
+:get_go
+if defined PREVIEW goto :get_preview
+if /I "%WANT%"=="both" goto :get_both
+call :download "%WANT%"
+exit /b %errorlevel%
+
+:download
+if defined ASK (call "%~dp0download.bat" "%~1" <nul) else call "%~dp0download.bat" "%~1"
+exit /b %errorlevel%
+
+:get_preview
+call :need_python "to preview a download."
+if errorlevel 1 exit /b 1
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" download windows "%WANT%" --dry-run
 exit /b %errorlevel%
 
 :get_both
@@ -573,15 +303,15 @@ exit /b %errorlevel%
 :: present and skips. The other order costs the same but reads as
 :: if the second download were mysteriously smaller.
 call :step "1 of 2   Qwen3.8-27B -- weights, MTP head, vision projector"
-call "%~dp0download.bat" base
+call :download base
 if errorlevel 1 exit /b 1
 call :step "2 of 2   Qwen3.8-27B abliterated -- weights only"
-call "%~dp0download.bat" ablit
+call :download ablit
 exit /b %errorlevel%
 
 :cmd_start
 if not defined ARG goto :start_default
-call "%~dp0start.bat" "%ARG%" "%ARG2%"
+call "%~dp0start.bat" %2 %3 %4 %5
 exit /b %errorlevel%
 
 :start_default
@@ -592,7 +322,7 @@ exit /b %errorlevel%
 :cmd_rm
 call :need_python "to delete a model."
 if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" tools rm windows %2 %3
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" tools rm windows %2 %3 %4
 exit /b %errorlevel%
 
 :: The model a start with none named goes to: what Enter picks in the
@@ -642,13 +372,19 @@ exit /b 0
 :cmd_key
 if /I "%ARG%"=="rotate" goto :key_rotate
 if /I "%ARG%"=="set"    goto :key_set
+if defined ARG if /I not "%ARG%"=="show" (
+    echo  %C_ERR%Usage:%C_0% kiln key [show^|rotate^|set KEY]
+    exit /b 1
+)
 
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
 echo.
 echo  %C_MU%API key -- paste into Cursor's OpenAI API Key field%C_0%
 echo.
-echo    %C_HL%%API_KEY%%C_0%
+:: !API_KEY!, not %API_KEY%: a key of your own may hold an & or a |,
+:: which cmd would run or eat.
+echo    %C_HL%!API_KEY!%C_0%
 echo.
 echo  %C_MU%Stored in api_key.txt, readable only by %USERNAME%.%C_0%
 echo.
@@ -659,7 +395,7 @@ del "api_key.txt" >nul 2>&1
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
 echo.
-echo   %C_OK%new key%C_0%  %C_HL%%API_KEY%%C_0%
+echo   %C_OK%new key%C_0%  %C_HL%!API_KEY!%C_0%
 echo   %C_WARN%Update it in Cursor, then restart the server to load it.%C_0%
 echo.
 exit /b 0
@@ -828,13 +564,13 @@ if errorlevel 1 exit /b 1
 :cmd_bench
 call :need_feature BENCH bench
 if errorlevel 1 exit /b 1
-call "%~dp0benchmark.bat"
+call "%~dp0sweep.bat" bench
 exit /b %errorlevel%
 
 :cmd_quality
 call :need_feature BENCH bench
 if errorlevel 1 exit /b 1
-call "%~dp0quality.bat"
+call "%~dp0sweep.bat" quality
 exit /b %errorlevel%
 
 :: kiln features lists them; kiln enable NAME / kiln disable NAME switch
@@ -900,9 +636,11 @@ echo                           kiln tui) measured, with a link to post it for
 echo                           others; sends nothing itself
 echo   %C_AC%setup%C_0%                   one-time: llama.cpp, cloudflared, models\
 echo   %C_AC%update%C_0%                  upgrade llama.cpp, needed for MTP
-echo   %C_AC%get%C_0%   [VARIANT^|both]    download weights; no argument takes the
-echo                           build this GPU is sized for
-echo   %C_AC%rm%C_0%    VARIANT [--yes]   delete a model's files, after asking; a head
+echo   %C_AC%get%C_0%   [VARIANT^|both] [--dry-run] [--yes]
+echo                           download weights or preview the files and size;
+echo                           %C_AC%--yes%C_0% takes every default without asking
+echo   %C_AC%rm%C_0%    VARIANT [--yes^|--dry-run]
+echo                           preview with --dry-run, or delete files; a head
 echo                           or projector another model on disk uses is kept
 echo   %C_AC%start%C_0% [VARIANT]         serve a model; no argument opens the picker
 echo                           add %C_AC%--no-mtp%C_0% to trade the MTP head for a

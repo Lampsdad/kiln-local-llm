@@ -2,19 +2,23 @@
 # ============================================================
 #  kiln's own llama-server, and the public address it is served at.
 #
-#  Sourced by kiln.sh, the start scripts, benchmark.sh and
-#  quality.sh.
+#  Sourced by kiln.sh, start.sh and sweep.sh, from the checkout's
+#  root.
 #
 #    kiln_server_pids PORT        llama-server processes serving PORT,
 #                                 one PID a line
 #    kiln_stop_server PORT        stop them and wait for the memory to
 #                                 be freed; returns 1 if there were none
+#    kiln_port_taken PORT         something answers on PORT, and still
+#                                 does 5 s later
 #    kiln_wait_healthy PORT PID   wait, however long the load takes, for
 #                                 the server to answer with $API_KEY;
 #                                 returns 1 once PID has exited
 #    kiln_wait_tunnel_url LOG PID the quick-tunnel address cloudflared
 #                                 prints into LOG, or nothing
 #    kiln_shutdown SERVER CF      the Ctrl+C handler of the start scripts
+#    kiln_server_crashed CODE PORT PID   what the start that ran PID does
+#                                 once it has exited with an error
 #
 #  Matching llama-server by name stopped every llama-server on the
 #  machine, including another project's and another kiln checkout's on
@@ -35,10 +39,15 @@ kiln_server_pids() {
     return 0
 }
 
+# Which servers were stopped on purpose, for kiln_server_crashed.
+KILN_STOPPED=".kiln/stopped-servers"
+
 kiln_stop_server() {
     local pids left end
     pids="$(kiln_server_pids "$1")"
     [ -n "$pids" ] || return 1
+    # Before the kill, so the start that ran it finds its PID here.
+    { mkdir -p .kiln && printf '%s\n' "$pids" > "$KILN_STOPPED"; } 2>/dev/null || true
     # shellcheck disable=SC2086  # one PID per word
     kill $pids 2>/dev/null || true
     # The next launch needs the memory this one holds, so wait for the
@@ -63,6 +72,25 @@ kiln_stop_server() {
     return 0
 }
 
+# On 0.0.0.0 the port can look free to the server while another program
+# has it on 127.0.0.1, where kiln would then read that program's answer.
+# Not on the first answer: a server on its way out loses its command
+# line, which kiln_server_pids reads, before its port.
+kiln_port_taken() {
+    local n=0
+    while (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; do
+        [ "$n" -lt 25 ] || return 0
+        n=$((n + 1))
+        sleep 0.2 2>/dev/null || { sleep 1; n=$((n + 4)); }
+    done
+    return 1
+}
+
+# kiln_was_stopped PID: kiln stop, another start or a switch stopped it.
+kiln_was_stopped() {
+    grep -qx "$1" "$KILN_STOPPED" 2>/dev/null
+}
+
 kiln_wait_healthy() {
     # The key goes to curl through a config on stdin rather than -H:
     # argv is world-readable in /proc, to every user of a shared machine
@@ -72,7 +100,7 @@ kiln_wait_healthy() {
     # the wait. The wait itself has no deadline: a cold load from a slow
     # disk can take minutes, and it ends when the server dies.
     until printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
-            | curl -sf --connect-timeout 1 --max-time 2 -K - \
+            | curl -sf --noproxy '*' --connect-timeout 1 --max-time 2 -K - \
                 "http://localhost:$1/health" >/dev/null 2>&1; do
         # Every half second, so the start carries on within moments of
         # the load; a 5 s tick added up to 5 s to every start. The 1 s
@@ -80,6 +108,10 @@ kiln_wait_healthy() {
         sleep 0.5 2>/dev/null || sleep 1
         kill -0 "$2" 2>/dev/null || return 1
     done
+    # Another program that took the port meanwhile answers too, and then
+    # PID is on its way out.
+    sleep 0.3 2>/dev/null || sleep 1
+    kill -0 "$2" 2>/dev/null
 }
 
 kiln_wait_tunnel_url() {
@@ -87,7 +119,10 @@ kiln_wait_tunnel_url() {
     # cloudflared prints its address a few seconds after it starts, and
     # later on a slow link. Stop early if it has already died.
     while [ "$n" -lt 30 ]; do
-        url="$(grep -o 'https://[^ ]*trycloudflare\.com' "$log" 2>/dev/null | head -1 || true)"
+        # Not api.trycloudflare.com: cloudflared names that when it could
+        # not reach it to ask for a tunnel.
+        url="$(grep -o 'https://[^ ]*trycloudflare\.com' "$log" 2>/dev/null |
+               grep -v '^https://api\.' | head -1 || true)"
         [ -n "$url" ] && break
         kill -0 "$pid" 2>/dev/null || break
         sleep 2
@@ -101,7 +136,10 @@ kiln_shutdown() {
     echo
     echo "Shutting down..."
     kill "$1" 2>/dev/null || true
-    if [ -n "${2:-}" ]; then kill "$2" 2>/dev/null || true; fi
+    if [ -n "${2:-}" ]; then
+        kill "$2" 2>/dev/null || true
+        rm -f ./cloudflared.url
+    fi
     # The judge's stop hook keeps the judge while the model still
     # answers, so let the server go first: up to 5 s, looking every
     # 0.2 s, as kiln_stop_server does. An exited process its parent has
@@ -121,6 +159,26 @@ kiln_shutdown() {
     exit 0
 }
 
+# kiln_server_crashed CODE PORT PID: exits with CODE. A crash leaves the
+# tunnel this checkout opened leading nowhere, or to whatever takes the
+# port next, so that goes, and Cursor with it (the stop hooks). Not when
+# kiln stop, another start or a switch stopped PID, nor when a new server
+# is up within 3 s: those look after the tunnel, whose address they keep.
+kiln_server_crashed() {
+    local n=0
+    if kiln_was_stopped "$3"; then exit "$1"; fi
+    while [ "$n" -lt 10 ]; do
+        if [ -n "$(kiln_server_pids "$2")" ]; then exit "$1"; fi
+        sleep 0.3 2>/dev/null || { sleep 1; n=$((n + 2)); }
+        n=$((n + 1))
+    done
+    echo
+    echo "ERROR: llama-server stopped by itself (exit code $1). Check server.log."
+    if kiln_close_tunnel "$2"; then echo "Its tunnel is closed."; fi
+    kiln_hooks stop
+    exit "$1"
+}
+
 # kiln_tunnel_failed LOG PORT: the tunnel URL never appeared. Says why in
 # words, from cloudflared's own log, and leaves the reason in
 # .kiln/tunnel-error for kiln tui and kiln status (each start clears it).
@@ -131,6 +189,8 @@ kiln_tunnel_failed() {
     local log="$1" port="$2" why
     if grep -q -E 'status 429|Tunnelstore request failed' "$log" 2>/dev/null; then
         why="Cloudflare refused a new quick tunnel (HTTP 429, too many requests). It is on Cloudflare's side and usually passes within a few minutes."
+    elif grep -q 'failed to request quick Tunnel' "$log" 2>/dev/null; then
+        why="cloudflared could not reach Cloudflare to ask for a tunnel. Check this machine's internet connection."
     else
         why="cloudflared gave no URL. Its last words: $(tail -n 1 "$log" 2>/dev/null | cut -c1-160)"
     fi

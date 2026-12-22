@@ -225,6 +225,28 @@ def drain(reader):
     raise AssertionError("the reader never caught up")
 
 
+class Restart(unittest.TestCase):
+    ERROR = "0.10.000.000 E srv    send_error: task id = 7, error: x\n"
+    CANCEL = "%s W srv          stop: cancel task, id_task = 7"
+    SAID = "a request was cancelled by its client"
+
+    def test_a_failed_task_is_forgotten_with_its_server(self):
+        # A new server numbers its tasks from 0 again. Task 7 of the
+        # last run had failed, so this run's was never said.
+        p = serverlog.Parser()
+        for line in self.ERROR.splitlines():
+            p.feed(line, 0)
+        self.assertIsNone(p.feed(self.CANCEL % "0.11.000.000", 0)[1])
+        p.feed(STARTUP.splitlines()[0], 0)
+        self.assertEqual(p.feed(self.CANCEL % "0.11.000.000", 0)[1], self.SAID)
+
+    def test_so_it_is_in_a_new_file_and_on_an_older_build(self):
+        p = serverlog.Parser()
+        p.feed(self.ERROR.strip(), 0)
+        p.new_file()
+        self.assertEqual(p.feed(self.CANCEL % "0.02.000.000", 0)[1], self.SAID)
+
+
 class Lines(unittest.TestCase):
     def test_a_request_with_the_mtp_head(self):
         events, clean = feed(STARTUP + MTP_ON)

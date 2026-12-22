@@ -42,11 +42,8 @@ call "%~dp0lib_ui.bat"
 :: only when the window matters more than tok/s -- the usual case
 :: for a Cursor agent loop.
 ::
-:: Test %1 UNQUOTED, not %~1: kiln.bat forwards a fixed number of
-:: slots and passes "" for those the user omitted. A genuinely
-:: absent argument ends the loop; an empty quoted one must be
-:: skipped instead, or `kiln start --no-mtp` with no variant would
-:: stop parsing on the first slot and silently keep the MTP head.
+:: Test %1 UNQUOTED, not %~1: a genuinely absent argument ends the
+:: loop, and an empty quoted one is skipped.
 set "NO_MTP=0"
 set "WANT="
 :parse_args
@@ -55,6 +52,13 @@ if /I "%~1"=="--no-mtp" (
     set "NO_MTP=1"
 ) else (
     if not "%~1"=="" if not defined WANT set "WANT=%~1"
+)
+:: A mistyped --no-mtp is not a model, and not to be ignored either.
+set "OPT=%~1"
+if /I "%OPT%"=="--no-mtp" set "OPT="
+if defined OPT if "%OPT:~0,1%"=="-" (
+    echo  ERROR: unknown start option "%OPT%" -- use --no-mtp, or see kiln help.
+    exit /b 1
 )
 :: shift /1, NEVER a bare shift: a bare shift renumbers %0 as well,
 :: so every later %~dp0 in this script resolves to the directory of
@@ -94,8 +98,16 @@ set ALIAS=%V_ALIAS%
 :: and nothing else. :pick prepends the variant's filename prefix
 :: and the first match wins, so registry order IS preference order.
 set "MODEL="
+set "EMPTY="
 for %%Q in (%V_QUANTS%) do call :pick "%%Q"
 
+:: As a full disk or an interrupted copy leaves it. Here, before anything
+:: that serves is stopped.
+if not defined MODEL if defined EMPTY (
+    echo  ERROR: %EMPTY% is empty ^(0 bytes^), so it cannot be loaded.
+    echo  To download it again: kiln get %V_ID%
+    pause & exit /b 1
+)
 if not defined MODEL (
     echo  ERROR: no %V_LABEL% weights found in models\
     echo  Run: kiln get %V_ID%
@@ -110,13 +122,13 @@ if not defined MODEL (
 :: whichever one the card had room for.
 set "MTP="
 set "MMPROJ="
-for %%F in (%V_MTP_FILES%) do if not defined MTP if exist "models\%%F" set "MTP=models\%%F"
+for %%F in (%V_MTP_FILES%) do if not defined MTP call :has_bytes "models\%%F" && set "MTP=models\%%F"
 
 :: --no-mtp: clear the head so USE_MTP stays 0 AND hardware.py is
 :: probed without it. The probe is what raises the context ceiling
 :: -- it converts the freed VRAM straight into KV cache.
 if "!NO_MTP!"=="1" set "MTP="
-for %%F in (%V_MMPROJ_FILES%) do if not defined MMPROJ if exist "models\%%F" set "MMPROJ=models\%%F"
+for %%F in (%V_MMPROJ_FILES%) do if not defined MMPROJ call :has_bytes "models\%%F" && set "MMPROJ=models\%%F"
 
 if not exist "%BINARY%" (
     echo  ERROR: %BINARY% not found. Run: kiln setup  ^(or kiln update^)
@@ -495,6 +507,7 @@ if errorlevel 1 (
     echo    - out of VRAM: lower --ctx-size or use a smaller quant
     echo    - MTP head mismatched with the weights: delete the
     echo      --spec-type block to test without speculative decoding
+    if not defined KILN_SWITCH_LOAD call :hooks stop
     pause & exit /b 1
 )
 :wait_limit
@@ -502,6 +515,7 @@ if %TRIES% GEQ 360 (
     echo.
     call :clearline
     echo  ERROR: timed out after 6 minutes. Check %LOG%.
+    if not defined KILN_SWITCH_LOAD call :hooks stop
     pause & exit /b 1
 )
 call :progress
@@ -548,21 +562,21 @@ if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0
 if defined KILN_NO_TUNNEL (
     echo  Tunnel skipped ^(KILN_NO_TUNNEL^) -- no public URL.
     echo  Base URL: http://localhost:%PORT%/v1   ^(model: %ALIAS%^)
-    echo  API key : %API_KEY%
+    echo  API key : !API_KEY!
     call :hooks stop
     pause & exit /b 0
 )
 if "%FEATURE_TUNNEL%"=="0" (
     echo  Tunnel skipped ^(the tunnel is turned off: kiln enable tunnel^) -- no public URL.
     echo  Base URL: http://localhost:%PORT%/v1   ^(model: %ALIAS%^)
-    echo  API key : %API_KEY%
+    echo  API key : !API_KEY!
     call :hooks stop
     pause & exit /b 0
 )
 if not exist "%CF_EXE%" (
     echo  cloudflared not found -- serving locally only.
     echo  Base URL: http://localhost:%PORT%/v1   ^(model: %ALIAS%^)
-    echo  API key : %API_KEY%
+    echo  API key : !API_KEY!
     call :hooks stop
     pause & exit /b 0
 )
@@ -583,17 +597,24 @@ set /a TTRIES=0
 :tunnel_loop
 call :sleep 3
 set /a TTRIES+=1
-findstr "https://.*trycloudflare\.com" "%CF_LOG%" >nul 2>&1
+:: Not api.trycloudflare.com: cloudflared names that when it could not
+:: reach it to ask for a tunnel.
+findstr "https://.*trycloudflare\.com" "%CF_LOG%" 2>nul | findstr /v /c:"https://api.trycloudflare.com" >nul
 if not errorlevel 1 goto got_tunnel
 :: Cloudflare answers a burst of quick-tunnel requests with HTTP 429, and
 :: cloudflared gives up at once: no point waiting out the two minutes.
 findstr /c:"status 429" /c:"Tunnelstore request failed" "%CF_LOG%" >nul 2>&1
 if not errorlevel 1 goto tunnel_refused
+findstr /c:"failed to request quick Tunnel" "%CF_LOG%" >nul 2>&1
+if not errorlevel 1 goto tunnel_unreachable
 if %TTRIES% GEQ 40 (
     if not exist .kiln mkdir .kiln
     > ".kiln\tunnel-error" echo cloudflared gave no URL in two minutes. See %CF_LOG%.
     echo  WARNING: tunnel did not come up. Local URL still works:
     echo    http://localhost:%PORT%/v1
+    rem Not left to come up later, with nobody told its address.
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port %PORT% -Stop >nul 2>&1
+    call :hooks stop
     pause & exit /b 0
 )
 goto tunnel_loop
@@ -610,10 +631,21 @@ echo  kiln start again in a few minutes to try for one.
 call :hooks stop
 pause & exit /b 0
 
+:tunnel_unreachable
+if not exist .kiln mkdir .kiln
+> ".kiln\tunnel-error" echo cloudflared could not reach Cloudflare to ask for a tunnel. Check this machine's internet connection.
+echo.
+echo  WARNING: no tunnel. cloudflared could not reach Cloudflare to ask for
+echo  one. Check this machine's internet connection. Tools on this machine
+echo  ^(OpenCode, pi^) reach the model at http://localhost:%PORT%/v1. Cursor
+echo  needs the tunnel: run kiln start again to try for one.
+call :hooks stop
+pause & exit /b 0
+
 :got_tunnel
 set "KILN_PS_FILE=%CD%\%CF_LOG%"
 for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command ^
-    "(Select-String -LiteralPath $env:KILN_PS_FILE -Pattern 'https://\S+trycloudflare\.com').Matches.Value | Select-Object -Last 1"`) do set TUNNEL_URL=%%U
+    "(Select-String -LiteralPath $env:KILN_PS_FILE -Pattern 'https://\S+trycloudflare\.com').Matches.Value | Where-Object { $_ -notlike 'https://api.*' } | Select-Object -Last 1"`) do set TUNNEL_URL=%%U
 :: The ready hooks after the tunnel: Cursor follows it, once kiln cursor
 :: has been run here.
 if defined TUNNEL_URL call :hooks ready "%TUNNEL_URL%/v1"
@@ -627,7 +659,9 @@ echo     !TUNNEL_URL!/v1
 echo.
 echo   API key (paste into Cursor's OpenAI API Key field):
 echo.
-echo     %API_KEY%
+:: !API_KEY!, not %API_KEY%: a key of your own may hold an &, which cmd
+:: would run.
+echo     !API_KEY!
 echo.
 :: Cursor follows only while the cursor feature is on.
 set "CURSOR_FOLLOWS="
@@ -662,8 +696,21 @@ exit /b 0
 if defined MODEL exit /b 0
 if defined QUANT if /i not "!QUANT!"=="%~1" exit /b 0
 set "CAND=models\%V_PREFIX%-%~1%V_SPLIT%.gguf"
-if exist "%CAND%" set "MODEL=%CAND%"
+if not exist "%CAND%" exit /b 0
+call :has_bytes "%CAND%" && set "MODEL=%CAND%"
+if defined MODEL exit /b 0
+if not defined EMPTY set "EMPTY=%CAND%"
+echo  [WARN] skipping %CAND%: it is empty ^(0 bytes^)
 exit /b 0
+
+:: :has_bytes <file>  errorlevel 0 when it is there and not empty. cmd
+:: gives a symlink's own size, 0, so one counts as not empty.
+:has_bytes
+if not exist "%~1" exit /b 1
+if not "%~z1"=="0" exit /b 0
+set "ATTR=%~a1"
+if not "%ATTR:l=%"=="%ATTR%" exit /b 0
+exit /b 1
 
 :: ------------------------------------------------------------
 :: :autopick_variant

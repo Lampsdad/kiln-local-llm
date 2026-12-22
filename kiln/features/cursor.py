@@ -16,12 +16,14 @@ tunnel is up.
 WHAT IT CHANGES
 ---------------
 Four things in Cursor's settings and nothing else: the base URL, that
-toggle, the model names, and the model the chat (Agent) starts on. What
-the base URL, the toggle and the chat's model were is recorded in
-.kiln/cursor.json in this checkout before anything changes, and
-`kiln cursor --off` puts them back -- a base URL of your own, for
-OpenRouter say, included -- and takes out the models it added. A chat
-model you pick yourself while kiln's is up is left alone.
+toggle, the model names with their on/off switches, and the model the
+chat (Agent) starts on. What the base URL, the toggle, each switch kiln
+flips and the chat's model were is recorded in .kiln/cursor.json in
+this checkout before anything changes, and `kiln cursor --off` puts
+them back -- a base URL of your own, for OpenRouter say, included, and
+a model you had switched off -- and takes out the models it added. A
+chat model you pick, or a switch you flip, yourself while kiln's is up
+is left alone.
 
 CURSOR HAS TO BE CLOSED
 -----------------------
@@ -74,7 +76,8 @@ sys.dont_write_bytecode = True
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
 # platform: where this runs. server: the key and what answers.
 # plan: the models on disk. util: UTF-8 output.
-from kiln.core import features, plan, platform, server, util  # noqa: E402
+from kiln.core import config, features, plan, platform  # noqa: E402
+from kiln.core import server, util  # noqa: E402
 
 # Cursor's settings live in one JSON value of this row in state.vscdb.
 KEY = ("src.vs.platform.reactivestorage.browser."
@@ -261,7 +264,7 @@ def edit(db, fn):
         row = _settings_row(con)
         raw = _text(row[0])
         data = json.loads(raw)
-        keep_backup(raw)
+        keep_backup(data)
         result = fn(data)
         if data != json.loads(raw):
             con.execute("UPDATE ItemTable SET value=? WHERE key=?",
@@ -279,19 +282,11 @@ def edit(db, fn):
         con.close()
 
 
-def _write_private(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
-
-
-def keep_backup(raw):
-    """The settings as they were before kiln first touched them, once."""
+def keep_backup(data):
+    """The settings as they were before kiln first touched them, once.
+    Like the record, for this user's eyes only, as config.write makes it."""
     if not os.path.exists(BACKUP):
-        _write_private(BACKUP, raw)
+        config.write(data, BACKUP)
 
 
 def host_of(url):
@@ -317,32 +312,22 @@ def normalize(url):
 #  What kiln did, so it can be undone
 # ---------------------------------------------------------------
 
-def load_json(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return doc if isinstance(doc, dict) else None
-
-
 def load_record():
     """.kiln/cursor.json: which Cursor, the settings it had before kiln,
-    the models kiln added, the address kiln set. None until `kiln
+    the models kiln added, the address kiln set. {} until `kiln
     cursor` has been run here, which is also what turns following on."""
-    return load_json(RECORD)
+    return util.read_json(RECORD)
 
 
 def save_record(rec):
-    _write_private(RECORD, json.dumps(rec, indent=2) + "\n")
+    config.write(rec, RECORD)
 
 
-def forget():
-    for path in (RECORD, PENDING):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+def forget(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def kilns(data, rec):
@@ -395,7 +380,9 @@ def connect(data, rec, url, models, serving=""):
     """Point the settings at url, list models, and start the chat on the
     model being served. Records what they were first, unless they
     already point at kiln: a second tunnel must not replace the record
-    of your own settings with kiln's."""
+    of your own settings with kiln's. Returns what came of it: whether
+    the chat is on the served model, and whether that model is switched
+    off in Cursor."""
     ai = data.setdefault("aiSettings", {})
     if not isinstance(ai, dict):
         raise Refused("Cursor's aiSettings is not an object.")
@@ -410,7 +397,19 @@ def connect(data, rec, url, models, serving=""):
               if m != STALE_MODEL]
     enabled = [m for m in (ai.get("modelOverrideEnabled") or [])
                if m != STALE_MODEL]
+    disabled = [m for m in (ai.get("modelOverrideDisabled") or [])
+                if m != STALE_MODEL]
+    toggles = rec.setdefault("toggles", {})
     for m in models:
+        # Enable a model once. Later tunnels must respect a switch the
+        # user has since turned off, even for a model that began enabled.
+        # One that is gone from the list, as after Cursor's settings were
+        # reset, has no switch to respect and is added again.
+        if m in toggles and (m in listed or m in disabled):
+            continue
+        toggles[m] = {"enabled": m in enabled and m not in added,
+                      "disabled": m in disabled}
+        disabled = [n for n in disabled if n != m]
         if m not in listed:
             listed.append(m)
             added.add(m)
@@ -418,13 +417,14 @@ def connect(data, rec, url, models, serving=""):
             enabled.append(m)
     ai["userAddedModels"] = listed
     ai["modelOverrideEnabled"] = enabled
-    ai["modelOverrideDisabled"] = [
-        m for m in (ai.get("modelOverrideDisabled") or [])
-        if m not in models and m != STALE_MODEL]
+    ai["modelOverrideDisabled"] = disabled
     rec["added"] = sorted(added)
     rec["url"] = url
-    if serving in models:
+    on = serving in enabled and serving not in disabled
+    if serving in models and on:
         pick(ai, rec, serving)
+    return {"chat": bool(serving) and chat_model(ai) == serving,
+            "off": serving in models and not on}
 
 
 def disconnect(data, rec, drop_models=False):
@@ -438,31 +438,81 @@ def disconnect(data, rec, drop_models=False):
     ai = data.get("aiSettings")
     unpick(ai, rec)
     if drop_models and isinstance(ai, dict):
-        ours = set(rec.get("added") or [])
-        for field in ("userAddedModels", "modelOverrideEnabled"):
-            if isinstance(ai.get(field), list):
-                ai[field] = [m for m in ai[field] if m not in ours]
+        give_back_models(ai, rec)
     rec["url"] = ""
 
 
-def perform(change):
-    """Make a change now. The record is saved inside the transaction,
-    before the commit, so a failed save leaves Cursor untouched."""
-    rec = load_record() or {}
-    db = rec["db"] = local_path(change["db"])
+def give_back_models(ai, rec):
+    """Take out the models kiln added, and put each switch kiln flipped
+    back the way it was, if it is still the way kiln left it: on. One
+    you have flipped since is yours."""
+    ours = set(rec.get("added") or [])
+    toggles = dict(rec.get("toggles") or {})
+    enabled = list(ai.get("modelOverrideEnabled") or [])
+    disabled = list(ai.get("modelOverrideDisabled") or [])
+    # A model added by a kiln from before the switches were recorded
+    # was off the list, so it was not switched on either.
+    for m in ours:
+        toggles.setdefault(m, {"enabled": False, "disabled": False})
+    for m, was in toggles.items():
+        if not isinstance(was, dict) or m not in enabled or m in disabled:
+            continue
+        if not was.get("enabled"):
+            enabled = [n for n in enabled if n != m]
+        if was.get("disabled"):
+            disabled.append(m)
+    if isinstance(ai.get("userAddedModels"), list):
+        ai["userAddedModels"] = [m for m in ai["userAddedModels"]
+                                 if m not in ours]
+    if "modelOverrideEnabled" in ai or enabled:
+        ai["modelOverrideEnabled"] = enabled
+    if "modelOverrideDisabled" in ai or disabled:
+        ai["modelOverrideDisabled"] = disabled
+
+
+def make(change, data, rec):
+    """change made to data and rec, two dicts."""
+    if change["op"] == "connect":
+        return connect(data, rec, change["url"], change["models"],
+                       change.get("serving", ""))
+    disconnect(data, rec, change.get("off", False))
+    return True
+
+
+def perform(change, queued=False):
+    """Make a change now, and return what connect says of it. The record
+    is saved inside the transaction, before the commit, so a failed save
+    leaves Cursor untouched.
+
+    queued is the waiter's (apply_pending). It and a change made here
+    can meet: the transaction lets one in at a time, and the queued one
+    is made only while it is still the one waiting. A change made here
+    replaces it, as a stop does a start's."""
+    db = local_path(change["db"])
 
     def fn(data):
-        if change["op"] == "connect":
-            connect(data, rec, change["url"], change["models"],
-                    change.get("serving", ""))
-        else:
-            disconnect(data, rec, change.get("off", False))
+        if queued and util.read_json(PENDING) != change:
+            return None
+        rec = dict(load_record(), db=db)
+        result = make(change, data, rec)
         if not change.get("off"):
             save_record(rec)
+        if not queued:
+            forget(PENDING)
+        return result
 
-    edit(db, fn)
-    if change.get("off"):
-        forget()
+    result = edit(db, fn)
+    if result and change.get("off"):
+        forget(RECORD)
+    return result
+
+
+def foresee(change):
+    """What connect will say once Cursor closes and lets it be made."""
+    try:
+        return make(change, read_settings(change["db"]), load_record())
+    except (Refused, sqlite3.Error, OSError, ValueError):
+        return {"chat": bool(change["serving"]), "off": False}
 
 
 # ---------------------------------------------------------------
@@ -488,18 +538,13 @@ def later(change):
     caller -- a start script, kiln tui -- does not wait. The newest
     change wins: a start then a stop while Cursor stays open ends with
     the stop."""
-    _write_private(PENDING, json.dumps(change) + "\n")
+    config.write(change, PENDING)
     if waiter_alive():
         return
     _touch(HEARTBEAT)
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
           "stderr": subprocess.DEVNULL, "close_fds": True, "cwd": ROOT}
-    if os.name == "nt":
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: no console, and it
-        # outlives the window kiln start runs in.
-        kw["creationflags"] = 0x00000008 | 0x00000200
-    else:
-        kw["start_new_session"] = True
+    kw.update(util.background())
     subprocess.Popen([sys.executable, ENTRY, "cursor", "--apply-pending"],
                      **kw)
 
@@ -511,28 +556,22 @@ def apply_pending():
     try:
         while time.time() < end:
             _touch(HEARTBEAT)
-            change = load_json(PENDING)
-            if change is None:
+            change = util.read_json(PENDING)
+            if not change:
                 return 0
             if not cursor_running(local_path(change["db"])):
                 try:
-                    perform(change)
+                    perform(change, queued=True)
                 except (Refused, sqlite3.Error, OSError, ValueError):
                     pass
                 # A newer change may have arrived meanwhile; it goes on
                 # the next pass.
-                if load_json(PENDING) == change:
-                    try:
-                        os.remove(PENDING)
-                    except OSError:
-                        pass
+                if util.read_json(PENDING) == change:
+                    forget(PENDING)
                 continue
             time.sleep(POLL_BEHIND)
     finally:
-        try:
-            os.remove(HEARTBEAT)
-        except OSError:
-            pass
+        forget(HEARTBEAT)
     return 0
 
 
@@ -659,12 +698,18 @@ def wrap(text, indent=""):
 
 
 def apply(change, wait):
+    """Make change and return what perform does, or, while Cursor is
+    open, leave it to later() and return False."""
     db = change["db"]
     if cursor_running(db) and not (wait and wait_here(db)):
         later(change)
         return False
-    perform(change)
-    return True
+    return perform(change)
+
+
+def switched_off(model):
+    return ("%s is switched off in Cursor's Models settings, so its chat "
+            "was left alone. Switch it on there to use it." % model)
 
 
 def cmd_connect(db, url, dry, wait):
@@ -672,7 +717,7 @@ def cmd_connect(db, url, dry, wait):
     url = normalize(url) if url else tunnel
     models = model_names(facts)
     serving = plan.served_alias(facts)
-    rec = load_record() or {}
+    rec = load_record()
     if rec.get("db") and local_path(rec["db"]) != db:
         rec = {}
 
@@ -682,8 +727,8 @@ def cmd_connect(db, url, dry, wait):
     print("  %-10s %s" % ("settings", db))
     print("  %-10s %s" % ("base URL", url or "(none yet: no tunnel is up)"))
     for m in models:
-        print("  %-10s %s%s" % ("model", m, "  the chat starts on this"
-                                if m == serving and url else ""))
+        print("  %-10s %s%s" % ("model", m, "  being served"
+                                if m == serving else ""))
     print(" ------------------------------------------------------------")
     if dry:
         print(" Nothing was changed (--print).")
@@ -707,9 +752,12 @@ def cmd_connect(db, url, dry, wait):
     lines = key_step(rec, True)
     new_key = rec.get("key") != given
     save_record(rec)
-    pick = ("its chat starts on %s." % serving if serving else
-            "pick %s in its model menu." % " or ".join(models))
-    if not apply(change, wait):
+    made = apply(change, wait)
+    result = made or foresee(change)
+    pick = ("its chat starts on %s." % serving if result["chat"] else
+            switched_off(serving) if result["off"] else
+            "pick %s in its model menu." % (serving or " or ".join(models)))
+    if not made:
         # Numbered, because it is the one place a step is easy to miss:
         # Cursor writes its settings back when it quits, so kiln can
         # only make the change after that. The key goes in first, while
@@ -724,7 +772,7 @@ def cmd_connect(db, url, dry, wait):
         if new_key:
             lines = []
     else:
-        say(["Done. Open Cursor: " + pick])
+        say(wrap("Done. Open Cursor: " + pick))
     if lines:
         print()
         say(lines)
@@ -752,12 +800,16 @@ def cmd_follow(url):
     lines = key_step(rec, False)
     if lines:
         save_record(rec)
-    what = "this tunnel" + (" and %s" % serving if serving else "")
-    if not apply(change, wait=False):
+    made = apply(change, wait=False)
+    result = made or foresee(change)
+    what = "this tunnel" + (" and %s" % serving if result["chat"] else "")
+    if not made:
         say(["Cursor is open: it will use %s once you quit" % what,
              "and reopen it."])
     else:
         say(["Cursor now points at %s." % what])
+    if result["off"]:
+        say(wrap(switched_off(serving)))
     say(lines)
     return 0
 
@@ -780,11 +832,11 @@ def cmd_off(db, wait):
 
 def cmd_status(db):
     data = read_settings(db)
-    rec = load_record() or {}
+    rec = load_record()
     ours = set(rec.get("added") or [])
     listed = [m for m in ((data.get("aiSettings") or {})
                           .get("userAddedModels") or []) if m in ours]
-    pending = load_json(PENDING)
+    pending = util.read_json(PENDING)
     print()
     print(" Cursor")
     print(" ------------------------------------------------------------")
@@ -889,11 +941,7 @@ def waiting():
     """True while a connect is queued for Cursor to close: kiln cursor or
     kiln start found it open, and Cursor writes its settings back when it
     quits, so the change waits for that."""
-    try:
-        with open(PENDING, encoding="utf-8") as fh:
-            return json.load(fh).get("op") == "connect"
-    except (OSError, ValueError, AttributeError):
-        return False
+    return util.read_json(PENDING).get("op") == "connect"
 
 
 def slow_facts():

@@ -27,7 +27,7 @@ import tempfile
 import time
 import urllib.request
 
-from kiln.core import hardware
+from kiln.core import hardware, server
 from kiln.core.paths import ROOT
 
 REF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -102,7 +102,7 @@ def poster(url, key=""):
         if key:
             req.add_header("Authorization", "Bearer " + key)
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with server.urlopen(req, timeout=300) as r:
                 return json.loads(r.read().decode("utf-8", "replace"))
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise Unavailable("%s failed: %s" % (path, e))

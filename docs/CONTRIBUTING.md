@@ -37,8 +37,7 @@ architecture rather than guessed:
   `kiln/core/hardware.py`, and the 4096/1024 batch sizes
 
 If you change one, say what you measured. `kiln bench`
-(`benchmark.{bat,sh}`) and `kiln quality` (`quality.{bat,sh}`) exist so
-that these can be checked rather than argued about. A PR that changes a number with a reason beats one that
+and `kiln quality` exist so that these can be checked rather than argued about. A PR that changes a number with a reason beats one that
 changes it with a preference.
 
 ## Layout, and the one rule that matters

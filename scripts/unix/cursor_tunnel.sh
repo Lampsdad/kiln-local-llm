@@ -42,6 +42,8 @@ CF=(
 )
 
 down() {
+    # The next kiln start keeps a tunnel that is up, and reads its URL here.
+    if [ -n "${url:-}" ]; then rm -f "$ROOT/cloudflared.url"; fi
     kiln_hooks stop
 }
 trap down EXIT
@@ -67,12 +69,15 @@ for _ in $(seq 1 60); do
         wait "$pid"
         exit $?
     fi
-    url="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' "$LOG" | tail -n 1 || true)"
+    # Not api.: cloudflared names that when it could not reach it.
+    url="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' "$LOG" |
+           grep -v '^https://api\.' | tail -n 1 || true)"
     if [ -n "$url" ]; then
         if kiln_feature_on cursor && [ ! -f "$ROOT/.kiln/cursor.json" ]; then
             echo "Run \`kiln cursor\` once to have Cursor follow this tunnel." >&2
         fi
         # Says what it did, and what it could not: never stops the tunnel.
+        echo "${url}/v1" > "$ROOT/cloudflared.url"
         kiln_hooks ready "${url}/v1"
         echo "Cursor base URL: ${url}/v1"
         break

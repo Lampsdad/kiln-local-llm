@@ -17,6 +17,7 @@ import contextlib
 import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -46,6 +47,12 @@ OPT_IN = [f for f in M if M[f]["group"] not in ("qwen", "qwen4")]
 # Read once: a test that patches sys.platform (hardware.sys is sys)
 # must not make sized() write out every byte on Windows.
 WINDOWS = sys.platform == "win32"
+
+
+def put(folder, name):
+    """A model file that is there. One byte: an empty one is not."""
+    with open(os.path.join(folder, name), "wb") as fh:
+        fh.write(b"x")
 
 
 def sized(path, size):
@@ -165,7 +172,7 @@ class Split(unittest.TestCase):
         for i, name in enumerate(names):
             if parts is not None and i + 1 not in parts:
                 continue
-            sized(os.path.join(tmp, name), sizes[i] if sizes else 0)
+            sized(os.path.join(tmp, name), sizes[i] if sizes else 1)
         return os.path.join(tmp, names[0])
 
     def test_part_one_is_loaded_and_downloaded_last(self):
@@ -412,23 +419,50 @@ class OptIn(unittest.TestCase):
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "gemma-4-E4B-it-Q8_0.gguf"), "w").close()
+            put(tmp, "gemma-4-E4B-it-Q8_0.gguf")
             self.assertEqual(pick(), "gemma-e4b")
-            open(os.path.join(tmp, "gemma-4-12b-it-IQ4_XS.gguf"), "w").close()
+            put(tmp, "gemma-4-12b-it-IQ4_XS.gguf")
             self.assertEqual(pick(), "gemma-12b")
-            open(os.path.join(tmp, "Qwen3.8-9B-Q8_0.gguf"), "w").close()
+            put(tmp, "Qwen3.8-9B-Q8_0.gguf")
             self.assertEqual(pick(), "9b")
+
+    def test_an_empty_file_is_not_a_model_on_disk(self):
+        # What a failed download or a full disk leaves. A better quant
+        # that is empty once hid the good one, and kiln start named it.
+        fam = M["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp:
+            def empty(name):
+                open(os.path.join(tmp, name), "wb").close()
+
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            empty("Qwen3.8-9B-Q8_0.gguf")
+            self.assertEqual(hardware.on_disk("9b", tmp), "")
+            self.assertEqual(pick(), "")
+            put(tmp, "Qwen3.8-9B-Q5_K_M.gguf")
+            self.assertEqual(hardware.on_disk("9b", tmp), "Q5_K_M")
+            self.assertEqual(pick(), "9b")
+            # kiln rm still finds the empty one.
+            self.assertEqual(hardware.removable("9b", tmp)[0],
+                             ["Qwen3.8-9B-Q8_0.gguf", "Qwen3.8-9B-Q5_K_M.gguf"])
+            # One empty part, and a quant in parts is not whole.
+            names = hardware.weights_files(fam, "Q4_K")
+            for name in names:
+                put(tmp, name)
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "Q4_K")
+            empty(names[0])
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "")
 
     def test_disk_pick_runs_inkling_only_when_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
             # Its projector is not weights.
-            open(os.path.join(tmp, "mmproj-Inkling-2-Mini-BF16.gguf"), "w").close()
+            put(tmp, "mmproj-Inkling-2-Mini-BF16.gguf")
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
+            put(tmp, "Inkling-2-Mini-IQ4_NL.gguf")
             self.assertEqual(pick(), "inkling-mini")
-            open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
+            put(tmp, "Qwen3.8-4B-Q8_0.gguf")
             self.assertEqual(pick(), "4b")
 
     def test_disk_pick_runs_muse_glimmer_only_when_alone(self):
@@ -438,14 +472,13 @@ class OptIn(unittest.TestCase):
             # Its drafter and its projector are not weights.
             for extra in ("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
                           "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"):
-                open(os.path.join(tmp, extra), "w").close()
+                put(tmp, extra)
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
-                 "w").close()
+            put(tmp, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
             self.assertEqual(pick(), "glimmer-30b")
             self.assertEqual(hardware.family_of(
                 "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"), "glimmer-30b")
-            open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
+            put(tmp, "Qwen3.8-4B-Q8_0.gguf")
             self.assertEqual(pick(), "4b")
 
     def test_disk_pick_runs_qwen4_first(self):
@@ -455,14 +488,14 @@ class OptIn(unittest.TestCase):
             # Its head and projector are not weights.
             for extra in ("mtp-Qwen4-35B-A3B-Q8_0.gguf",
                           "mmproj-Qwen4-35B-A3B-Q8_0.gguf"):
-                open(os.path.join(tmp, extra), "w").close()
+                put(tmp, extra)
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
-            open(os.path.join(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+            put(tmp, "Inkling-2-Mini-IQ4_NL.gguf")
+            put(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf")
             self.assertEqual(pick(), "base")
             # Qwen4 heads every list, so it runs ahead of the others.
             for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
-                open(os.path.join(tmp, name), "w").close()
+                put(tmp, name)
             self.assertEqual(pick(), "qwen4-35b")
 
     def test_qwen4_heads_the_registry(self):
@@ -475,12 +508,11 @@ class OptIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
-            open(os.path.join(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
-                 "w").close()
+            put(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
             self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "")
             self.assertEqual(pick(), "qwen4-35b-ablit")
             for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
-                open(os.path.join(tmp, name), "w").close()
+                put(tmp, name)
             self.assertEqual(pick(), "qwen4-35b")
 
     def test_disk_pick_takes_stock_inkling_over_abliterated(self):
@@ -489,12 +521,45 @@ class OptIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
-            open(os.path.join(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
-                 "w").close()
+            put(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf")
             self.assertEqual(hardware.on_disk("inkling-mini", tmp), "")
             self.assertEqual(pick(), "inkling-mini-ablit")
-            open(os.path.join(tmp, "Inkling-2-Mini-Q8_0.gguf"), "w").close()
+            put(tmp, "Inkling-2-Mini-Q8_0.gguf")
             self.assertEqual(pick(), "inkling-mini")
+
+
+class MinCtx(unittest.TestCase):
+    """KILN_MIN_CTX is read on import, so a value it could not read
+    raised there and took every feature that sizes along."""
+
+    def test_what_it_takes(self):
+        for text, want in ((None, 98304), ("", 98304), ("  ", 98304),
+                           ("98304", 98304), ("0", 0), (" 32768 ", 32768),
+                           ("96K", 98304), ("128k", 131072), ("64 K", 65536)):
+            with self.subTest(text=text), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(hardware.min_ctx(text), want)
+                self.assertEqual(err.getvalue(), "")
+
+    def test_anything_else_is_said_once_and_not_used(self):
+        for text in ("lots", "-5", "1e5", "96KB", "9.5K", "K"):
+            with self.subTest(text=text), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(hardware.min_ctx(text), 98304)
+                self.assertEqual(err.getvalue().count("KILN_MIN_CTX=" + text), 1)
+
+    def test_the_import_survives_it(self):
+        code = ("import sys; sys.dont_write_bytecode = True; "
+                "sys.path.insert(0, sys.argv[1]); "
+                "from kiln.core import hardware; print(hardware.MIN_CTX)")
+        for text, want in (("", "98304"), ("lots", "98304"), ("64K", "65536")):
+            with self.subTest(text=text):
+                r = subprocess.run([sys.executable, "-c", code, ROOT],
+                                   env=dict(os.environ, KILN_MIN_CTX=text),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   universal_newlines=True, timeout=60)
+                self.assertEqual(r.stdout.strip(), want, r.stderr)
+                self.assertEqual(r.stderr.count("KILN_MIN_CTX"), text == "lots")
 
 
 class InklingAbliterated(unittest.TestCase):
@@ -592,7 +657,7 @@ class DefaultModel(unittest.TestCase):
 
     def put(self, fid, quant):
         for path in self.files(fid, quant):
-            open(path, "wb").close()
+            put(self.models, os.path.basename(path))
 
     def pick(self):
         return keys(["--pick-on-disk", "--models-dir", self.models])["VARIANT"]
@@ -859,7 +924,7 @@ class Sizing(unittest.TestCase):
             fam = M["qwen4-35b"]
             names = sorted(hardware.weights_files(fam, "Q4_K"))
             for name in names:
-                open(os.path.join(tmp, name), "w").close()
+                put(tmp, name)
             path = os.path.join(tmp, names[1])
             sized(path, dict(fam["quants"])["Q4_K"])
             ctx = int(keys(["--size-model", os.path.join(tmp, names[0]),
@@ -904,16 +969,28 @@ class Sizing(unittest.TestCase):
         # rather than a refusal.
         p = self.plan(CARD_16, "base")
         self.assertIsNotNone(p)
-        self.assertTrue(p["forced"])
         self.assertGreater(p["ctx"], 0)
         self.assertTrue(p.get("below_min") or p.get("below_quality"))
         self.assertLess(p["quant_bytes"], self.plan(CARD_32, "base")["quant_bytes"])
+
+    def test_a_named_quant_below_the_floor_keeps_its_head_and_vision(self):
+        # The floor is for kiln's own pick. A named quant under it was
+        # never scored, so it got the roomiest plan: no head, no vision.
+        p = hardware.recommend(CARD_24, "base", "UD-Q3_K_XL")
+        self.assertTrue(p["mtp"])
+        self.assertTrue(p["mmproj"])
+        self.assertGreaterEqual(p["ctx"], hardware.MIN_CTX)
+        self.assertTrue(p["below_quality"])
+        self.assertNotIn("below_min", p)
+        # Under the bar whatever is left out: still the roomiest.
+        p = hardware.recommend(CARD_16, "base", "UD-IQ3_S")
+        self.assertEqual((p["mtp"], p["mmproj"]), (None, None))
+        self.assertTrue(p["below_min"])
 
     def test_pinned_family_at_32_gb_is_unchanged(self):
         p = self.plan(CARD_32, "base")
         self.assertEqual((p["quant"], p["mtp"], p["mmproj"], p["ctx"]),
                          ("UD-Q5_K_XL", "q8_0", "f16", 114688))
-        self.assertTrue(p["forced"])
         self.assertNotIn("below_min", p)
         self.assertNotIn("below_quality", p)
 

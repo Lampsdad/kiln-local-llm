@@ -35,6 +35,9 @@ chat on the one being served. `C` in `kiln tui` does the same.
   `kiln key rotate`.
 - **`kiln cursor --off` undoes all of it.** Your own base URL (OpenRouter,
   say), toggle and chat model come back, and the models kiln added go.
+  Models you had disabled return to that state. A switch you change
+  yourself stays as you set it, even when the tunnel changes. A model
+  that has gone from Cursor's list is added again by `kiln cursor`.
   `--status` shows what Cursor points at; `--print` shows what would
   change.
 - **From WSL it sets up the Cursor on Windows**, which is the one you run.
@@ -128,7 +131,9 @@ and cannot be pointed at a custom endpoint. Chat, `Ctrl+K`, Composer and
 This adds a `kiln` provider to OpenCode's global config
 (`~/.config/opencode/`, which is `C:\Users\<you>\.config\opencode` on
 Windows) and leaves everything else in that file alone. If a model is
-being served, OpenCode's default `model` becomes it. **Restart OpenCode
+being served and OpenCode allows the provider, it becomes the default.
+If `enabled_providers` or `disabled_providers` hides kiln, the command
+explains how to make it visible and leaves your other default in place. **Restart OpenCode
 afterwards** — it reads its config only at startup, and the desktop app
 keeps running in the tray after its window closes. `/models` switches,
 or run `opencode -m kiln/qwen3.8-27b`.
@@ -136,7 +141,7 @@ or run `opencode -m kiln/qwen3.8-27b`.
 - **`kiln start` keeps it on the model it serves.** Run `kiln opencode`
   once. After that, every `kiln start`, from `kiln tui` too, rewrites the
   `kiln` provider for the server it just started and makes that model
-  OpenCode's default, at the context window it actually opened. A config
+  OpenCode's default when visible, at the window it actually opened. A config
   without a `kiln` provider is never touched. `KILN_NO_CLIENTS=1
   ./kiln.sh start` skips it for one start on macOS and Linux. On
   Windows, `set KILN_NO_CLIENTS=1` in cmd, or `$env:KILN_NO_CLIENTS=1`
@@ -151,8 +156,13 @@ or run `opencode -m kiln/qwen3.8-27b`.
   next start. If you move or delete the repo, OpenCode refuses to load
   its config until you re-run `kiln opencode`, or undo it first with
   `kiln opencode --remove`.
-- **Re-run it after downloading another build.** It replaces its own
-  entry and nothing else. The first time it edits an existing file it
+- **Removing kiln restores the default it replaced.** The previous
+  selection is kept beside the config in `*.kiln.model`. If you choose
+  another provider before removal, that selection stays. Older connections
+  without a saved selection may need the original `model` from `*.kiln.bak`.
+  `--remove` looks in all three of OpenCode's global config names, and a
+  damaged `*.kiln.model` does not stop it: kiln keeps that file and says so.
+- **Re-run it after downloading another build.** The first time kiln edits an existing file it
   saves the original, comments included, as `*.kiln.bak`.
 - **It refuses rather than guesses.** A config it cannot parse, a
   `provider` section that is not an object, or a missing `api_key.txt`
@@ -357,26 +367,30 @@ is PowerShell, elsewhere Python. Restart Cursor to load it.
   `~/.cursor/hooks/kiln-judge-cursor-chats/`, for a day at most. That
   is how a deletion you asked for runs and one you did not is stopped.
   It never stops a message.
-- **Only chats on kiln's models are judged.** On any other model the
-  hook answers allow at once and keeps nothing, which leaves Cursor's
-  own settings in charge.
+- **Only chats on kiln's models are judged.** When Cursor names any
+  other model the hook answers allow at once and keeps nothing, which
+  leaves Cursor's own settings in charge. A call that names no model is
+  judged.
 - **It fails closed.** No judge, or an answer it cannot read, asks
-  about a command and blocks anything else. kiln marks the two
+  about a command and blocks anything else, and a call the hook itself
+  cannot read is blocked. kiln marks the two
   tool-call entries `failClosed`, so a hook that crashes or runs out of
   time blocks the call too, where Cursor would otherwise let it
   through. That includes the hook's Python going missing, so run
   `kiln disable judge` before you remove kiln.
 
 `kiln disable judge` takes the script and the three entries out
-again, and `hooks.json` with them if kiln made it.
+again, and `hooks.json` with them if kiln made it. A `hooks.json` of
+your own may hold comments; kiln's rewrite drops them, and the original
+stays beside it as `hooks.json.kiln.bak`.
 
 The hook has been run on the input Cursor's documentation describes,
 on Linux and on Windows against the judge in WSL, but not yet inside
 Cursor. These rest on that documentation:
 
 - A chat's `model` field holds the model's name as Cursor's model list
-  shows it. If it does not, the hook takes each call for another
-  model's and allows it, and says nothing.
+  shows it. If it names something else, the hook takes each call for
+  another model's and allows it, and says nothing.
 - Writes, deletes and MCP calls arrive as `Write`, `Delete` and `MCP:`
   tools.
 - A message and the tool calls after it carry the same
@@ -408,7 +422,8 @@ restart. Pick a model there, or run `pi --model kiln/qwen3.8-27b`.
 
 - **`kiln start` keeps it on the model it serves**, as for OpenCode:
   each start rewrites the provider and pi's default model.
-  `kiln pi --remove` takes the default out with the provider.
+  `kiln pi --remove` takes the provider out and gives pi back the
+  default it had, kept until then in `settings.json.kiln.model`.
 - **Use this rather than pi's built-in llama.cpp provider.** That one
   drives llama-server's router mode. `kiln start` serves a single model
   with its MTP draft head, so it would list nothing. The `kiln` provider

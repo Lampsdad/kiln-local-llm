@@ -15,7 +15,7 @@ import os
 import re
 import sys
 
-from kiln.core import config, control, features, hardware, plan, platform, server
+from kiln.core import config, control, features, hardware, plan, platform, server, util
 from kiln.core.paths import ROOT, STATE_DIR
 
 PATH = os.path.join(STATE_DIR, "optimize.json")
@@ -142,12 +142,7 @@ def note(doc):
 
 def last():
     """LAST as written, or {}: quietly, as kiln tui reads it."""
-    try:
-        with open(LAST, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    return doc if isinstance(doc, dict) else {}
+    return util.read_json(LAST)
 
 
 def board_row(ctx):

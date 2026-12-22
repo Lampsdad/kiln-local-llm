@@ -86,12 +86,6 @@ def load(path=None):
     return {"features": out}
 
 
-def enabled(name, default=True, path=None):
-    """Whether feature name is switched on in the file, or default when
-    the file does not say."""
-    return load(path)["features"].get(name, default)
-
-
 def set_enabled(name, on, path=None):
     """Write feature name as on or off, keeping everything else the file
     holds. A file that could not be read is replaced."""
@@ -138,7 +132,7 @@ def slot_count(value):
         return 0
     try:
         n = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # 1e999 is infinite
         return 0
     return n if 1 <= n <= SLOTS_MAX and str(value).strip() == str(n) else 0
 

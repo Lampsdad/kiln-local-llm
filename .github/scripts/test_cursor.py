@@ -235,6 +235,143 @@ class Connecting(Sandbox):
                              MINE["openAIBaseUrl"])
 
 
+class TheSwitches(Sandbox):
+    """Each model in Cursor's picker has an on/off switch. kiln turns on
+    the ones it serves, and `kiln cursor --off` gives back the ones it
+    flipped, unless you have flipped them since."""
+
+    def switches(self, model):
+        ai = self.read()["aiSettings"]
+        return (model in ai.get("userAddedModels", []),
+                model in ai.get("modelOverrideEnabled", []),
+                model in ai.get("modelOverrideDisabled", []))
+
+    def test_off_gives_back_everything_as_it_was(self):
+        # The whole settings, so a field nobody thought to compare is
+        # compared too: the switch kiln turned on went unchecked once.
+        self.kiln_cursor()
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_a_model_you_listed_and_switched_off_is_off_again(self):
+        data = json.loads(json.dumps(MINE))
+        data["aiSettings"]["userAddedModels"].append("qwen3.8-27b")
+        self.write(data)
+        self.kiln_cursor()
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), data)
+
+    def test_a_model_you_had_on_stays_on(self):
+        data = json.loads(json.dumps(MINE))
+        data["aiSettings"]["userAddedModels"].append("qwen3.8-9b")
+        data["aiSettings"]["modelOverrideEnabled"].append("qwen3.8-9b")
+        self.write(data)
+        self.kiln_cursor()
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), data)
+
+    def test_new_tunnels_and_stops_keep_your_switches_on_record(self):
+        # Each later connect finds kiln's switches there. Recording
+        # those would lose yours.
+        for steps in ((("--follow", NEXT),),
+                      (("--unfollow",), ("--follow", NEXT)),
+                      (("--unfollow",), ("--follow", NEXT),
+                       ("--follow", TUNNEL), ("--unfollow",))):
+            with self.subTest(steps=steps):
+                self.write(json.loads(json.dumps(MINE)))
+                self.kiln_cursor()
+                for argv in steps:
+                    self.run_cli(*argv)
+                self.kiln_cursor("--off")
+                self.assertEqual(self.read(), MINE)
+                self.assertFalse(os.path.exists(cursor.RECORD))
+
+    def test_twice_over(self):
+        for _ in range(2):
+            self.kiln_cursor()
+            self.kiln_cursor("--off")
+            self.assertEqual(self.read(), MINE)
+
+    def test_a_switch_you_flip_meanwhile_is_left_alone(self):
+        self.kiln_cursor()
+        data = self.read()
+        ai = data["aiSettings"]
+        # You turn off the 9B kiln turned on, and keep the 27B on.
+        ai["modelOverrideEnabled"].remove("qwen3.8-9b")
+        ai["modelOverrideDisabled"].append("qwen3.8-9b")
+        self.write(data)
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.switches("qwen3.8-9b"), (True, False, True))
+        self.kiln_cursor("--off")
+        ai = self.read()["aiSettings"]
+        self.assertEqual(ai["modelOverrideDisabled"].count("qwen3.8-9b"), 1)
+        self.assertNotIn("qwen3.8-9b", ai["modelOverrideEnabled"])
+        # The 27B was still as kiln left it, so it goes back off.
+        self.assertEqual(ai["modelOverrideDisabled"].count("qwen3.8-27b"), 1)
+        self.assertNotIn("qwen3.8-27b", ai["modelOverrideEnabled"])
+
+    def test_a_switch_you_turn_back_off_is_not_doubled(self):
+        self.kiln_cursor()
+        data = self.read()
+        data["aiSettings"]["modelOverrideEnabled"].remove("qwen3.8-27b")
+        data["aiSettings"]["modelOverrideDisabled"].append("qwen3.8-27b")
+        self.write(data)
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_off_while_cursor_is_open_gives_them_back_once_it_closes(self):
+        self.kiln_cursor()
+        self.open = True
+        self.kiln_cursor("--off", "--no-wait")
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+        self.open = False
+        cursor.apply_pending()
+        self.assertEqual(self.read(), MINE)
+
+    def test_a_model_gone_from_the_list_is_added_again(self):
+        # Cursor's settings were reset, or the model deleted from the list.
+        self.kiln_cursor()
+        self.write(json.loads(json.dumps(MINE)))
+        self.write({"aiSettings": {}})
+        self.kiln_cursor()
+        for model in MODELS:
+            self.assertEqual(self.switches(model), (True, True, False))
+        self.kiln_cursor("--off")
+        self.assertEqual([self.switches(m) for m in MODELS],
+                         [(False, False, False)] * 2)
+        # Switched off and off the list: the switch still counts.
+        self.kiln_cursor()
+        data = self.read()
+        ai = data["aiSettings"]
+        ai["userAddedModels"].remove("qwen3.8-9b")
+        ai["modelOverrideEnabled"].remove("qwen3.8-9b")
+        ai["modelOverrideDisabled"].append("qwen3.8-9b")
+        self.write(data)
+        self.kiln_cursor()
+        self.assertEqual(self.switches("qwen3.8-9b"), (False, False, True))
+
+    def test_a_record_from_before_the_switches_were_kept(self):
+        # kiln 1.4.1 wrote no switches: what it added still goes.
+        self.kiln_cursor()
+        with open(cursor.RECORD) as fh:
+            rec = json.load(fh)
+        del rec["toggles"]
+        cursor.save_record(rec)
+        self.kiln_cursor("--off")
+        ai = self.read()["aiSettings"]
+        self.assertEqual(ai["userAddedModels"], ["my-own-model"])
+        self.assertEqual(ai["modelOverrideEnabled"], ["my-own-model"])
+
+    def test_a_stop_leaves_the_switches_on(self):
+        # Only --off gives them back; a stop keeps the models ready for
+        # the next start.
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+
+
 class Following(Sandbox):
     def test_start_and_stop_do_nothing_until_kiln_cursor_has_run(self):
         before = self.read()
@@ -344,8 +481,30 @@ class TheChat(Sandbox):
 
     def test_a_cursor_that_never_set_its_chat_up_is_left_so(self):
         self.write(json.loads(json.dumps(MINE)))
-        self.kiln_cursor()
+        _, out = self.kiln_cursor()
         self.assertNotIn("modelConfig", self.read()["aiSettings"])
+        self.assertNotIn("chat starts on", out)
+        self.assertIn("pick %s in its model menu" % MODELS[0], out)
+
+    def test_a_served_model_you_switched_off_is_said_to_be(self):
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        data = self.read()
+        ai = data["aiSettings"]
+        ai["modelOverrideEnabled"].remove(MODELS[0])
+        ai["modelOverrideDisabled"].append(MODELS[0])
+        self.write(data)
+        # Cursor closed, then open: the same words before and after.
+        for self.open in (False, True):
+            for argv in (("--follow", NEXT),
+                         ("--db", self.db, "--no-wait")):
+                code, out = self.run_cli(*argv)
+                flat = " ".join(out.split())
+                self.assertEqual(code, 0, out)
+                self.assertIn("%s is switched off" % MODELS[0], flat)
+                self.assertNotIn("chat starts on", flat)
+                self.assertNotIn("tunnel and " + MODELS[0], flat)
+        self.assertEqual(self.chat(), CHAT)
 
     def test_status_names_the_chat_model(self):
         self.kiln_cursor()
@@ -387,6 +546,45 @@ class WhileCursorIsOpen(Sandbox):
         self.open = False
         cursor.apply_pending()
         self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+
+    def test_a_change_made_at_once_replaces_the_one_waiting(self):
+        self.kiln_cursor()
+        self.open = True
+        self.run_cli("--follow", NEXT)
+        # Its waiter died, or has yet to look: Cursor closes, then stop.
+        self.open = False
+        self.run_cli("--unfollow")
+        self.assertFalse(os.path.exists(cursor.PENDING))
+        self.assertFalse(cursor.waiting())
+        cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+
+    def test_a_waiter_that_already_read_its_change_drops_it(self):
+        self.kiln_cursor()
+        self.open = True
+        self.run_cli("--follow", NEXT)
+        self.open = False
+        real, stopped = cursor.edit, []
+
+        def stop_first(db, fn):
+            if not stopped:
+                stopped.append(1)
+                self.run_cli("--unfollow")
+            return real(db, fn)
+        with mock.patch.object(cursor, "edit", stop_first):
+            cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+
+    def test_an_off_that_waited_too_long_does_not_undo_a_connect(self):
+        self.kiln_cursor()
+        self.open = True
+        self.kiln_cursor("--off", "--no-wait")
+        queued = cursor.util.read_json(cursor.PENDING)
+        self.open = False
+        self.kiln_cursor()
+        self.assertIsNone(cursor.perform(queued, queued=True))
+        self.assertTrue(cursor.load_record())
+        self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
 
     def test_kiln_cursor_waits_for_you_to_quit_it(self):
         states = iter([True, True, True, False])

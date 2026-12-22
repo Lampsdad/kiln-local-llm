@@ -37,8 +37,7 @@ class Sandbox(unittest.TestCase):
         return got, out.getvalue()
 
 
-@unittest.skipIf(sys.platform == "win32", "the Unix clean runs df and rm")
-class CleanUnix(Sandbox):
+class Clean(Sandbox):
     OLD = "models/Qwen3.6-27B-UD-Q4_K_XL.gguf"
 
     def old_file(self):
@@ -46,31 +45,56 @@ class CleanUnix(Sandbox):
         with open(self.OLD, "wb") as fh:
             fh.write(b"x")
 
+    def clean(self, win, typed):
+        """Unix reads sys.stdin, Windows asks as set /p did (ask)."""
+        with mock.patch.object(tools, "ask", lambda prompt: typed.strip()), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("CONFIRM", None)
+            return self.quiet(tools.clean, win, "C:", stdin=typed.encode())
+
     def test_nothing_to_reclaim(self):
-        rc, out = self.quiet(tools.clean_unix)
-        self.assertEqual(rc, 0, out)
-        self.assertIn("Nothing to reclaim", out)
+        for win in (False, True):
+            rc, out = self.clean(win, "")
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(out.endswith("files are present.\n" + "\n" * win), out)
 
     def test_anything_but_delete_keeps_the_file(self):
         self.old_file()
-        rc, out = self.quiet(tools.clean_unix, stdin=b"delete\n")
-        self.assertEqual(rc, 0, out)
-        self.assertIn("Cancelled", out)
-        self.assertTrue(os.path.isfile(self.OLD))
+        for win, typed in ((False, "delete\n"), (False, "no\n"), (True, "no\n"),
+                           (True, "\n")):
+            rc, out = self.clean(win, typed)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("Cancelled", out)
+            self.assertTrue(os.path.isfile(self.OLD))
 
-    def test_delete_removes_it(self):
-        self.old_file()
-        rc, out = self.quiet(tools.clean_unix, stdin=b"DELETE\n")
-        self.assertEqual(rc, 0, out)
-        self.assertIn("[deleted] Qwen3.6-27B-UD-Q4_K_XL.gguf", out)
-        self.assertFalse(os.path.exists(self.OLD))
+    def test_delete_removes_it_and_empties_the_log(self):
+        for win, typed in ((False, "DELETE\n"), (True, "delete\n")):
+            with self.subTest(win=win):
+                self.old_file()
+                with open("server.log", "w") as fh:
+                    fh.write("x" * 3 * 1024 * 1024)
+                rc, out = self.clean(win, typed)
+                self.assertEqual(rc, 0, out)
+                # Each platform's own words and number formats.
+                self.assertIn(
+                    "   [1] Qwen3.6-27B-UD-Q4_K_XL.gguf  --  0 GB" if win else
+                    "    [1] Qwen3.6-27B-UD-Q4_K_XL.gguf  --  0.0 GB", out)
+                self.assertIn("   server.log  (3 MB, runaway" if win else
+                              "    server.log  (0.0 GB, runaway", out)
+                self.assertIn(" Free space on C: : " if win else
+                              " Free space here: ", out)
+                self.assertIn(" Next: kiln get\n" if win else
+                              " Next: ./kiln.sh get\n", out)
+                self.assertIn("[deleted] Qwen3.6-27B-UD-Q4_K_XL.gguf", out)
+                self.assertFalse(os.path.exists(self.OLD))
+                self.assertEqual(os.path.getsize("server.log"), 0)
+                os.rmdir("models")
 
     def test_end_of_input_stops_as_read_did(self):
         self.old_file()
-        rc, out = self.quiet(tools.clean_unix, stdin=b"")
+        rc, out = self.clean(False, "")
         self.assertEqual(rc, 1, out)
         self.assertTrue(os.path.isfile(self.OLD))
-
 
 
 class RemoveSandbox(Sandbox):
@@ -127,6 +151,14 @@ class Remove(RemoveSandbox):
         rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"")
         self.assertEqual(rc, 1, out)
         self.assertIn("Nothing was deleted", out)
+        self.assertIn(self.BASE, self.left())
+
+    def test_a_preview_works_while_the_model_is_served(self):
+        self.why = "Qwen3.8-27B is being served."
+        rc, out = self.quiet(tools.rm, False, ["base", "--dry-run"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn(self.BASE, out)
+        self.assertIn("Preview only", out)
         self.assertIn(self.BASE, self.left())
 
     def test_the_server_can_say_no(self):
@@ -228,14 +260,49 @@ class RemoveHardLinks(RemoveSandbox):
         self.assertIn(self.ABLIT, self.left())
         self.assertFalse(os.path.exists(self.copy))
 
-    def test_yes_alone_leaves_other_names_and_says_so(self):
+    def test_preview_lists_other_names_without_asking_or_deleting(self):
+        for args, expected in [(["base", "--dry-run"], 0),
+                               (["base", "--yes", "--dry-run"], 1)]:
+            rc, out = self.quiet(tools.rm, False, args, stdin=b"y\n")
+            self.assertEqual(rc, expected, out)
+            if not rc:
+                self.assertIn(self.copy, out)
+                self.assertIn("Preview only", out)
+            self.assertNotIn("Delete them?", out)
+            self.assertIn(self.BASE, self.left())
+            self.assertTrue(os.path.exists(self.copy))
+
+    def test_yes_alone_keeps_the_discovery_path_for_a_retry(self):
         with mock.patch.dict(os.environ):
             os.environ.pop("KILN_RM_LINKS", None)
             rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
         self.assertEqual(rc, 1, out)
-        self.assertIn("Without --yes, kiln rm finds those", out)
-        self.assertIn("1 other name of these files is still on disk", out)
+        self.assertIn("Nothing was deleted", out)
+        self.assertIn("./kiln.sh rm base", out)
+        self.assertIn(self.BASE, self.left())
         self.assertTrue(os.path.exists(self.copy))
+        rc, out = self.quiet(tools.rm, False, ["base"], stdin=b"y\n")
+        self.assertEqual(rc, 0, out)
+        self.assertFalse(os.path.exists(self.copy))
+
+    def test_yes_does_not_block_a_link_to_another_installed_model(self):
+        os.remove(self.copy)
+        other = os.path.join("models", self.ABLIT)
+        os.remove(other)
+        os.link(os.path.join("models", self.BASE), other)
+        rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn(self.ABLIT, self.left())
+        self.assertNotIn(self.BASE, self.left())
+
+    def test_a_damaged_review_list_keeps_the_discovery_path(self):
+        for raw in ("", "{}", "[1]"):
+            with mock.patch.dict(os.environ, {"KILN_RM_LINKS": raw}):
+                rc, out = self.quiet(tools.rm, False, ["base", "--yes"])
+            self.assertEqual(rc, 1, out)
+            self.assertIn("Nothing was deleted", out)
+            self.assertIn(self.BASE, self.left())
+            self.assertTrue(os.path.exists(self.copy))
 
     def test_the_app_looked_and_found_none_to_give(self):
         # Its dialog said why; kiln rm only says what is left.
@@ -302,7 +369,8 @@ class Default(Sandbox):
         Sandbox.setUp(self)
         os.makedirs("models")
         for name in (self.BASE, self.SMALL):
-            open(os.path.join("models", name), "wb").close()
+            with open(os.path.join("models", name), "wb") as fh:
+                fh.write(b"x")
         self.path = os.path.join(os.getcwd(), ".kiln", "config.json")
         patch = mock.patch.object(config, "PATH", self.path)
         patch.start()
@@ -363,7 +431,7 @@ class Default(Sandbox):
             " ./kiln.sh start runs the first model on disk in kiln's own "
             "order: Qwen3.8-27B (base).", "", ""]))
         self.assertEqual(config.default_model(), "")
-        self.assertFalse(config.enabled("tunnel"))
+        self.assertEqual(config.load()["features"], {"tunnel": False})
 
     def test_a_saved_name_this_kiln_does_not_know_is_said(self):
         config.set_default_model("some-future-model")
@@ -411,12 +479,13 @@ class Slots(Sandbox):
         os.environ.pop("KILN_SLOTS", None)
 
     def have(self, fam_id, quant):
-        """Put that quant of fam_id in models/, empty but counted at its
+        """Put that quant of fam_id in models/, one byte but counted at its
         own size, and say the window it opens with n slots (n=1: the
         whole one)."""
         fam = hardware.MODELS[fam_id]
         for name in hardware.weights_files(fam, quant):
-            open(os.path.join(self.models, name), "wb").close()
+            with open(os.path.join(self.models, name), "wb") as fh:
+                fh.write(b"x")
         self.sizes[name_of(plan.on_disk(fam_id)[0])] = dict(
             fam["quants"])[quant]
 
@@ -459,11 +528,10 @@ class Slots(Sandbox):
             "", " Slots: 4. The server runs up to 4 conversations at "
             "once, in",
             " one shared window: the main one and up to 3 subagents.",
-            " Qwen4-35B-A3B opens a %dK window here; kiln suggests 4 for "
+            " Qwen4-35B-A3B opens a %dK window here with one slot; kiln suggests 4 for "
             "that." % (window() // 1024),
-            " A client is told %dK for one conversation, so that the "
-            "others have" % (told // 1024),
-            " room beside it.",
+            " With 4 slots the shared window is %dK. A client gets %dK for one "
+            "conversation." % (window(4) // 1024, told // 1024),
             " The next start uses it: kiln start", "", ""]))
         self.assertEqual(config.slots(), 4)
         rc, out = self.slots("2")
@@ -471,9 +539,8 @@ class Slots(Sandbox):
                                  "to 1 subagent.")
         # Room for more than was set: it says so, and what two tell.
         self.assertIn("with room for 4: the main", out[3])
-        self.assertEqual(out[5], " A client is told %dK for one "
-                         "conversation, so that the others have"
-                         % (hardware.session_ctx(window(2), 2) // 1024))
+        self.assertIn("shared window is %dK" % (window(2) // 1024), out[5])
+        self.assertIn("gets %dK" % (hardware.session_ctx(window(2), 2) // 1024), out[5])
         self.assertEqual(config.slots(), 2)
 
     def test_one_takes_the_setting_out(self):
@@ -509,13 +576,12 @@ class Slots(Sandbox):
         window = self.have("9b", "Q4_K_M")
         self.assertEqual(hardware.slots_for(window()), 2)
         rc, out = self.slots()
-        self.assertEqual(out[3:7], [
-            " Qwen3.8-9B distill opens a %dK window here, with room for "
+        self.assertEqual(out[3:6], [
+            " Qwen3.8-9B distill opens a %dK window here with one slot, with room for "
             "2, so it" % (window() // 1024),
             " starts with 2. A model with a larger window gets more.",
-            " A client is told %dK for one conversation, so that the "
-            "others have" % (hardware.session_ctx(window(2), 2) // 1024),
-            " room beside it."])
+            " With 2 slots the shared window is %dK. A client gets %dK for one "
+            "conversation." % (window(2) // 1024, hardware.session_ctx(window(2), 2) // 1024)])
 
     def test_the_default_model_is_the_one_it_sizes_for(self):
         self.have("qwen4-35b", "Q4_K")

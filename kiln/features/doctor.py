@@ -17,6 +17,9 @@ from kiln.core import config, control, features, hardware, plan, platform, serve
 from kiln.core.paths import ROOT
 
 
+WAIT_FOR_SERVER = "Wait and retry kiln doctor"
+
+
 def request(port, path, key="", payload=None):
     """(HTTP status, JSON object, named llama.cpp). Bypass system proxies."""
     conn = http.client.HTTPConnection(
@@ -42,7 +45,7 @@ def check_server(add, port, running, key):
     """Identify the listener before sending a key, even on a shared port."""
     if not server.listening(port):
         if running:
-            add("Server", "fail", "Starting, no listener yet", "Wait and retry kiln doctor")
+            add("Server", "fail", "Starting, no listener yet", WAIT_FOR_SERVER)
         else:
             add("Server", "fail", "Stopped", "kiln start")
         return None
@@ -51,7 +54,7 @@ def check_server(add, port, running, key):
     if guarded and key:
         status, doc, _ = request(port, "/health", key)
     if status == 503 and isinstance(doc.get("error"), dict):
-        add("Server", "fail", "Model still loading", "Wait and retry kiln doctor")
+        add("Server", "fail", "Model still loading", WAIT_FOR_SERVER)
         return None
     if status == 401 and guarded:
         add("API key", "fail", "Rejected" if key else "Missing or unreadable",
@@ -305,12 +308,19 @@ def diagnose(inference=True, emit=None):
     key = server.read_key()
     live = check_server(add, port, running, key)
     check_files(add, live, vram, free_vram, disk, llama)
+    # A tunnel is expected while the model loads, as in a switch, and one
+    # to a server that refuses this key still has a server behind it.
+    state = ("ready" if live else "loading" if running or any(
+        c["fix"] == WAIT_FOR_SERVER for c in checks) else "stopped")
+    left_open = tunnel and state == "stopped"
+    if left_open:
+        add("tunnel", "warn", "A public tunnel is open with no working kiln server behind it",
+            "kiln stop")
     ctx = {"alias": live["alias"] if live else "", "port": port, "tunnel": None}
     if features.is_on("tunnel"):
-        ctx["tunnel"] = features.get("tunnel").board_rows(
-            {"state": "ready" if live else "stopped", "running": tunnel})
+        ctx["tunnel"] = features.get("tunnel").board_rows({"state": state, "running": tunnel})
     for feature in features.enabled():
-        if feature.diagnose:
+        if feature.diagnose and not (left_open and feature.name == "tunnel"):
             try:
                 result = feature.diagnose(ctx)
             except Exception:  # Never print a client exception (paths, keys or URLs).
@@ -327,6 +337,7 @@ def diagnose(inference=True, emit=None):
     warnings = [c for c in checks if c["status"] == "warn"]
     # Suggest a fix for a missing prerequisite before a download or start.
     ordered = ([c for c in problems if c["name"] not in ("Server", "Model files")]
+               or [c for c in problems if c["name"] == "Server" and c["fix"] != "kiln start"]
                or [c for c in warnings if c["name"] in ("Disk space", "Fit")]
                or [c for c in problems if c["name"] == "Model files"]
                or problems or warnings)

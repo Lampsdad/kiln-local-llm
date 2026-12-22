@@ -23,6 +23,13 @@ starts on it. After that, `kiln start` keeps this config in step: each
 start rewrites the kiln provider and "model" for the model it serves.
 See clients.py.
 
+The "model" a connection displaces is kept beside the config, in
+<config>.kiln.model, so the config itself holds only keys OpenCode
+defines. --remove puts it back while "model" is still a kiln
+model; a model picked by hand since then is left as it is. A provider
+that enabled_providers or disabled_providers hides is never made the
+default.
+
 WSL IS TWO MACHINES
 -------------------
 OpenCode inside WSL and OpenCode on Windows have separate configs. Run
@@ -150,17 +157,22 @@ def provider_block(base_url, local, side=None):
 #  The config file
 # ---------------------------------------------------------------
 
-def config_path(override, side=None):
+def config_paths(override, side=None):
+    """The global configs OpenCode reads that are there, the one that
+    outranks the others first, or the one to make when none is."""
     if override:
-        return os.path.abspath(os.path.expanduser(override))
+        return [os.path.abspath(os.path.expanduser(override))]
     side = side or platform.here()
     xdg = side.getenv("XDG_CONFIG_HOME")
     base = side.local(xdg) if xdg else os.path.join(side.home, ".config")
     d = os.path.join(base, "opencode")
-    for name in ("opencode.jsonc", "opencode.json", "config.json"):
-        if os.path.isfile(os.path.join(d, name)):
-            return os.path.join(d, name)
-    return os.path.join(d, "opencode.json")
+    names = [os.path.join(d, name) for name in (
+        "opencode.jsonc", "opencode.json", "config.json")]
+    return [p for p in names if os.path.isfile(p)] or [names[1]]
+
+
+def config_path(override, side=None):
+    return config_paths(override, side)[0]
 
 
 def load_config(path):
@@ -169,17 +181,30 @@ def load_config(path):
 
 
 def check_enabled(doc, notes):
-    """OpenCode hides providers an allow- or deny-list excludes."""
+    """OpenCode hides providers an allow- or deny-list excludes. True
+    when this config shows the kiln provider."""
+    shown = True
     enabled = doc.get("enabled_providers")
     if isinstance(enabled, list) and PROVIDER_ID not in enabled:
         notes.append("This config sets enabled_providers without \"%s\", so"
                      " OpenCode will hide it. Add \"%s\" to that list."
                      % (PROVIDER_ID, PROVIDER_ID))
+        shown = False
     disabled = doc.get("disabled_providers")
     if isinstance(disabled, list) and PROVIDER_ID in disabled:
         notes.append("This config lists \"%s\" in disabled_providers, so"
                      " OpenCode will hide it. Remove it from that list."
                      % PROVIDER_ID)
+        shown = False
+    return shown
+
+
+# Where the config names its default model, and whether that is kiln's.
+MODEL_KEYS = ("model",)
+
+
+def on_kiln(doc):
+    return str(doc.get("model")).startswith(PROVIDER_ID + "/")
 
 
 # ---------------------------------------------------------------
@@ -189,20 +214,33 @@ def check_enabled(doc, notes):
 def put(path, block, alias, notes):
     """Make block the kiln provider in the config at path and, if alias
     is being served, the model OpenCode starts on. Returns the backup
-    made, if any."""
+    path and whether the provider is visible."""
     doc, raw = load_config(path)
     if doc.get("provider") is None:
         doc["provider"] = {}
     doc["provider"][PROVIDER_ID] = block
-    if alias in block["models"]:
+    visible = check_enabled(doc, notes)
+    if not visible:
+        # OpenCode would start on a model it does not list.
+        if client_config.give_back(path, doc, MODEL_KEYS, on_kiln, notes):
+            notes.append("OpenCode's default model was moved back off kiln"
+                         " while kiln is hidden.")
+        elif alias in block["models"]:
+            notes.append("%s/%s was not made OpenCode's default model, as"
+                         " OpenCode would not list it." % (PROVIDER_ID, alias))
+    elif alias in block["models"]:
+        if not on_kiln(doc):
+            # Kept before the config is written, so a kiln model is
+            # never the default without what it replaced on record.
+            client_config.keep_displaced(path, doc, MODEL_KEYS)
         doc["model"] = "%s/%s" % (PROVIDER_ID, alias)
-    check_enabled(doc, notes)
-    return client_config.save_config(path, doc, raw)
+    return client_config.save_config(path, doc, raw), visible
 
 
-def take_out(path, notes=None):
-    """Remove the kiln provider, and a "model" on it, from the config at
-    path. False when there was no kiln provider."""
+def take_out(path, notes):
+    """Remove the kiln provider from the config at path and, while a kiln
+    model is the default, put back the "model" it displaced. False when
+    there was no kiln provider."""
     doc, raw = load_config(path)
     providers = doc.get("provider")
     if not isinstance(providers, dict) or PROVIDER_ID not in providers:
@@ -210,10 +248,12 @@ def take_out(path, notes=None):
     del providers[PROVIDER_ID]
     if not providers:
         del doc["provider"]
-    model = doc.get("model")
-    if isinstance(model, str) and model.startswith(PROVIDER_ID + "/"):
-        del doc["model"]
+    if client_config.give_back(path, doc, MODEL_KEYS, on_kiln, notes):
+        notes.append("OpenCode starts on %s again." % doc["model"]
+                     if "model" in doc else
+                     "OpenCode's default model is unset again.")
     client_config.save_config(path, doc, raw)
+    client_config.forget_displaced(path, MODEL_KEYS, notes)
     return True
 
 
@@ -266,23 +306,8 @@ def diagnose(ctx):
         key_reference(), models if isinstance(models, dict) else {}, doc.get("model"))
 
 
-def board_config(front):
-    """The config the status board looks in, found as kiln.sh and kiln.bat
-    found it: the first of three names that exists."""
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    d = os.path.join(xdg or os.path.join(os.path.expanduser("~"), ".config"),
-                     "opencode")
-    for name in ("opencode.jsonc", "opencode.json", "config.json"):
-        if os.path.isfile(os.path.join(d, name)):
-            return os.path.join(d, name)
-    return os.path.join(d, "opencode.json") if front == "sh" else None
-
-
 def next_hint(ctx):
-    if client_config.board_unwired(COMMAND, board_config(ctx["front"]),
-                                   ctx["front"]):
-        return {"verb": COMMAND, "text": "connect OpenCode (installed here)"}
-    return None
+    return client_config.next_hint(sys.modules[__name__], ctx["front"])
 
 
 FEATURE = features.Feature(

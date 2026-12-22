@@ -39,7 +39,7 @@ sys.dont_write_bytecode = True
 # these tests expect are a whole one (config.slots).
 os.environ["KILN_SLOTS"] = "1"
 from kiln.core import plan, platform, server  # noqa: E402
-from kiln.features import pi_agent  # noqa: E402
+from kiln.features import client_config, pi_agent  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 
@@ -203,6 +203,10 @@ class Base(unittest.TestCase):
         plan.hardware.detect_gpu = self.saved_gpu
         self.tmp.cleanup()
 
+    def model_file(self, name):
+        with open(os.path.join(self.models, name), "w") as fh:
+            fh.write("x")   # an empty file does not count as a model
+
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -239,9 +243,9 @@ class SchemaTest(Base):
         self.assertTrue(violations(SCHEMA, {}))
 
     def test_written_file_is_valid(self):
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
-        open(os.path.join(self.models, "mmproj-F16.gguf"), "w").close()
-        open(os.path.join(self.models, "Qwen3.8-9B-Q4_K_M.gguf"), "w").close()
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
+        self.model_file("mmproj-F16.gguf")
+        self.model_file("Qwen3.8-9B-Q4_K_M.gguf")
         self.assertEqual(self.run_cli()[0], 0)
         doc = json.loads(self.read_cfg())
         self.assertEqual(violations(SCHEMA, doc), [])
@@ -256,11 +260,8 @@ class SchemaTest(Base):
         # Inkling's template ignores Qwen's enable_thinking, so pi's
         # /thinking did nothing for it (a simulated user found "off"
         # still thought at medium). Its entry sends reasoning_effort.
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"),
-             "w").close()
-        open(os.path.join(self.models,
-                          "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
-             "w").close()
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
+        self.model_file("Inkling-2-Mini-abliterated-IQ4_NL.gguf")
         self.assertEqual(self.run_cli()[0], 0)
         doc = json.loads(self.read_cfg())
         self.assertEqual(violations(SCHEMA, doc), [])
@@ -278,8 +279,7 @@ class SchemaTest(Base):
         # xhigh and nothing else: llama-server answers 400 to minimal and
         # max, and no level turns thinking off (it ignores enable_thinking,
         # and "none" still thinks).
-        open(os.path.join(self.models, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
-             "w").close()
+        self.model_file("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
         self.assertEqual(self.run_cli()[0], 0)
         doc = json.loads(self.read_cfg())
         self.assertEqual(violations(SCHEMA, doc), [])
@@ -547,6 +547,51 @@ class DefaultTest(Base):
             "defaultModel": "qwen3.8-27b"})
         self.assertIn("starts on this", out)
 
+    def test_remove_gives_back_the_default_kiln_displaced(self):
+        record = client_config.displaced_path(self.settings)
+        for mine in ({"defaultProvider": "anthropic", "theme": "dark",
+                      "defaultModel": "claude"},
+                     {"theme": "dark"}, {"defaultModel": "claude"}):
+            with self.subTest(mine):
+                self.write_cfg(json.dumps(mine), self.settings)
+                with serve(FakeLlama) as url:
+                    # The second finds kiln's default there.
+                    for _ in range(2):
+                        self.run_cli("--url", url)
+                self.assertEqual(json.loads(self.read_settings())[
+                    "defaultProvider"], "kiln")
+                if os.name != "nt":
+                    self.assertEqual(os.stat(record).st_mode & 0o777, 0o600)
+                code, out, _ = self.run_cli("--remove")
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(self.read_settings()), mine)
+                self.assertEqual("pi starts on anthropic/claude again" in out,
+                                 "defaultProvider" in mine)
+                self.assertFalse(os.path.exists(record))
+
+    def test_a_default_picked_after_connecting_stays(self):
+        self.write_cfg('{"defaultProvider": "a", "defaultModel": "b"}',
+                       self.settings)
+        with serve(FakeLlama) as url:
+            self.run_cli("--url", url)
+        self.write_cfg('{"defaultProvider": "c", "defaultModel": "d"}',
+                       self.settings)
+        self.run_cli("--remove")
+        self.assertEqual(json.loads(self.read_settings()),
+                         {"defaultProvider": "c", "defaultModel": "d"})
+
+    def test_a_damaged_record_is_kept(self):
+        with serve(FakeLlama) as url:
+            self.run_cli("--url", url)
+        record = client_config.displaced_path(self.settings)
+        with open(record, "w") as fh:
+            fh.write("{")
+        code, out, _ = self.run_cli("--remove")
+        self.assertEqual(code, 0)
+        self.assertIn("is damaged", out)
+        self.assertEqual(json.loads(self.read_settings()), {})
+        self.assertTrue(os.path.exists(record))
+
     def test_with_no_server_there_is_no_default_to_set(self):
         self.assertEqual(self.run_cli()[0], 0)
         self.assertFalse(os.path.exists(self.settings))
@@ -681,7 +726,7 @@ class WindowsShellFromWslTest(Base):
 class ModelTest(Base):
     def setUp(self):
         super().setUp()
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
         self.saved_plan = plan.planned_ctx
         plan.planned_ctx = lambda *a: 114688
 

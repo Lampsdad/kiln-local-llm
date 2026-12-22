@@ -42,6 +42,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -162,16 +163,11 @@ def llama_facts():
     exe = llama_binary()
     if not os.path.isfile(exe) or not (WINDOWS or os.access(exe, os.X_OK)):
         return {"installed": False, "build": "", "mtp": False}
-    # Newer builds print "version: 0.4.0-dev (build 10901, commit ...)",
-    # older ones "version: 9431 (94ca829b6)". Either way, never match a
-    # bare "build": the "built with Clang" line would answer -- see
-    # docs/NOTES.md.
-    out = output(run([exe, "--version"]))
-    m = re.search(r"\(build (\d+)", out) or re.search(r"version:\s*(\d+)", out)
+    build = hardware.llama_build(exe)
     # MTP speculative decoding merged in b9180. Probe for the flag, as
     # the scripts do, rather than comparing build numbers.
     mtp = "draft-mtp" in output(run([exe, "--help"]))
-    return {"installed": True, "build": m.group(1) if m else "", "mtp": mtp}
+    return {"installed": True, "build": str(build or ""), "mtp": mtp}
 
 
 def slow_facts(plat):
@@ -208,7 +204,7 @@ def slow_facts(plat):
 
 
 def _exists(name):
-    return os.path.isfile(os.path.join(plan.MODELS_DIR, name))
+    return hardware.has_bytes(os.path.join(plan.MODELS_DIR, name))
 
 
 def removable(fam_id):
@@ -350,17 +346,6 @@ def ranked(rows):
                 -(score or 0), base, bool(r.get("uncensored")),
                 place[r["id"]])
     return sorted(rows, key=key)
-
-
-def shared_files():
-    """An MTP head and a projector on disk, whichever family and
-    precision they are for."""
-    fams = list(hardware.MODELS.values())
-    mtp = next((h.local for f in fams for h in f["mtp_heads"].values()
-                if _exists(h.local)), "")
-    mm = next((p.local for f in fams for p in f["mmproj"].values()
-               if _exists(p.local)), "")
-    return {"mtp": mtp, "vision": mm}
 
 
 # kiln's own quick tunnel is the cloudflared forwarding to its port.
@@ -590,8 +575,8 @@ def next_step(plat, llama, models, state, rec, clients=None,
                 "text": "Download the weights this GPU is sized for"}
     if state == "stopped":
         first = first_on_disk(models, default)
-        label = next((m.get("label") for m in models if m["id"] == first),
-                     "") or "a model"
+        selected = next(m for m in models if m["id"] == first)
+        label = selected.get("label") or "a model"
         return {"action": "start", "variant": first,
                 "label": "Start", "text": "Start %s" % label}
     if state != "ready":
@@ -941,6 +926,11 @@ class Control:
         self._slow = None
         self._slow_at = 0.0
         self._slow_gen = 0
+        self._had_gpu = False
+        # The server's state as status() last read it, for blocking():
+        # None before the first read, "" once a job may have changed it.
+        self._state = None
+        self._state_gen = 0
         self._slow_lock = threading.Lock()
         # Not on Unix: a removal never fails there, so nothing is left
         # behind, and a sweep could take a log another kiln tui is writing.
@@ -955,15 +945,30 @@ class Control:
 
     def slow(self):
         with self._slow_lock:
-            if self._slow is None or time.time() - self._slow_at > SLOW_TTL:
+            if (self._slow is None or time.time() - self._slow_at > SLOW_TTL
+                    or self._gpu_is_back()):
                 gen = self._slow_gen
                 self._slow = slow_facts(self.plat)
+                self._had_gpu = self._had_gpu or self._sees_gpu()
                 # Invalidated while this read ran -- a llama.cpp upgrade
                 # finishing mid-read -- so what it read may predate the
                 # change. Read again next time instead of keeping it for
                 # SLOW_TTL; the TUI showed the old build after an upgrade.
                 self._slow_at = time.time() if gen == self._slow_gen else 0.0
             return self._slow
+
+    def _sees_gpu(self):
+        return bool(self._slow.get("machine", {}).get("vram_mib"))
+
+    def _gpu_is_back(self):
+        """The read being kept found no GPU, on a machine that has one,
+        and it answers now. nvidia-smi can fail once, as while a driver
+        is being updated, and "no GPU" was then kept for SLOW_TTL. Only
+        the GPU is asked for again, not all that slow_facts reads."""
+        if self._sees_gpu() or not (self._had_gpu
+                                    or shutil.which("nvidia-smi")):
+            return False
+        return bool(hardware.detect_gpu()[0])
 
     def server(self):
         return server_facts(self.plat, self.port, server.read_key())
@@ -975,7 +980,11 @@ class Control:
                             rec["family"] if rec else "")
         default = config.default_model()
         key = server.read_key()
+        gen = self._state_gen
         srv = server_facts(self.plat, self.port, key)
+        # Not when a job began meanwhile: this may be from before it.
+        if gen == self._state_gen:
+            self._state = srv["state"]
         busy = self.blocking(srv["state"])
         clients = client_facts(slow.get("feature_facts"))
         out = dict(slow)
@@ -984,7 +993,6 @@ class Control:
             "platform": self.plat,
             "disk_free_gb": round(hardware.detect_free_disk_mib(ROOT) / 1024),
             "models": models,
-            "shared": shared_files(),
             "server": srv,
             "key": {"present": bool(key),
                     "masked": key[:6] + "\u2026" + key[-4:] if key else ""},
@@ -1027,11 +1035,15 @@ class Control:
         """The job that stops another from starting, or None. A start
         job stops counting once its server answers: on macOS and Linux
         the start script stays in the foreground for as long as the
-        server runs, and that is not "busy"."""
+        server runs, and that is not "busy". Without a state given, it
+        is the one status() last read: asking the server takes seconds
+        while it loads, and a key pressed in kiln tui waits for this."""
         for job in reversed(list(self.jobs.values())):
             if not job.running:
                 continue
             if job.action == "start":
+                if state is None:
+                    state = self._state
                 if state is None:
                     state = self.server()["state"]
                 if state == "ready":
@@ -1059,6 +1071,10 @@ class Control:
             for old in [j for j in self.jobs.values() if not j.running][
                     :-KEEP_JOBS]:
                 del self.jobs[old.id]
+            if action in ("start", "stop", "switch"):
+                self._state_gen += 1
+                if self._state is not None:
+                    self._state = ""
         job.start(self.command(args), self.invalidate, env)
         return job
 

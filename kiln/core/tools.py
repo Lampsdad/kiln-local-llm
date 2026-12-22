@@ -2,7 +2,7 @@
 """kiln clean, kiln rm, kiln default and kiln slots, for both platforms:
 
     tools.py clean unix|windows [DRIVE]
-    tools.py rm unix|windows VARIANT [--yes]
+    tools.py rm unix|windows VARIANT [--yes|--dry-run]
     tools.py default unix|windows [VARIANT|none]
     tools.py slots unix|windows [N]
 
@@ -68,117 +68,80 @@ def paths(win):
 # ── clean ───────────────────────────────────────────────────
 # Superseded GGUFs, deleted only when DELETE is typed. Every file can
 # be downloaded again, but that is a multi-hour round trip.
-def clean_unix():
-    def free_gb(strict=False):
-        # df -k: -k is POSIX; -BG and --output are GNU-only. The first
-        # reading stops the clean when df fails, as set -e did.
-        try:
-            proc = subprocess.run(["df", "-k", "."], stdout=subprocess.PIPE,
-                                  universal_newlines=True)
-        except OSError:
-            if strict:
-                sys.exit(127)
-            return ""
-        if strict and proc.returncode:
-            sys.exit(proc.returncode)
-        out = proc.stdout.split("\n")
-        if len(out) < 2 or not out[1]:
-            return ""
-        try:
-            return "%.1f" % (float(out[1].split()[3]) / 1048576)
-        except (IndexError, ValueError):
-            return "0.0"
+def clean(win, drive=""):
+    def shown(n, unit=1 << 30):
+        # As each script showed a size: PowerShell wrote 5, awk 5.0.
+        text = "%.1f" % (n / unit)
+        return text[:-2] if win and text.endswith(".0") else text
 
-    def size_gb(path):
+    def free():
         try:
-            # The link's own size, as stat without -L gave: deleting a
-            # link frees nothing of its target.
-            return "%.1f" % (os.lstat(path).st_size / 1073741824)
+            return shown(shutil.disk_usage(".").free)
         except OSError:
-            return "0.0"
+            return "?"
 
-    say(RULE, " Reclaim disk space", RULE, "")
-    before = free_gb(strict=True)
-    say(" Free space here: %s GB" % before, "", " Candidates for deletion (superseded by Qwen3.8-27B):", "")
+    def size(path, unit=1 << 30):
+        try:
+            # A link's own size: deleting one frees nothing of its target.
+            return shown(os.lstat(path).st_size, unit)
+        except OSError:
+            return "?"
+
+    here = " Free space on %s :" % drive if win else " Free space here:"
+    pad = "   " if win else "    "
+    before = free()
+    say(RULE, " Reclaim disk space", RULE, "", "%s %s GB" % (here, before), "",
+        " Candidates for deletion (superseded by Qwen3.8-27B):", "")
     found = [(p, why) for p, why in CANDIDATES if os.path.isfile(p)]
     for i, (path, why) in enumerate(found, 1):
-        print("    [%d] %s  --  %s GB  (%s)" % (i, name(path), size_gb(path), why))
+        print("%s[%d] %s  --  %s GB  (%s)" % (pad, i, name(path), size(path), why))
     if not found:
         print(" Nothing to reclaim -- none of the listed files are present.")
+        if win:
+            print()
         return 0
-    if os.path.isfile("server.log"):
-        say("", " Also reclaimable:", "    server.log  (%s GB, runaway verbose log)" % size_gb("server.log"))
+    log = os.path.isfile("server.log")
+    if win or log:
+        say("", " Also reclaimable:")
+    if log:
+        print("%sserver.log  (%s, runaway verbose log)" % (
+            pad, size("server.log", 1 << 20) + " MB" if win
+            else size("server.log") + " GB"))
     say("", DASH, " Type DELETE to permanently remove the files listed above.",
         " Anything else cancels.", DASH)
-    sys.stdout.write("> ")
-    sys.stdout.flush()
-    line = sys.stdin.buffer.readline().decode(errors="replace")
-    # `read` at the end of input failed, and set -e ended the script.
-    if not line.endswith("\n"):
-        return 1
-    if line[:-1].strip(" \t") != "DELETE":
+    if win:
+        # set /p leaves the variable as it was when nothing is typed.
+        sure = (ask("> ") or os.environ.get("CONFIRM", "")).upper()
+    else:
+        sys.stdout.write("> ")
+        sys.stdout.flush()
+        sure = sys.stdin.buffer.readline().decode(errors="replace")
+        # `read` at the end of input failed, and set -e ended the script.
+        if not sure.endswith("\n"):
+            return 1
+        sure = sure[:-1].strip(" \t")
+    if sure != "DELETE":
         say("", " Cancelled. Nothing was deleted.")
         return 0
     print()
     for path, _ in found:
-        if call(["rm", "-f", path]) == 0 and not os.path.isfile(path):
-            print(" [deleted] " + name(path))
-        else:
-            print(" [FAIL] %s is still present -- is the server running?" % name(path))
+        try:
+            if win:
+                os.chmod(path, 0o666)       # del /F: read-only ones too
+            os.remove(path)
+        except OSError:
+            pass
+        print(" [FAIL] %s is still present -- is the server running?" % name(path)
+              if os.path.lexists(path) else " [deleted] " + name(path))
     # Truncated rather than deleted, so an open file handle keeps working.
-    if os.path.isfile("server.log"):
-        open("server.log", "w").close()
-        print(" [truncated] server.log")
-    say("", RULE, " Free space here: %s GB  (was %s GB)" % (free_gb(), before), "",
-        " Next: ./kiln.sh get", RULE)
-    return 0
-
-
-def ps(command):
-    """What a PowerShell one-liner prints, run as cleanup.bat ran it."""
-    out = captured('powershell -NoProfile -Command "%s"' % command, universal_newlines=True)
-    return [line for line in out.replace("\r", "").split("\n") if line]
-
-
-def clean_windows(drive):
-    say(RULE, " Reclaim disk space", RULE, "")
-    free = (ps("[math]::Round((Get-Location).Drive.Free/1GB,1)") or [""])[-1]
-    say(" Free space on %s : %s GB" % (drive, free), "",
-        " Candidates for deletion (superseded by Qwen3.8-27B):", "")
-    index = 0
-    for path, why in CANDIDATES:
-        path = path.replace("/", "\\")
-        if os.path.exists(path):
-            index += 1
-            for size in ps('[math]::Round((Get-Item "%s").Length/1GB,1)' % path):
-                print("   [%d] %s  --  %s GB  (%s)" % (index, name(path), size, why))
-    if not index:
-        say(" Nothing to reclaim -- none of the listed files are present.", "")
-        return 0
-    say("", " Also reclaimable:")
-    if os.path.exists("server.log"):
-        for size in ps("[math]::Round((Get-Item 'server.log').Length/1MB,1)"):
-            print("   server.log  (%s MB, runaway verbose log)" % size)
-    say("", DASH, " Type DELETE to permanently remove the files listed above.",
-        " Anything else cancels.", DASH)
-    # set /p leaves the variable as it was when nothing is typed.
-    if (ask("> ") or os.environ.get("CONFIRM", "")).lower() != "delete":
-        say("", " Cancelled. Nothing was deleted.")
-        return 0
-    print()
-    for path, _ in CANDIDATES:
-        path = path.replace("/", "\\")
-        if os.path.exists(path):
-            call('cmd /d /c del /F /Q "%s"' % path)
-            print(" [FAIL] %s is still present -- is the server running?" % name(path)
-                  if os.path.exists(path) else " [deleted] " + name(path))
-    if os.path.exists("server.log"):
-        call('cmd /d /c type nul > "server.log"')
-        print(" [truncated] server.log")
-    print()
-    free2 = (ps("[math]::Round((Get-Location).Drive.Free/1GB,1)") or [""])[-1]
-    say(RULE, " Free space on %s : %s GB  (was %s GB)" % (drive, free2, free), "",
-        " Next: kiln get", RULE)
+    if log:
+        try:
+            open("server.log", "w").close()
+            print(" [truncated] server.log")
+        except OSError as e:
+            print(" [FAIL] server.log: %s" % (e.strerror or e))
+    say("", RULE, "%s %s GB  (was %s GB)" % (here, free(), before), "",
+        " Next: %s get" % ("kiln" if win else "./kiln.sh"), RULE)
     return 0
 
 
@@ -220,9 +183,10 @@ def rm(win, args):
     from kiln.core import hardware
     kiln = "kiln" if win else "./kiln.sh"
     yes = "--yes" in args
-    named = [a for a in args if a != "--yes"]
-    if len(named) != 1:
-        print("usage: %s rm VARIANT [--yes]" % kiln)
+    preview = "--dry-run" in args
+    named = [a for a in args if a not in ("--yes", "--dry-run")]
+    if len(named) != 1 or (yes and preview):
+        print("usage: %s rm VARIANT [--yes|--dry-run]" % kiln)
         held = [f for f in hardware.MODELS
                 if hardware.removable(f, "models")[0]]
         if held:
@@ -238,30 +202,51 @@ def rm(win, args):
     if not names:
         print(" %s has no files in models. Nothing to delete." % fam["label"])
         return 0
-    why = serving(fam, win)
+    # A preview deletes nothing, so it need not wait for a server.
+    why = "" if preview else serving(fam, win)
     if why:
         print(" " + why)
         return 1
 
     paths = [os.path.join("models", n) for n in names]
-    sizes, linked = [], False
+    sizes, linked = [], {}
     for path in paths:
         try:
             st = os.lstat(path)
             sizes.append(st.st_size)
-            linked = linked or st.st_nlink > 1
+            if st.st_nlink > 1:
+                linked[(st.st_dev, st.st_ino)] = st.st_nlink
         except OSError:
             sizes.append(0)
     width = max(len(n) for n in names)
-    say(RULE, " Delete " + fam["label"], RULE, "", " These files in models:", "")
+    title = " Preview removal of " if preview else " Delete "
+    say(RULE, title + fam["label"], RULE, "", " These files in models:", "")
     for n, size in zip(names, sizes):
         print("    %-*s  %5.1f GB" % (width, n, size / 1e9))
     print("    %.1f GB in %d file%s" % (sum(sizes) / 1e9, len(names),
                                         "" if len(names) == 1 else "s"))
     others = elsewhere(names, linked, yes)
+    if others is None:
+        print(" Cannot read the reviewed hard links. Nothing was deleted.")
+        return 1
+    if linked and yes and "KILN_RM_LINKS" not in os.environ:
+        # Keep a discovery path for a retry. Count names in models/ without
+        # scanning the rest of the disk or requiring an interactive prompt.
+        for name in os.listdir("models"):
+            ident = links.identity(os.path.join("models", name))
+            if ident in linked:
+                linked[ident] -= 1
+        if any(n > 0 for n in linked.values()):
+            say("", " Hard links outside models would keep space in use.",
+                " Deleting the model path would prevent kiln from finding them again.",
+                " Nothing was deleted. Review the links with: %s rm %s" % (kiln, fam_id))
+            return 1
     for n, other in kept:
         say("", " Kept: %s" % n,
             "   %s uses it too." % hardware.MODELS[other]["label"])
+    if preview:
+        say("", " Preview only. Nothing was deleted.")
+        return 0
     before = free_gb("models")
     if not yes:
         sys.stdout.write("\n Delete them? [y/N] ")
@@ -356,19 +341,14 @@ def elsewhere(names, linked, yes):
     if not linked:
         return []
     if yes:
-        raw = os.environ.get("KILN_RM_LINKS")
-        if raw is None:
-            say("", " Some are hard links: the same file has another name, "
-                    "which keeps", " its space in use. Without --yes, "
-                    "kiln rm finds those and deletes", " them too.")
-            return []
+        raw = os.environ.get("KILN_RM_LINKS", "[]")
         try:
             given = json.loads(raw)
         except ValueError:
-            given = []
-        if not isinstance(given, list):
-            given = []
-        return [p for p in given if isinstance(p, str)]
+            return None
+        if not isinstance(given, list) or not all(isinstance(p, str) for p in given):
+            return None
+        return given
     say("", " Some are hard links: the same file has other names. Looking "
             "for them (%d s at most)..." % links.LOOK_S)
     found = links.plan(names, "models")
@@ -500,6 +480,8 @@ def slots(win, args):
             hardware.MODELS[fam_id]["label"], whole // 1024)
         room = hardware.slots_for(whole)
         use = min(n, room)
+        if use > 1:
+            opens += " with one slot"
         if n > room:
             # More than fit make llama.cpp stop a conversation and read
             # it again later (docs/NOTES.md, "Slots and the RAM cache").
@@ -513,11 +495,10 @@ def slots(win, args):
         else:
             say(" %s; kiln suggests %d for that." % (opens, room))
         if use > 1:
-            told = hardware.session_ctx(
-                plan.planned_ctx(fam_id, files, vram, use), use)
-            say(" A client is told %dK for one conversation, so that "
-                "the others have" % (told // 1024),
-                " room beside it.")
+            shared = plan.planned_ctx(fam_id, files, vram, use)
+            told = hardware.session_ctx(shared, use)
+            say(" With %d slots the shared window is %dK. A client gets %dK "
+                "for one conversation." % (use, shared // 1024, told // 1024))
 
     if len(args) > 1:
         print("usage: %s slots [N]" % kiln)
@@ -550,7 +531,7 @@ def main(argv):
         if tool == "slots":
             return slots(win, argv[3:])
         if tool == "clean":
-            return clean_windows(extra) if win else clean_unix()
+            return clean(win, extra)
         sys.stderr.write("usage: tools.py clean|rm|default|slots "
                          "unix|windows ...\n")
         return 2

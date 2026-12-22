@@ -83,7 +83,7 @@ sys.dont_write_bytecode = True
 from kiln.core import config, features, platform  # noqa: E402
 from kiln.core import server, util  # noqa: E402
 from kiln.core.paths import ENTRY, ROOT, STATE_DIR  # noqa: E402
-from kiln.features import judge_core  # noqa: E402
+from kiln.features import client_config, judge_core  # noqa: E402
 
 PORT = 8081
 # What is running: {"pid", "port", "token"}. The token is what POST /stop
@@ -117,7 +117,9 @@ EFFORT = "low"
 # them, one more than kiln suggests, up to 15 s. docs/NOTES.md,
 # "Slots and the RAM cache".
 MODEL_TIMEOUT = 28.0
-START_WAIT = 10.0
+# Only a machine under load comes near it: a judge that dies is seen at
+# once.
+START_WAIT = 20.0
 # The log is set aside as judge.log.1 once it is this large, at the next
 # start of the service: about ten thousand decisions.
 LOG_MAX = 4 * 1024 * 1024
@@ -170,23 +172,7 @@ def is_up(p=None):
 
 
 def read_state():
-    try:
-        with open(STATE, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    return doc if isinstance(doc, dict) else {}
-
-
-def _write_state(doc):
-    os.makedirs(STATE_DIR, exist_ok=True)
-    tmp = STATE + ".tmp"
-    # The token lets its holder stop the judge: the owner's eyes only.
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(doc, fh)
-        fh.write("\n")
-    os.replace(tmp, STATE)
+    return util.read_json(STATE)
 
 
 def _forget_state():
@@ -253,12 +239,7 @@ def start(quiet=False):
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
           "stderr": err or subprocess.DEVNULL, "close_fds": True,
           "cwd": ROOT, "env": dict(os.environ, KILN_JUDGE_TOKEN=token)}
-    if os.name == "nt":
-        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: no console, and it
-        # outlives the window kiln start runs in.
-        kw["creationflags"] = 0x00000008 | 0x00000200
-    else:
-        kw["start_new_session"] = True
+    kw.update(util.background())
     try:
         proc = subprocess.Popen([sys.executable, ENTRY, "judge", "serve",
                                  "--port", str(p), "--log", LOG], **kw)
@@ -266,7 +247,9 @@ def start(quiet=False):
         if err:
             err.close()
     _started.append(proc)
-    _write_state({"pid": proc.pid, "port": p, "token": token})
+    # The token lets its holder stop the judge. config.write keeps the
+    # file to its owner.
+    config.write({"pid": proc.pid, "port": p, "token": token}, STATE)
     end = time.time() + START_WAIT
     while time.time() < end:
         if is_up(p):
@@ -302,19 +285,37 @@ def _last_line(path):
 def stop():
     """Stop the service this checkout started. Returns whether one was
     stopped. Only by its token: a judge some other kiln started, or any
-    other program on the port, is left alone."""
+    other program on the port, is left alone. One that is up but did not
+    answer keeps its token in STATE, so that a later stop can end it."""
     state = read_state()
     token, p = state.get("token"), state.get("port")
     if not token or not isinstance(p, int):
         _forget_state()
         return False
     status, _ = _call("/stop", p, token=token)
-    _forget_state()
-    if status != 200:
+    if status not in (0, 200):
+        _forget_state()     # the port is another program's now
         return False
     end = time.time() + 5
-    while time.time() < end and is_up(p):
+    while server.listening(p):
+        if not status or time.time() > end:
+            return False
         time.sleep(0.1)
+    _forget_state()
+    return status == 200
+
+
+def say_stop(idle=""):
+    """stop(), and the line for it: idle when there was nothing to stop.
+    False when a judge is still up."""
+    if stop():
+        print(" stopped the judge")
+    elif read_state():
+        print("kiln: the judge did not answer, so it may still be running. "
+              "Try again: kiln judge stop", file=sys.stderr)
+        return False
+    elif idle:
+        print(idle)
     return True
 
 
@@ -330,18 +331,15 @@ def plugin_path(side=None):
     return os.path.join(os.path.dirname(cfg), "plugins", PLUGIN)
 
 
-def wired(side=None):
-    """Whether side's OpenCode has a kiln provider: only then is it
-    kiln's to add a plugin to."""
-    opencode = features.module("opencode")
-    side = side or platform.here()
-    path = opencode.config_path(None, side)
+def wired(name="opencode", side=None):
+    """Whether side's OpenCode (or pi, by feature name) has a kiln
+    provider: only then is it kiln's to add a plugin to."""
+    cli = features.module(name)
     try:
-        doc = opencode.load_config(path)[0]
+        return client_config.has_provider(
+            cli, cli.config_path(None, side or platform.here()))
     except (OSError, ValueError, util.Refused):
         return False
-    return isinstance(doc, dict) and opencode.PROVIDER_ID in (
-        doc.get(opencode.KEY) or {})
 
 
 def put_plugin(side=None):
@@ -374,11 +372,12 @@ def _put(src, dest):
                 return ""
     except OSError:
         pass
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    tmp = dest + ".tmp"
-    with open(tmp, "wb") as fh:
+    # A dotfiles symlink stays one.
+    real = os.path.realpath(dest)
+    os.makedirs(os.path.dirname(real), exist_ok=True)
+    with open(real + ".tmp", "wb") as fh:
         fh.write(want)
-    os.replace(tmp, dest)
+    os.replace(real + ".tmp", real)
     return dest
 
 
@@ -390,17 +389,6 @@ def pi_extension_path(side=None):
     pi = features.module("pi")
     return os.path.join(pi.agent_dir(side or platform.here()), "extensions",
                         PLUGIN)
-
-
-def pi_wired(side=None):
-    """Whether side's pi has a kiln provider (`kiln pi`)."""
-    pi = features.module("pi")
-    try:
-        doc = pi.load_config(pi.config_path(None, side or platform.here()))[0]
-    except (OSError, ValueError, util.Refused):
-        return False
-    return isinstance(doc, dict) and pi.PROVIDER_ID in (
-        doc.get("providers") or {})
 
 
 def put_pi_extension(side=None):
@@ -460,35 +448,21 @@ def cursor_hook_command(folder):
 
 
 def _hooks_doc(path):
-    """Cursor's hooks.json as a dict, {} when there is none. Raises
-    ValueError for one kiln cannot read: it is left alone."""
-    try:
-        with open(path, encoding="utf-8-sig") as fh:
-            text = fh.read()
-    except FileNotFoundError:
-        return {}
-    doc = json.loads(text) if text.strip() else {}
-    if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
-        raise ValueError("%s is not a hooks file kiln can read" % path)
-    return doc
-
-
-def _write_json(path, doc):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(doc, fh, indent=2)
-        fh.write("\n")
-    os.replace(tmp, path)
+    """Cursor's hooks.json and its text: {} and None when there is none.
+    Raises util.Refused for one kiln cannot read: it is left alone."""
+    return client_config.load_config(path, {}, "hooks", fix="")
 
 
 def _strip_ours(doc):
-    """doc's hooks with kiln's entries taken out, and empty events gone."""
+    """doc's hooks with kiln's entries taken out, and an event that held
+    nothing else gone. What is not a list is not kiln's."""
     hooks = {}
     for event, entries in (doc.get("hooks") or {}).items():
-        keep = [e for e in entries if not (isinstance(e, dict) and HOOK_MARK
-                                           in str(e.get("command", "")))]
-        if keep:
+        keep = entries
+        if isinstance(entries, list):
+            keep = [e for e in entries if not (
+                isinstance(e, dict) and HOOK_MARK in str(e.get("command")))]
+        if keep or not entries:
             hooks[event] = keep
     return hooks
 
@@ -509,33 +483,32 @@ def put_cursor_hook(folder=None):
            "models": sorted({m["alias"] for m in hardware.MODELS.values()
                              if m.get("alias")})}
     cfg_path = os.path.join(folder, "hooks", CURSOR_HOOK + ".json")
-    try:
-        with open(cfg_path, encoding="utf-8") as fh:
-            same = json.load(fh) == cfg
-    except (OSError, ValueError):
-        same = False
-    if not same:
-        _write_json(cfg_path, cfg)
+    if util.read_json(cfg_path) != cfg:
+        config.write(cfg, cfg_path)
         changed = True
     path = os.path.join(folder, "hooks.json")
-    doc = _hooks_doc(path)
+    doc, raw = _hooks_doc(path)
     command = cursor_hook_command(folder)
     hooks = _strip_ours(doc)
+
+    def add(event, entry):
+        there = hooks.get(event) or []
+        if not isinstance(there, list):
+            raise util.Refused("\"%s\" in %s is not a list" % (event, path))
+        hooks[event] = there + [entry]
     # Long enough for the judge's own wait on the model. failClosed: a
     # hook that crashes or runs out of time blocks the call, where
     # Cursor would otherwise let it through.
     entry = {"command": command, "timeout": int(MODEL_TIMEOUT) + 7,
              "failClosed": True}
-    hooks.setdefault("preToolUse", []).append(
-        dict(entry, matcher=CURSOR_TOOLS))
-    hooks.setdefault("beforeShellExecution", []).append(dict(entry))
+    add("preToolUse", dict(entry, matcher=CURSOR_TOOLS))
+    add("beforeShellExecution", entry)
     # The chat's last messages, for the judge: Cursor gives the two above
     # none. Never failClosed, as that would stop the message itself.
-    hooks.setdefault("beforeSubmitPrompt", []).append(
-        {"command": command, "timeout": 10})
+    add("beforeSubmitPrompt", {"command": command, "timeout": 10})
     want = dict(doc, version=doc.get("version") or 1, hooks=hooks)
     if want != doc:
-        _write_json(path, want)
+        client_config.save_config(path, want, raw)
         changed = True
     return path if changed else ""
 
@@ -543,26 +516,27 @@ def put_cursor_hook(folder=None):
 def take_cursor_hook(folder=None):
     """Take kiln's entries out of hooks.json, and its script and settings
     away. hooks.json goes too when nothing else was in it. Returns its
-    path when anything was there."""
+    path when anything was there. The script goes last: while an entry
+    names it, Cursor blocks every call it cannot run it for."""
     folder = folder or cursor_dir()
     if not folder:
         return ""
+    path = os.path.join(folder, "hooks.json")
+    doc, raw = _hooks_doc(path)
+    hooks = _strip_ours(doc)
+    changed = hooks != (doc.get("hooks") or {})
+    if changed and not hooks and set(doc) <= {"version", "hooks"} and (
+            not os.path.islink(path)):
+        os.remove(path)
+    elif changed:
+        client_config.save_config(path, dict(doc, hooks=hooks), raw)
     gone = [_remove(os.path.join(folder, "hooks", CURSOR_HOOK + ext))
             for ext in (".ps1", ".py", ".json")]
     chats = os.path.join(folder, "hooks", CURSOR_HOOK + "-chats")
     if os.path.isdir(chats):
         shutil.rmtree(chats, ignore_errors=True)
         gone.append(chats)
-    path = os.path.join(folder, "hooks.json")
-    doc = _hooks_doc(path)
-    hooks = _strip_ours(doc)
-    if hooks != (doc.get("hooks") or {}):
-        if not hooks and set(doc) <= {"version", "hooks"}:
-            _remove(path)
-        else:
-            _write_json(path, dict(doc, hooks=hooks))
-        return path
-    return path if any(gone) else ""
+    return path if changed or any(gone) else ""
 
 
 # ---------------------------------------------------------------
@@ -591,7 +565,7 @@ def wire_clients():
                   "`kiln opencode`, then start again")
         else:
             _wrote("OpenCode plugin", "OpenCode", put_plugin)
-    if features.is_on("pi") and pi_wired():
+    if features.is_on("pi") and wired("pi"):
         _wrote("pi extension", "pi", put_pi_extension)
     if features.is_on("cursor") and cursor_wired():
         _wrote("Cursor hook", "Cursor", put_cursor_hook)
@@ -623,17 +597,14 @@ def on_stop(ctx):
     when only the URL went, too: right after ready on a start without a
     tunnel, and on kiln disable tunnel. OpenCode on this machine needs
     no tunnel, so the judge stays while the model answers."""
-    if server.listening(server.PORT):
-        return
-    if stop():
-        print(" stopped the judge")
+    if not server.listening(server.PORT):
+        say_stop()
 
 
 def off():
     """`kiln disable judge`: its verbs cannot be run afterwards, so stop
     the service and take the plugin out now."""
-    if stop():
-        print(" stopped the judge")
+    say_stop()
     if os.environ.get("KILN_NO_CLIENTS"):
         return
     for what, app, take in (("OpenCode plugin", "OpenCode", take_plugin),
@@ -808,14 +779,14 @@ def cmd_status():
     if features.is_on("pi"):
         if os.path.isfile(pi_extension_path()):
             print(" pi asks it: %s" % pi_extension_path())
-        elif pi_wired():
+        elif wired("pi"):
             print(" pi does not ask it yet: the next start writes its "
                   "extension.")
     if features.is_on("cursor") and cursor_dir():
         hook = os.path.join(cursor_dir(), "hooks.json")
         try:
-            asks = HOOK_MARK in json.dumps(_hooks_doc(hook))
-        except (OSError, ValueError):
+            asks = HOOK_MARK in json.dumps(_hooks_doc(hook)[0])
+        except util.Refused:
             asks = False
         if asks:
             print(" Cursor asks it: %s" % hook)
@@ -867,9 +838,7 @@ def main(argv=None):
         print(line, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
     if a.cmd == "stop":
-        print(" stopped the judge" if stop() else " the judge was not "
-              "running")
-        return 0
+        return 0 if say_stop(" the judge was not running") else 1
     return cmd_test(a)
 
 
@@ -879,6 +848,7 @@ FEATURE = features.Feature(
     "OpenCode, pi and Cursor",
     verbs=("judge",), default_on=False,
     hooks=(("ready", 15, on_ready), ("stop", 10, on_stop)),
+    requires=("client_config",),
     board_rows=board_row, off=off, on=on, min_slots=2,
     on_note=("It runs beside a model that is serving, or from the next "
              "kiln start.",

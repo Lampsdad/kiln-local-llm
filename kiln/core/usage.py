@@ -143,7 +143,9 @@ class Session:
         self.speeds = deque(maxlen=RECENT)
         self.last = None          # the last reply
         self.last_draft = None    # the last reply with draft figures
-        self.live = None          # the request running now, if any
+        # The requests running now, as view()'s "live", by task: the one
+        # that said something last is at the end, and is the one shown.
+        self.lives = {}
         # Several conversations taking turns. Of the requests whose
         # start said so (turns), how many had waited and how many were
         # another conversation's, and the time the changes took; of the
@@ -168,8 +170,8 @@ class Session:
         elif kind == "context":
             self.ctx_max = e["ctx"]
         elif kind == "start":
-            self.live = {"task": e["task"], "phase": "prompt", "done": 0.0,
-                         "tokens": 0, "tps": 0.0}
+            self._live({"task": e["task"], "phase": "prompt", "done": 0.0,
+                        "tokens": 0, "tps": 0.0})
             self.running.add(e["task"])
             self.at_once = max(self.at_once, len(self.running))
             if len(self.running) > 1:
@@ -180,7 +182,7 @@ class Session:
                 self.switches += bool(e.get("switched"))
                 self.switch_s += e.get("switch_s") or 0.0
         elif kind == "progress":
-            self.live = {k: v for k, v in e.items() if k not in ("kind", "at")}
+            self._live({k: v for k, v in e.items() if k not in ("kind", "at")})
         elif kind == "reply":
             self.requests += 1
             self.prompt_tokens += e["prompt_tokens"]
@@ -206,20 +208,25 @@ class Session:
             self.requests += 1
             self.errors += 1
         elif kind == "done":
-            self.live = None
+            self.lives.pop(e.get("task"), None)
             self.running.discard(e.get("task"))
             if e.get("ctx_used") is not None:
                 self.ctx_used = e["ctx_used"]
 
+    def _live(self, now):
+        self.lives.pop(now["task"], None)
+        self.lives[now["task"]] = now
+
     def view(self):
         last, draft = self.last, self.last_draft
+        live = list(self.lives.values())[-1:]
         out = {"requests": self.requests, "errors": self.errors,
                "prompt_tokens": self.prompt_tokens,
                "gen_tokens": self.gen_tokens,
                "ctx_max": self.ctx_max, "ctx_used": self.ctx_used,
                "recent": list(self.recent),
                "speeds": list(self.speeds),
-               "live": dict(self.live) if self.live else None,
+               "live": dict(live[0]) if live else None,
                "last": None, "draft": None,
                # None where the engine's record does not say (turns).
                "turns": None, "cache": None}

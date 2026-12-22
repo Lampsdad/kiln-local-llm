@@ -129,7 +129,8 @@ def search_roots(paths):
         except OSError:
             continue
         devs.add(dev)
-        top = os.path.dirname(os.path.abspath(path))
+        # Real: models/ can be a symlink to a folder on another disk.
+        top = os.path.dirname(os.path.realpath(path))
         while True:
             up = os.path.dirname(top)
             try:

@@ -260,6 +260,10 @@ def others_line(m, s):
     return [line] if line else []
 
 
+UNCENSORED = ("This build has had its refusal behaviour removed and has had "
+              "no safety evaluation.")
+
+
 def speed_view(m, s):
     """The Estimated speed panel for one model row: its title, what the
     model measured on this machine or how to measure it, and when it was
@@ -303,7 +307,10 @@ def speed_view(m, s):
         return title, "\n".join(lines), meta + "  ·  b re-measures"
     others = others_line(m, s)
     if not m["quant"]:
-        return title, "\n".join(["Not downloaded. Once it is (d), b measures "
+        return title, "\n".join(["Some of its files are missing or empty: d "
+                                 "gets them, D deletes the rest."
+                                 if m.get("disk") else
+                                 "Not downloaded. Once it is (d), b measures "
                                  "how fast it runs here."] + others
                                 + fidelity), ""
     n = sum(1 for x in bench.setups(s) if x.variant == m["id"] and x.quant == m["quant"])
@@ -1969,7 +1976,7 @@ class KilnApp(App):
         self.switch_cancels = set()
         self.job_offset = 0
         self.partial = ""
-        self.job_seen_running = False
+        self.job_reported = True    # its end has been said (finished)
         self.narrow = False
         self.term_width = 120
         self._models_rows = MODELS_ROWS
@@ -2196,40 +2203,35 @@ class KilnApp(App):
                 else:
                     ctx = ("does not fit" if s["machine"]["vram_mib"]
                            else "-")
-            # notes, and those of them the row says in no other way.
-            notes, only = [], []
+            # Each note, and whether the row says it in no other way.
+            notes = []
             if m["uncensored"]:
-                notes.append("abliterated")
-                if "abliterated" not in m["label"].lower():
-                    only.append("abliterated")
+                notes.append(("abliterated",
+                              "abliterated" not in m["label"].lower()))
             if m["third_party"]:
                 # Its label says distill; Intelligence has to fit.
-                notes.append("third-party")
-                only.append("third-party")
+                notes.append(("third-party", True))
             if not m["vision"]:
-                notes.append("text only")
-                only.append("text only")
+                notes.append(("text only", True))
             # "unrated" is why a model sits under ones it may well be
             # better than: nobody has scored it.
             # Said of a model still to download as well: it can be the
             # top row, and this install cannot start it as it is.
             if (m["quant"] or m["get"]) and control.too_old(s["llama"], m):
-                notes.append("needs llama.cpp b%d+" % m["min_build"])
-                only.append(notes[-1])
+                notes.append(("needs llama.cpp b%d+" % m["min_build"], True))
             if not m["quant"] and m["get"]:
                 if m["get"].get("below_min"):
-                    notes.append("short window")
-                    only.append("short window")
+                    notes.append(("short window", True))
                 if m["get"].get("below_quality"):
-                    notes.append("low-bit quant")
-                    only.append("low-bit quant")
+                    notes.append(("low-bit quant", True))
             if m["recommended"]:
-                notes.append("best fit")        # its star says so
+                notes.append(("best fit", False))       # its star says so
             if own == m["id"]:
-                notes.append("your default")    # and its diamond
+                notes.append(("your default", False))   # and its diamond
             cells = (" ".join(marks), m["label"], disk, ctx,
                      intelligence_cell(m),
-                     ", ".join(notes), ", ".join(only))
+                     ", ".join(n for n, _ in notes),
+                     ", ".join(n for n, only in notes if only))
             rows.append((m["id"], cells))
         cols = model_columns([c for _, c in rows], self.term_width,
                              self.narrow)
@@ -2501,7 +2503,7 @@ class KilnApp(App):
         self.job_id = job.id
         self.job_offset = 0
         self.partial = ""
-        self.job_seen_running = False
+        self.job_reported = False
         self.query_one("#log", RichLog).clear()
         self.query_one("#live", Static).update("")
         self.job_title, self.job_state = job.title, "running"
@@ -2536,7 +2538,6 @@ class KilnApp(App):
         if v["running"]:
             state = ("serving" if job.action == "start" and self.status and
                      self.status["server"]["state"] == "ready" else "running")
-            self.job_seen_running = True
         else:
             state = ("cancelled" if v["cancelled"] else
                      "done" if v["code"] == 0 else
@@ -2544,8 +2545,10 @@ class KilnApp(App):
         if state != self.job_state:
             self.job_state = state
             self.label_activity()
-        if not v["running"] and self.job_seen_running:
-            self.job_seen_running = False
+        # Also for one that was over before it was ever seen running, as
+        # when kiln could not be started at all.
+        if not v["running"] and not self.job_reported:
+            self.job_reported = True
             self.finished(v)
 
     def finished(self, v):
@@ -2959,8 +2962,7 @@ class KilnApp(App):
             else:
                 parts.append("No public tunnel will open.")
             if m["uncensored"]:
-                parts.append("This build has had its refusal behaviour removed "
-                             "and has had no safety evaluation.")
+                parts.append(UNCENSORED)
             if no_mtp:
                 parts.append("The draft model will stay off for a larger window.")
             # The server can stop while the dialog is open: then it is a
@@ -3027,8 +3029,7 @@ class KilnApp(App):
                          "is what keeps strangers out. Press l first to "
                          "skip the tunnel.")
         if m["uncensored"]:
-            parts.append("This build has had its refusal behaviour removed "
-                         "and has had no safety evaluation.")
+            parts.append(UNCENSORED)
         if no_mtp:
             parts.append("Without the %s, generation is roughly half "
                          "as fast; the window grows to %s."
@@ -3075,7 +3076,7 @@ class KilnApp(App):
 
     # A dialog this tall still fits a 24-row terminal: six files, or
     # three and three of their other names, which can each take two
-    # rows (tried at 80x24 with seven files and four long names).
+    # rows (tried at 80x24 with seven files and three long names).
     DELETE_LIST = 6
     LINKS_LIST = 3
 
@@ -3117,6 +3118,16 @@ class KilnApp(App):
 
     def confirm_delete(self, m, found):
         self._looking = False
+        if found and len(found["delete"]) > self.LINKS_LIST:
+            # Too many to list here, and none is deleted unseen. Deleting
+            # only some would strand the rest: once the name in models
+            # goes, nothing leads kiln to them any more.
+            self.notify("The files of %s have %d other names (hard links), "
+                        "too many to list here. Nothing was deleted. Run "
+                        "kiln rm %s in a terminal: it lists every one, then "
+                        "asks." % (m["label"], len(found["delete"]), m["id"]),
+                        severity="warning", timeout=20, markup=False)
+            return
         disk = m["disk"]
         files = disk["files"]
         room = self.DELETE_LIST if not (found and found["delete"]) else 3
@@ -3129,17 +3140,11 @@ class KilnApp(App):
         body += ["  " + f for f in shown]
         req = {"action": "rm", "variant": m["id"]}
         if found:
-            # Only the names shown go: kiln rm says what is left.
-            links_ = found["delete"][:self.LINKS_LIST]
-            req["links"] = links_
-            if links_:
+            req["links"] = found["delete"]
+            if found["delete"]:
                 body.append("Also their other names, so the space is "
                             "freed:")
-                body += ["  " + short_home(p) for p in links_]
-            more = len(found["delete"]) - len(links_)
-            if more:
-                body.append("  and %d more, left for kiln rm %s in a "
-                            "terminal" % (more, m["id"]))
+                body += ["  " + short_home(p) for p in found["delete"]]
             for path in found["kept"]:
                 body.append("Keeps %s: another name of the same file, "
                             "in models." % os.path.basename(path))
@@ -3298,7 +3303,20 @@ class KilnApp(App):
             self.ctl.spawn("switch-cancel", "Cancel the switch", ["switch", "--cancel"])
             self.notify("Cancelling the switch. Press c again to end it at once.")
             return
+        if job.action == "start" and self.serves(job):
+            # On macOS and Linux the start script runs for as long as
+            # its server does: ending it is stopping the model.
+            self.action_stop()
+            return
         job.cancel()
+
+    def serves(self, job):
+        """Whether the model this start job began is the one serving. A
+        server that does not name its model counts: it may be."""
+        srv = (self.status or {}).get("server") or {}
+        fam = hardware.MODELS.get((job.args + ["", ""])[1], {})
+        return srv.get("state") == "ready" and srv.get("alias") in (
+            "", fam.get("alias"))
 
     def action_refresh(self):
         self.ctl.invalidate()

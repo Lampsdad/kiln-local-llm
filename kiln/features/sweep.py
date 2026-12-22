@@ -5,8 +5,8 @@
 
 kiln bench sweeps llama-bench over Qwen3.8-27B's quants, ubatch sizes,
 KV precision and depth; kiln quality scores each quant's KL-divergence
-against Q8_0 with llama-perplexity. Run by benchmark and quality
-.sh/.bat, which stop the server and pause where they always did. check
+against Q8_0 with llama-perplexity. Run by sweep.sh and sweep.bat,
+which stop the server and pause where they always did. check
 runs only the tests made before the server is stopped.
 
 Part of the bench feature (bench.py declares it), so `kiln disable
@@ -24,7 +24,7 @@ from kiln.core.tools import DASH, RULE, Stop, call, captured, name, paths, say
 
 QWEN = "models/Qwen3.8-27B-%s.gguf"
 CORPUS_URL = "https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip"
-READ_BENCH_UNIX = """\
+READ_BENCH = """\
 ============================================================
  READING THESE RESULTS
   pp = prefill tok/s   tg = generation tok/s
@@ -36,31 +36,12 @@ READ_BENCH_UNIX = """\
 
  Section C: q8_0 normally costs only a few percent vs f16
   while halving KV memory. If the gap is large, switch back
-  to f16 and lower the context size instead.
+  to f16 and lower %(ctx)s instead.
 
  MTP speedup is NOT measured here -- llama-bench has no
   speculative-decoding path. Measure it live:
-    1. ./kiln.sh start base, note tg in server.log
-    2. ./kiln.sh start base --no-mtp, compare
-============================================================"""
-READ_BENCH_WINDOWS = """\
-============================================================
- READING THESE RESULTS
-  pp = prefill tok/s   tg = generation tok/s
-
- Section B: kiln starts Qwen3.8-27B at ub=1024 and sizes
-  its context for that. If pp keeps climbing through
-  ub=2048, this card would prefill faster with a larger
-  ubatch. If it plateaus or OOMs at 2048, 1024 is right.
-
- Section C: q8_0 normally costs only a few percent vs f16
-  while halving KV memory. If the gap is large, switch back
-  to f16 and lower --ctx-size instead.
-
- MTP speedup is NOT measured here -- llama-bench has no
-  speculative-decoding path. Measure it live:
-    1. kiln start base, note tg in server.log
-    2. kiln start base --no-mtp, compare
+    1. %(kiln)s start base, note tg in server.log
+    2. %(kiln)s start base --no-mtp, compare
 ============================================================"""
 READ_QUALITY = """
 ============================================================
@@ -230,7 +211,8 @@ def bench(win, check):
     rep.run([tool, "-m", model] + flags + ["-ctk", "q8_0", "-ctv", "q8_0", "-p", "0", "-n", "128",
                                            "-d", "0,8192,32768,65536", "-r", "2"])
     rep.put("")
-    rep.put(*(READ_BENCH_WINDOWS if win else READ_BENCH_UNIX).split("\n"))
+    rep.put(*(READ_BENCH % {"kiln": "kiln" if win else "./kiln.sh",
+                            "ctx": "--ctx-size" if win else "the context size"}).split("\n"))
     say("", RULE, " Done. Results in " + rep.path, RULE)
     show(rep.path)
     return 0

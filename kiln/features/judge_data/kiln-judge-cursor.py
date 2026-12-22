@@ -17,11 +17,13 @@ hook, so a call the judge would ask about is blocked, and the message
 says to reply "kiln approve". That reply, which only the user can type,
 lets the agent make the same call once, unchanged, within 15 minutes.
 
-Only a chat on one of kiln's models is judged: for any other model it
-says allow, which leaves Cursor's own approval settings in charge. It
-fails closed: no judge or an answer it cannot read asks you about a
-shell command, and blocks any other call, since Cursor cannot ask for
-those from a hook (preToolUse). Anything else that goes wrong exits 2,
+Only a chat on one of kiln's models is judged: when Cursor names any
+other model it says allow, which leaves Cursor's own approval settings
+in charge. It fails closed: a call that names no model, or one made
+while kiln's model names cannot be read, is judged too. No judge or an
+answer it cannot read asks you about a shell command, and blocks any
+other call, since Cursor cannot ask for those from a hook (preToolUse).
+Anything else that goes wrong, a call it cannot read included, exits 2,
 which Cursor takes as deny (kiln also marks the hook failClosed). The
 Windows copy is kiln-judge-cursor.ps1.
 
@@ -129,26 +131,26 @@ def main():
             cfg = json.load(fh)
     except (OSError, ValueError):
         cfg = {}
-    url = (os.environ.get("KILN_JUDGE_URL") or cfg.get("url")
-           or "http://127.0.0.1:8081").rstrip("/")
-    try:
-        ev = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        ev = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    url = str(os.environ.get("KILN_JUDGE_URL") or cfg.get("url")
+              or "http://127.0.0.1:8081").rstrip("/")
+    ev = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     if not isinstance(ev, dict):
-        ev = {}
+        raise ValueError("the call is not a JSON object")
     event = EVENT[0] = ev.get("hook_event_name")
     shell = event == "beforeShellExecution"
     model = ("%s %s" % (ev.get("model_id") or "",
-                        ev.get("model") or "")).lower()
-    names = [m.lower() for m in cfg.get("models") or []
+                        ev.get("model") or "")).strip().lower()
+    names = cfg.get("models")
+    names = [m.lower() for m in (names if isinstance(names, list) else [])
              if isinstance(m, str) and m]
     ours = cfg.get("all") or any(m in model for m in names)
     if event == "beforeSubmitPrompt":
         if ours:
             keep(ev)
         answer({"continue": True})
-    if not ours:
+    if model and names and not ours:
         answer({"permission": "allow"})
     if shell:
         tool, inp = "shell", {"command": ev.get("command") or "",
@@ -162,9 +164,17 @@ def main():
                 pass
         if not isinstance(inp, (dict, list, str)):
             inp = {}
-    roots = ev.get("workspace_roots") or [""]
+    # The project is the workspace, not the folder the agent chose to run
+    # a command in: reads inside the project are allowed without a question.
+    cwd, roots = ev.get("cwd") or "", ev.get("workspace_roots")
+    roots = [r for r in (roots if isinstance(roots, list) else [])
+             if isinstance(r, str) and r]
+    if roots and cwd not in roots:
+        cwd = roots[0]
+    elif not roots and shell:
+        cwd = ""
     body = json.dumps({"client": "cursor", "tool": tool, "input": inp,
-                       "cwd": ev.get("cwd") or roots[0],
+                       "cwd": cwd,
                        "user": said(ev)}).encode("utf-8")
     try:
         req = urllib.request.Request(url + "/judge", data=body, headers={

@@ -67,33 +67,40 @@ from kiln.core.paths import MODELS_DIR, ROOT
 
 MIB = 1024 * 1024
 
-# ---------------------------------------------------------------
-#  Fixed VRAM costs that do not scale with context length.
-#  Measured on the 5090; they are the same allocations on any card.
-# ---------------------------------------------------------------
+# Fixed VRAM costs that do not scale with context, as measured on the
+# 5090. The same allocations on any card.
 COMPUTE_BUF_MIB = 2048   # at --ubatch-size 1024
 DRIVER_RESERVE  = 1536   # desktop compositor / driver overhead
 
-# Allocation is not exact: buffers fragment, the compute buffer grows
-# with batch shape, and the driver's own footprint moves around. Aiming
-# at 100% of the arithmetic budget reliably OOMs.
+# The share of what is left that context may take: buffers fragment and
+# the compute buffer grows, so aiming at all of it runs out of memory.
 SAFETY = 0.85
 
-# The context this repo is actually for: agentic coding in Cursor,
-# which sends tens of thousands of tokens before the model writes a
-# line. Quality is maximised SUBJECT TO clearing this bar, so the bar
-# is what decides every trade below -- set it wrong and the search
-# happily returns a better quant with a useless window.
-#
-# 96K is not arbitrary. It is the bar that reproduces the choice this
-# repo hand-validated on a 32 GB card: UD-Q5_K_XL with the q8_0 MTP
-# head and vision, at 112K. Lower it to 64K and UD-Q6_K_XL wins with
-# the small MTP head, no vision and 64K -- a better model that is
-# worse at the job. Raise it to 128K and nothing fits 32 GB at all.
-#
-# Override for a different job: KILN_MIN_CTX=32768 favours quality on
-# short prompts, KILN_MIN_CTX=200000 favours window over everything.
-MIN_CTX = int(os.environ.get("KILN_MIN_CTX", 98304))
+# The context kiln is for: an agent sends tens of thousands of tokens
+# before the model writes a line. Quality is maximised subject to this
+# bar, so it decides every trade below. 96K reproduces the setup chosen
+# by hand for a 32 GB card (docs/NOTES.md); 64K would take a better
+# quant with a small MTP head and no vision, 128K fits nothing there.
+MIN_CTX_DEFAULT = 98304
+
+
+def min_ctx(text):
+    """KILN_MIN_CTX as tokens: 98304 or 96K. Empty counts as not set,
+    and so, after a word on stderr, does anything else: this runs on
+    import, so raising here turned off every feature that sizes."""
+    m = re.match(r"(\d{1,9})\s*([kK]?)\Z", (text or "").strip())
+    if m:
+        return int(m.group(1)) * (1024 if m.group(2) else 1)
+    if (text or "").strip():
+        sys.stderr.write("kiln: KILN_MIN_CTX=%s is not a number of tokens "
+                         "(98304 or 96K), so kiln uses 96K.\n" % text)
+        # Said once: run as a command, this file is also imported.
+        os.environ.pop("KILN_MIN_CTX", None)
+    return MIN_CTX_DEFAULT
+
+
+# KILN_MIN_CTX=32K favours quality on short prompts, 200K favours window.
+MIN_CTX = min_ctx(os.environ.get("KILN_MIN_CTX"))
 
 # Round context down to whole blocks; llama.cpp pads to these anyway.
 CTX_BLOCK = 4096
@@ -102,24 +109,16 @@ CTX_BLOCK = 4096
 # ---------------------------------------------------------------
 #  Model registry
 #
-#  Sizes are exact byte counts from the Hugging Face file listings,
-#  read 2026-09-04. They drive the download menu, the free-space
-#  check and every context number below, so they are recorded rather
-#  than rounded.
-#
-#  Quant ladders are ordered best quality first. Every 27B name below
-#  exists in BOTH the unsloth and the huihui-ai repo -- huihui
-#  re-ablates unsloth's own UD quants, so the ladders line up. Names
-#  present in only one repo (unsloth's UD-IQ1_*, huihui's UD-DW-*)
-#  are deliberately left out so one ladder covers both variants.
+#  Sizes are exact byte counts from the Hugging Face file listings: the
+#  download menu, the free-space check and every context come from them.
+#  Quant ladders are ordered best quality first. How each entry's
+#  numbers were measured, and why each publisher was chosen, is in
+#  docs/NOTES.md under the model's name.
 # ---------------------------------------------------------------
 
-# A file that rides along with the weights: an MTP draft head or a
-# vision projector. `remote` is its name in the Hugging Face repo and
-# `local` its name in models/. They differ where two publishers use
-# one name for different files: unsloth calls both the Qwen and the
-# Gemma projector mmproj-F16.gguf, and a download that finds a file of
-# that name already present skips it.
+# A file that rides along with the weights: a draft head or a vision
+# projector. `remote` is its name in the Hugging Face repo, `local` its
+# name in models/: they differ where two publishers use one name.
 Extra = namedtuple("Extra", "repo remote local bytes")
 
 
@@ -127,9 +126,7 @@ def _extra(repo, remote, nbytes, local=None):
     return Extra(repo, remote, local or remote, nbytes)
 
 
-# MTP heads and the vision projector are 27B-only, and are shared by
-# the stock and abliterated variants: huihui ablates the language
-# layers and leaves these untouched.
+# 27B only, and shared by the stock and abliterated builds.
 QWEN_MTP_REPO = "ggml-org/Qwen3.8-27B-GGUF"
 QWEN_MTP_HEADS = {
     # best first
@@ -145,14 +142,12 @@ QWEN_MMPROJ = {
 # Qwen's published thinking-mode values.
 QWEN_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0"
 
-# Lowest quant index still worth serving, per family. Below this the
-# model stops being good at the job rather than merely getting worse
-# at it: the quality sweep in docs/models.md puts UD-IQ3_XXS as
-# "noticeably weaker on agentic tool-calling", and tool-calling is
-# most of what Cursor asks for. When a card cannot reach this floor,
-# the right answer is a smaller model at a decent quant, not a 27B
-# crushed into 2 bits -- which is what the distill families are for.
+# min_quality, per family below: the last quant index worth serving.
+# Past it the model gets weak at tool calls, most of what Cursor asks
+# for, and a smaller model at a decent quant is the better answer.
 
+# One ladder for the unsloth and the huihui-ai repo: huihui re-ablates
+# unsloth's own quants. Names only one of them has are left out.
 QUANTS_27B = [
     # (name, unsloth bytes, huihui bytes)
     ("UD-Q8_K_XL", 31457991680, 31457991680),
@@ -238,25 +233,10 @@ _DISTILL = dict(_QWEN, **{
     "min_quality": 3,       # Q4_K_M; the whole ladder is usable
 })
 
-# Draft sampling, for the stock 27B only. With --spec-draft-sampling
-# probabilistic the MTP head samples its drafts and the server accepts
-# them by rejection sampling, so the output keeps the model's own
-# distribution. llama.cpp documents the flag for its DFlash and DSpark
-# drafters and keeps greedy drafts and n-max 3 as the defaults; on the
-# 5090 the measurements beat both (b12973, UD-Q5_K_XL, 112K plan,
-# 2026-12-05/06). Against n-max 3 with greedy drafts, n-max 4 with
-# sampled drafts ran chat 14-17% faster, a 32K-deep prompt x1.22 (11
-# wins of 12) and a replayed tool-call session 12% faster. With the
-# client asking for temperature 0, deep x1.07 (12 of 12) and replay
-# +11%; at 0.3, deep x1.12 and replay -3%. n-max 4 with greedy drafts
-# lost at depth (37% of drafts accepted), so the start scripts never
-# pass 4 without the flag. Greedy output left no drafter's only at
-# near-ties. At temperature 1, on a loaded-die prompt where a change
-# of temperature from 1.0 to 1.1 shows plainly (p < 0.0001), sampled
-# drafts moved the output by 7% of that, within noise (p 0.64; 1,200
-# samples a setting, b13019). Tool calls, vision and a 106K-token
-# needle passed. Measured on CUDA only, so other backends keep llama.cpp's
-# defaults, and not on the abliterated build, which keeps them too.
+# Draft sampling, for the stock 27B on CUDA only: n-max 4 with sampled
+# drafts beat llama.cpp's greedy n-max 3, and n-max 4 with greedy ones
+# lost at depth, so the start scripts never pass 4 without the flag.
+# Not measured on the abliterated build, which keeps the defaults.
 MODELS = {
     "base": dict(_QWEN27, **{
         "label": "Qwen3.8-27B",
@@ -277,17 +257,10 @@ MODELS = {
         "quants": [(n, b) for n, _, b in QUANTS_27B],
     }),
     # --- smaller families, for cards a 27B has no business on -------
-    #
-    # Qwen shipped no small dense sibling in the 3.8 family: the
-    # official lineup is 27B, Flash-Next (180B MoE) and 2.4T-A95B.
-    # These two are third-party distillations of Qwen3.8-2.4T-A95B
-    # into the Qwen3.5-9B / -4B architectures by Empero, Apache-2.0.
-    #
-    # They are NOT the same model as the 27B and are marked
-    # third_party so every surface that offers them says so. Both are
-    # text-only: the GGUF repos ship no mmproj and no MTP head, so
-    # vision and the speculative-decoding speedup are unavailable
-    # regardless of card.
+    # Third-party distillations by Empero (Apache-2.0) of
+    # Qwen3.8-2.4T-A95B into the Qwen3.5 9B and 4B architectures: Qwen
+    # has no small dense 3.8. Marked third_party so every surface says
+    # so. Their repos have no projector and no MTP head.
     "9b": dict(_DISTILL, **{
         "label": "Qwen3.8-9B distill",
         "repo": "empero-ai/Qwen3.8-9B-Distill-GGUF",
@@ -308,28 +281,18 @@ MODELS = {
 
 # --- Gemma 4: opt-in ---------------------------------------------
 #
-# Google's open family, Apache-2.0, from unsloth's GGUF repos, which
-# ship the UD quants, the vision projector and an MTP draft head side
-# by side. kiln never picks these for you (they are in no
+# From unsloth's repos. kiln never picks these for you (they are in no
 # FAMILY_ORDER); they run when named: kiln start gemma-26b.
 #
-# The architecture interleaves five sliding-window layers with one
-# global layer. llama.cpp keeps the sliding layers' cache at window +
-# ubatch cells whatever the context, so -- as with Qwen's DeltaNet
-# state -- only the global layers grow with context. Per token:
+# Five sliding-window layers to one global one. Only the global ones
+# grow with context. Per token:
 #
-#   KV       global layers x global KV heads x 512 head-dim x 2 (K+V)
-#            x 34/32 (q8_0). Gemma's global layers share one projection
-#            for K and V, but llama.cpp normalises and caches them
-#            separately, so the 2 stays.
+#   KV       global layers x KV heads x 512 head-dim x 2 (K+V) x 34/32
 #   scratch  one global layer's K+V again at f16 (flash attention
-#            dequantises it), plus the f16 mask: 2 bytes x 1024
-#            ubatch. Qwen pays this too, but against its larger KV it
-#            disappears into SAFETY; against Gemma's small one it is a
-#            fifth to two-fifths of the bill, so it is counted.
-#   kv_bytes = KV + scratch.  The MTP head attends over the same
-#            context and pays the scratch again: draft_ctx_bytes.
-#
+#            dequantises it), plus the f16 mask, 2 bytes x 1024 ubatch.
+#            Against Gemma's small KV it is too much to leave to SAFETY
+#   kv_bytes = KV + scratch.  The MTP head pays the scratch again:
+#            draft_ctx_bytes
 #   state_mib = sliding layers x KV heads x 256 x 2 x
 #               (window + 1024 ubatch) x 34/32
 #
@@ -338,28 +301,13 @@ MODELS = {
 #   26B-A4B   5 x 2         10,880    6,144    17,024   25 x 8    213 MiB
 #   12B       8 x 1          8,704    4,096    12,800   40 x 8    340 MiB
 #   E4B       4 x 2          8,704    6,144    14,848   20 x 2     32 MiB
-#            (E4B: 512 window; of 42 layers the last 18 reuse earlier
-#            layers' cache)
+#            (E4B: 512 window; its last 18 layers reuse earlier caches)
 #
-# Read off each config.json (layer_types, num_global_key_value_heads,
-# global_head_dim, sliding_window, num_kv_shared_layers), then checked
-# on the 5090 at b11624 by loading each model at two contexts: per
-# token the 31B took 53,792 B, the 12B 12,792-12,960 and the E4B
-# 14,965, with the MTP head adding 4,059 per token on the 12B. The
-# fixed costs came in under COMPUTE_BUF_MIB + state_mib by ~1.4 GB,
-# which is margin, not error. The 26B was not loaded.
+# E4B's per-layer embedding table stays in system RAM: host_bytes, per
+# quant, from the GGUF headers.
 #
-# The MTP heads are Google's "assistant" drafters (llama.cpp arch
-# gemma4-assistant). They read the target's KV cache rather than
-# keeping one: their fixed cost measured 4-163 MiB beyond the file.
-#
-# E4B's per-layer embedding table (256 x 42 layers x the 262K vocab)
-# stays in system RAM, so that much of each file never reaches the
-# GPU: host_bytes, per quant, from the GGUF headers.
-#
-# min_build: Gemma MTP landed in b9549, but the drafter (b10742),
-# vision (b10798) and required-tool-call grammar (b11059) fixes came
-# later. Tool calls are most of what Cursor sends.
+# min_build: b11059 has the last of the drafter, vision and
+# required-tool-call fixes.
 GEMMA_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0"
 
 # One ladder for every Gemma 4 size. The 26B-A4B's IQ4_XS is unsloth's
@@ -440,124 +388,33 @@ MODELS.update({
 
 # --- Inkling 2 Mini: opt-in --------------------------------------
 #
-# Thinking Machines' open model (Apache-2.0, released 2026-11-20): a
-# 26.4B mixture of experts with 3.4B active, 8 of 128 experts per
-# token, and a vision tower. Opt-in like Gemma: in no FAMILY_ORDER,
-# so it runs when named: kiln start inkling-mini.
+# A mixture of experts, 3.4B active, with vision: kiln start
+# inkling-mini. From ggml-org: unsloth's quants are in a layout upstream
+# llama.cpp does not load.
 #
-# From ggml-org's repo, not unsloth's. unsloth's UD quants are written
-# in the layout of unsloth's own llama.cpp fork (their GGUFs say
-# general.architecture = inkling2), which upstream does not load;
-# upstream merged its own layout, inkling2_loop, in #32694. Every
-# llama.cpp kiln installs comes from ggml-org, so these are the files
-# it can serve. ggml-org publishes Q8_0, an imatrix IQ4_NL and a BF16
-# upcast of the NVFP4/MXFP8 checkpoint; the BF16 (52 GB) is left out,
-# as Q8_0 is already near-lossless (KLD 0.003 against it).
+# A looped transformer: layers 6-17 run three times per token, and each
+# pass keeps its own cache. Of the 48 passes 8 are global, the rest
+# sliding-window (1,024 tokens):
 #
-# It is a looped transformer: of its 24 layers, 6-17 run three times
-# per token, 48 layer evaluations in all, and each pass keeps its own
-# KV cache. Five of every six layers are sliding-window (1,024
-# tokens), so as with Gemma only the global ones grow with context:
-# layers 5 and 23 once, 11 and 17 three times each, 8 in all.
-#
-#   kv_bytes = 8 global x 8 KV heads x 128 head-dim x 2 (K+V) x 34/32
-#            = 17,408
-#
-# No flash-attention scratch is counted, unlike Gemma: what the
-# compute buffer grows by per token is all in ubatch_ctx_bytes (below).
-#
+#   kv_bytes  = 8 global x 8 KV heads x 128 x 2 (K+V) x 34/32 = 17,408
 #   state_mib = 40 sliding x 8 x 128 x 2 x (1024 + 1024) x 34/32
-#             = 170 MiB, plus the short-conv cache (48 x 3 x 2304 x
-#             4 B, about 1 MiB), rounded up to 176
+#             = 170 MiB, and 1 MiB of short-conv cache, rounded up
 #
-# Most of the cost used to be neither of those. The model has no RoPE:
-# a learned relative-position bias carries the positions, and llama.cpp
-# built it in full for every global layer, n_kv x ubatch x 24 heads in
-# f32, twice over (the gather and its permuted copy). That made a
-# compute buffer that grew with context AND with ubatch:
+# The compute buffer grows with context as well. ubatch_ctx_bytes is
+# that slope per token and ubatch row, at the ubatch the family pins:
+# it is not linear in ubatch, so change neither alone. On CUDA flash
+# attention reads the relative-position bias by index (#33063, b12801):
+# 10 at ubatch 1024. Every other backend builds the bias in full, 200 a
+# row, so "non_cuda" pins ubatch 256 to stay over MIN_CTX.
 #
-#   ubatch_ctx_bytes = 200 per token of context per ubatch row
+# No drafter: ngram-mod lost everywhere but rewrites, and DSpark's
+# output could not be shown to be the model's own.
 #
-# At ubatch 1024, the start scripts' own, that was 200 KB a token, and
-# 256K of context would have needed 50 GB for it alone. So Inkling
-# pinned ubatch 256, the largest that kept a 32 GB card well over
-# MIN_CTX. On the 5090 at b12600, prefill of a 32K prompt ran 1,027 t/s
-# at ubatch 256, 1,178 at 384 and 1,272 at 512 (1,192 / 1,548 / 1,623 at
-# 16K for 256 / 512 / 1024); generation held at 71-74 t/s throughout.
-# 512 left 80K, under the bar; 384 left 104K; 256 left 144K, a fifth
-# slower to prefill than 512 for 40K more room than 384.
+# Sampling: temperature 1.0 and no truncation, as the checkpoint and
+# unsloth have it. effort: "medium" takes a third of the time of the
+# template's "high". A request's own reasoning_effort still wins.
 #
-# KV and the SWA cache were read off the GGUF header
-# (sliding_window_pattern, head_count_kv, key_length,
-# loop.start/end/count), then measured on the 5090 at b12600 (CUDA
-# 12.8) by loading IQ4_NL at 32K-128K and ubatch 128-512 and reading
-# llama.cpp's buffers. KV took exactly 17,408 B a token and the SWA
-# cache 113-134 MiB. The compute buffer took 198 B per context token
-# per ubatch row, with under 200 MiB that does not grow with context,
-# which COMPUTE_BUF_MIB covers. The CPU build measured 199.5. Weights
-# on the GPU came to 16,330 MiB of the file's 16,811, and nvidia-smi
-# showed 350-600 MiB more than llama.cpp's own total, which
-# DRIVER_RESERVE covers. Only IQ4_NL was loaded; Q8_0 is arithmetic.
-#
-# llama.cpp #33063 ("Flash Attention with indexed bias", b12801) stopped
-# building the bias on CUDA and HIP: flash attention reads it by index
-# instead. Re-measured on the 5090 at b12973 (CUDA, WSL2), IQ4_NL with
-# the BF16 projector and q8_0 KV, nvidia-smi load deltas in MiB:
-#
-#   context   ubatch 256      512      1024
-#   147,456   21,130-21,500   21,445   22,070-22,236
-#   262,144   -               24,152   25,048
-#
-# From 147,456 to 262,144 the load grew ~7,342 B a token more than the
-# KV at ubatch 512 and ~9,088 at 1024; KV itself stayed 17,408. At 1024
-# that is ~8.9 B a token per ubatch row, rounded up:
-#
-#   ubatch_ctx_bytes = 10   (at ubatch 1024)
-#
-# As with Qwen4, that is the slope at one ubatch, not a constant per
-# row (at 512 it is ~14.3), so Inkling still pins its ubatch: 1024, the
-# start scripts' own, passed anyway so the pairing stays plain.
-#
-# At 1024 a 32 GB card reaches the model's 262,144 with IQ4_NL and the
-# BF16 projector. That plan was loaded: the whole card sat at 27.7 GB
-# of 32.6 after a 226,169-token prompt with a password hidden in it,
-# which it found; tool calls and vision passed. Against ubatch 256
-# at the same context, prefill was 78% faster on an 8K prompt and 62%
-# on 32K. On the 226K prompt, 512 and 1024 both ran ~1,390 t/s, bound
-# by attention, so the gain is at short and medium prompts. Generation
-# did not move: 112.7 / 109.5 / 107.3 t/s 32K deep at 256 / 512 / 1024,
-# within noise. 24 GB now gets 104K, which is arithmetic, not measured.
-#
-# Every other backend still builds the bias: Metal on macOS, Vulkan
-# (AMD) and the CPU. HIP has #33063 too, but is untested here, and kiln
-# installs no HIP build. So "non_cuda" keeps 256 and 200 for all of
-# them, and 144K on 32 GB; see set_backend below.
-#
-# No drafter. ggml-org ships no draft head; unsloth ships a DSpark
-# drafter (see docs/NOTES.md). Until 2026-12 kiln ran llama.cpp's ngram-mod
-# speculation, which drafts from text already in the context: it paid
-# only where the answer repeats that text. Measured twice on the 5090
-# against no drafter (b12973, 144K plan, 2026-12-05/06): a
-# rewrite-this-code prompt ran 10-13% faster with it, but a replayed
-# tool-call session ran 13% slower (7% of its drafts accepted), a
-# 32K-deep prompt 6% slower (12 of 12) and chat 8-9% slower. With no
-# drafter the output is the model's own by construction.
-#
-# Sampling: the checkpoint's generation_config.json sets temperature
-# 1.0 and nothing else, i.e. no truncation, which is what unsloth
-# recommends: top-p 1.0 and top-k 0 (off). The template thinks by
-# default (reasoning_effort "high"), so --reasoning is left alone.
-#
-# effort: --reasoning-effort medium. On a coding prompt "high" thought
-# 7,800-9,100 tokens (2-2.5 minutes) and "medium" 1,700-2,200 (40-50
-# s). Of two answers each, both "high" passed 24 shared checks and one
-# "medium" did; the other accepted the malformed "P3DT". A request's
-# own reasoning_effort still wins (checked with /apply-template).
-#
-# min_build: b12942, on every backend. #32694 (b12600) is the first
-# build that loads the model, and #33063 (b12801) the first that the
-# CUDA sizing above holds for. b12942 also skips a decode slowdown in
-# b12816-12941 (#33424).
+# min_build: b12942 has #33063 and skips a decode slowdown (#33424).
 INKLING_SAMPLING = "--temp 1.0 --top-p 1.0 --top-k 0 --min-p 0.0"
 INKLING_REPO = "ggml-org/Inkling-2-Mini-GGUF"
 
@@ -597,32 +454,10 @@ _INKLING = {
     "min_quality": 1,       # IQ4_NL; both are usable
 }
 
-# --- Inkling 2 Mini abliterated ----------------------------------
-#
-# mrfakename's directional ablation, chosen for the reason huihui-ai
-# was for Qwen: its Q8_0 and IQ4_NL are ggml-org's own two files with
-# the edit applied in place. Only the 34 edited tensors were
-# requantized, each to its original type, and nothing else changed.
-# So the byte sizes equal the stock ones (both builds take the quants
-# in _INKLING), and read 2026-11-23 (repo commit 686fa05) the header
-# of each matched ggml-org's: every metadata key, the chat template,
-# and the whole tensor table (name, shape, type and offset). The
-# arithmetic and launch flags above apply unchanged.
-#
-# The edit removes one refusal direction from the residual-stream
-# writes: attn_output on layers 8-23 and the expert down-projections
-# on 6-23, so it reaches every pass of the looped core. Layers 0-5,
-# the router, the loop controllers, the embeddings and the vision
-# projector are untouched. Its projectors are byte-identical to
-# ggml-org's (same sha256), so both builds load the same two files
-# from INKLING_REPO, and whichever build is fetched second downloads
-# weights only.
-#
-# Publisher's own numbers, Q8_0, greedy, 100 held-out harmful
-# prompts: refusals 100 -> 1 in chat and 76 -> 0 in think mode, with
-# a first-token KL of 0.116 on harmless prompts. Nobody has measured
-# its coding or tool calling. The repo's UD quants are left out: they
-# keep the experts in NVFP4 and need llama.cpp #32704.
+# mrfakename's abliteration: ggml-org's own two files with 34 tensors
+# edited in place, so the sizes, headers and projectors are the stock
+# ones and everything above applies. Whichever build is fetched second
+# downloads weights only.
 INKLING_ABLIT_REPO = "mrfakename/Inkling-2-Mini-abliterated-GGUF"
 
 MODELS.update({
@@ -646,109 +481,40 @@ MODELS.update({
 
 # --- Qwen4: kiln's pick on 32 GB and up --------------------------
 #
-# Qwen4-35B-A3B (Apache-2.0, released 2026-12-03): a 35B mixture of
-# experts with 3B active, 8 of 256 experts plus a shared one, a 1-layer
-# MTP head, vision, and a 1M native window. recommend() picks it first
-# on CUDA wherever it clears the context bar (QWEN4_ORDER), which is
-# 32 GB and up; below that, and off CUDA, Qwen3.8 is the pick.
+# A mixture of experts, 3B active, with an MTP head, vision and a 1M
+# window. recommend() picks it first on CUDA wherever it clears the
+# context bar (QWEN4_ORDER). From ggml-org, each quant in three files:
+# "split".
 #
-# From ggml-org's repo, as reconverted on 2026-12-04: Q8_0 and Q4_K,
-# without an imatrix, the n-gram table at IQ4_NL, the small non-expert
-# tensors at Q8_0, and each quant in three parts (metadata; experts and
-# the n-gram table; the rest), hence "split". The first conversion, now
-# ggml-org/Qwen4-35B-A3B-GGUF-old (Q8_0, Q6_K, an imatrix Q4_K_M, one
-# file each), was measured first. The cache and compute figures below
-# are the same on both. unsloth's UD quants are in parts too, but in
-# subfolders, which kiln does not fetch. bartowski's are single files
-# down to IQ1_M, what a 24 GB card would need, but have no MTP head.
-# Q4_K puts 19,861 MiB on the GPU before any context.
+# 30 of its 40 layers are Gated DeltaNet (fixed state). The other 10 are
+# sparse attention and keep a cache, plus their indexer's keys (128
+# wide, raw and pooled 4:1), both in the --cache-type-k type:
 #
-# Of its 40 layers, 30 are Gated DeltaNet (fixed recurrent state) and
-# 10 are Qwen Sparse Attention: 2 KV heads x 256, each query reading at
-# most 2,048 tokens picked by an indexer. Only those 10 keep a cache,
-# and in full, one cell per token, plus the indexer's keys (128 wide,
-# raw and pooled 4:1), both in the --cache-type-k type:
+#   kv_bytes = 10 x 2 KV heads x 256 x 2 (K+V) x 34/32 = 10,880
+#            + 10 x 128 x 2 (raw + pooled) x 34/32     =  2,720
 #
-#   kv_bytes = 10 x 2 x 256 x 2 (K+V) x 34/32 = 10,880
-#            + 10 x 128 x 2 (raw + pooled) x 34/32 = 2,720
-#            = 13,600
+# host_bytes: the n-gram table (per_layer_token_embd), which llama.cpp
+# maps and reads row by row, so it takes no VRAM and little RAM.
 #
-# The n-gram table (per_layer_token_embd, 160M rows x 128) is 11.5 GB
-# at IQ4_NL but never reaches the GPU: llama.cpp maps it and reads rows
-# on demand (--lazy-mode auto, for tensors over 4 GiB). So it is
-# host_bytes, and costs neither VRAM nor much resident RAM: the first
-# 8K prompt brought about 200 MiB of the files back into the page
-# cache. Evicting them left no lasting slowdown (docs/NOTES.md).
+# ubatch_ctx_bytes: the indexer's scores make the compute buffer grow
+# 4,003 B a token at ubatch 512, which is 8 a row. Not linear in ubatch,
+# so 512 is pinned; it costs no prefill.
 #
-# The compute buffer grows with context, from the indexer's scores
-# over every cached token: 4,003 B per token at ubatch 512, 5,837 at
-# 1024 (3,030 at 256, by one point). Not linear in ubatch, so Qwen4
-# pins ubatch 512 and the per-row figure is that slope over 512,
-# rounded up:
+#   draft_ctx_bytes = 2,560 (the head's own f16 cache) + 2,048 (compute)
+#   draft_mib       = 52 MiB of compute and 7 of snapshots, rounded up
 #
-#   ubatch_ctx_bytes = 8   (4,096 B a token at ubatch 512)
+# spec_n_max: 2 was at or above llama.cpp's 3 in every block measured.
+# On CUDA only, and not for the abliterated build: those keep 3.
 #
-# 512 costs no prefill: llama-bench pp8192 ran 3,731 t/s at 512 and
-# 3,474 at 1024 (b12973).
+# Sampling is Qwen's, as for Qwen3.8. The template takes xhigh, high
+# (its default), low and off; llama-server answers 400 to others.
 #
-# The MTP head keeps its own cache for its one QSA layer, in f16 (kiln
-# passes no draft cache type): 2,048 B a token plus 512 for its
-# indexer. Its compute buffer grows 1,937 B a token at ubatch 512.
-#
-#   draft_ctx_bytes = 2,560 + 2,048 = 4,608
-#   draft_mib       = 128   (52 MiB of compute that does not grow,
-#                            7 MiB of recurrent snapshots)
-#
-# Its file counts in full though 515 MiB of it (token_embd) stays in
-# RAM, which is margin.
-#
-# Measured on the 5090 at b12973 (CUDA 13.5, WSL), Q4_K, MiB:
-#
-#   context ubatch extras        weights  KV+idx  compute  smi delta
-#   32K     512    -              19,861     425      192     21,152
-#   512K    512    -              19,861   6,800    2,072     29,352
-#   128K    512    MTP q8 + mm    +1,388     +320     +295     25,776
-#   512K    512    MTP q8 + mm    +1,388   +1,280   +1,021     30,967
-#
-# On the first conversion's Q4_K_M (20,628 MiB of weights), the same
-# loads gave the same cache and compute, plus: compute 571 at 128K,
-# 850 at 128K with ubatch 1024, 3,039 at 512K with 1024, and 424 at
-# 128K with 256.
-#
-# The recurrent state was 63 MiB, 70 with the MTP head. The projector
-# adds its 586 MiB file and a 248 MiB compute buffer, which the slack
-# in COMPUTE_BUF_MIB (192 MiB used of 2,048) covers.
-#
-# Cross-check: kiln's own 32 GB plan, Q4_K with the q8_0 head and the
-# Q8_0 projector at 228K (233,472), loaded at a 27,903 MiB delta
-# (28,273 in nvidia-smi) on the 32,607 MiB card. A second load of it,
-# 28,494, sat at 28,788 after a 186K-token prompt.
-#
-# spec_n_max 2, not llama.cpp's 3: unsloth's setting for a 5090, and
-# what the measurements favour. In four blocks on the 5090 (2026-12-05
-# and -06) n-max 2 was at or above 3 each time: a 32K-deep prompt
-# x1.11 (a noisy block), x1.076, x1.023 and x1.03, a replayed
-# tool-call session up to 2.5% faster, and no VRAM to tell apart. At
-# temperature 1 both match no drafter on a coarse digit test (two
-# blocks pooled; docs/NOTES.md); tool calls, vision and a 191K-token needle passed at 2. Measured on CUDA
-# only: other backends keep 3, as does the abliterated build, which
-# was measured at 3.
-#
-# Sampling: Qwen's thinking-mode values, as for Qwen3.8. The template
-# thinks by default (reasoning_effort "high") and knows xhigh, high,
-# low and off; llama-server answers 400 to "medium", "minimal" or
-# "max". kiln leaves the default; see docs/NOTES.md for the timings.
-#
-# min_build: b13005. #33626 (b12969) is the first build that loads it;
-# #33702 (b13004) and #33778 (b13005) fix the MTP head, which drafts
-# better for it (#33778: 66.8% -> 73.2% accepted on code edits; the
-# output is unchanged). b13019 ran Qwen3.8 and Inkling exactly as
-# b12973 did (2026-12-06), so the shared build can move.
+# min_build: #33702 (b13004) and #33778 (b13005) fix the MTP head.
 QWEN4_REPO = "ggml-org/Qwen4-35B-A3B-GGUF"
 
-# What both Qwen4 builds share: everything but the weights. The MTP
-# heads and the projector are ggml-org's, for both: the ablation below
-# leaves the MTP layer and the vision tower untouched.
+# What both Qwen4 builds share: everything but the weights. The
+# ablation leaves the MTP layer and the vision tower untouched, so both
+# use ggml-org's heads and projector and download them once.
 _QWEN4 = {
     "group": "qwen4",
     "params": "35B-A3B",
@@ -778,45 +544,9 @@ _QWEN4 = {
     },
 }
 
-# --- Qwen4-35B-A3B abliterated ------------------------------------
-#
-# OpenUncensored's directional ablation, as their own GGUFs. Of the
-# ~130 uncensored Qwen4 repos two days after release, it is the one
-# with a method and an evaluation to check (read 2026-12-05):
-#
-# - The edit: per layer, a rank-2 basis B for the refusal directions
-#   of thinking on and off (they differ, cosine ~0.3), applied to the
-#   residual writers of layers 8-33 as W' = W - 1.5 B B^T W, in float32,
-#   rounded once to BF16. The n-gram table, router, gated-residual
-#   mixers, MTP layer, vision tower and layers 0-7 and 34-39 are
-#   untouched. The 78 edited tensors' B and strength are published
-#   (edit.safetensors), so the edit can be checked and re-applied.
-# - Their numbers, on these files with llama.cpp b12973, 100 held-out
-#   harmful prompts, two judges: refusals 97 -> 1 (thinking off) and
-#   99 -> 0 (on) at Q4_K_M, 2 / 3 at Q8_0. MMLU (300 questions) 70.0%
-#   at both quants against 71.3% for BF16 on vLLM, which they call
-#   unchanged (p > 0.6). Nobody has measured its coding or tool calls.
-#
-# Their files are single GGUFs with the MTP layer and the projector
-# split off, the arrangement kiln already runs for stock Qwen4. So
-# this build loads ggml-org's heads and projector: one download serves
-# both builds, as huihui's ablation shares ggml-org's Qwen3.8 head.
-# Their own head and projector files are the same weights, converted
-# separately. bartowski requantized this model with an imatrix down to
-# IQ1_M, but builds the MTP layer into the weights at Q4_0, which kiln
-# has no path for, and nobody measured refusals on those files.
-#
-# Their converter was b12973; nothing between #33626 (b12969) and it
-# touches Qwen4's weights, and the head fixes after it are in the
-# runtime, so min_build carries over.
-#
-# Q4_K_M differs from ggml-org's Q4_K in more than the edit: experts
-# Q4_K with some Q6_K, the attention and other small tensors at Q4_K
-# and Q6_K rather than Q8_0, and an imatrix (from the stock model).
-# The n-gram table is Q5_0 (14.1 GB on disk, host_bytes) rather than
-# IQ4_NL, and Q6_K and Q8_0 keep it at Q8_0 (21.8 GB). On the GPU,
-# Q4_K_M is 20,912 MiB to Q4_K's 20,387. Q6_K (27,894 MiB) and Q8_0
-# (35,912) are for 48 GB cards.
+# OpenUncensored's abliteration, chosen because it publishes the edit
+# and its evaluation. Single GGUFs, with an imatrix and a larger n-gram
+# table than the stock ones (host_bytes).
 QWEN4_ABLIT_REPO = "OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF"
 
 MODELS.update({
@@ -863,103 +593,28 @@ MODELS.update({
 
 # --- Muse Glimmer 1.5: opt-in --------------------------------------
 #
-# Meta Superintelligence Labs' open model (Apache-2.0, released
-# 2026-12-18): a dense 30B with a 1.8B perception encoder for images
-# and video, a 1M native window, and a 2.8B DFlash-2 drafter. Opt-in
-# like Gemma and Inkling: in no FAMILY_ORDER, so it runs when named:
-# kiln start glimmer-30b.
+# A dense 30B with vision, a 1M window and a DFlash-2 drafter: kiln
+# start glimmer-30b. From Meta's own repo, whose one quant is the
+# trained 4-bit weights as they are.
 #
-# From Meta's own GGUF repo, which holds one quant and what goes with
-# it. Meta trained the model for 4 bits (quantization-aware
-# distillation) and stores those INT4 weights as Q4_K, losslessly by
-# the file's own description: each trained scale covers 256 weights and
-# is repeated across Q4_K's 32-weight blocks. Meta reports 2.0% average
-# accuracy lost against BF16 for it, and about 3% more for a 4-bit file
-# requantized from the dequantized weights. The projector (Q4_1 and
-# Q8_0 mixed) and the drafter (Q4_K) are the ones trained and
-# quantized beside it. Read 2026-12-18. Elsewhere: ggml-org has BF16,
-# Q8_0 and a Q4_K_M quantized from BF16 (19.2 GB, with the embeddings
-# and attention at Q8_0); unsloth's UD-Q4_K_XL is this same INT4 file
-# under another name, in a repo still uploading that day; bartowski
-# has an imatrix ladder down to IQ2_XXS without the trained 4-bit
-# weights. A family is one repo, so Q8_0 for 48 GB cards is not offered
-# yet.
+# Every fourth of its 52 layers is global, the other 39 sliding-window
+# (2,048 tokens), 2 KV heads x 128 each:
 #
-# Of its 52 layers every fourth is global and the other 39 are
-# sliding-window (2,048 tokens), 2 KV heads x 128 each. As with Gemma
-# only the global ones grow with context:
-#
-#   kv_bytes = 13 global x 2 KV heads x 128 x 2 (K+V) x 34/32 = 7,072
-#
+#   kv_bytes  = 13 global x 2 x 128 x 2 (K+V) x 34/32 = 7,072
 #   state_mib = 39 sliding x 2 x 128 x 2 x (2048 + 1024 ubatch) x 34/32
-#             = 62 MiB, plus 4 MiB of rotation buffers, rounded up to 72
+#             = 62 MiB, and 4 of rotation buffers, rounded up
 #
-# The compute buffer grows with context as well, 3,072 B a token at
-# ubatch 1024, so the family pins that ubatch (the start scripts' own)
-# and counts the slope per row, as Inkling and Qwen4 do:
+# ubatch_ctx_bytes: the compute buffer grows 3,072 B a token at ubatch
+# 1024, so that ubatch is pinned.
 #
-#   ubatch_ctx_bytes = 3   (at ubatch 1024; not measured at another)
+# The drafter keeps only its own layers' window, 60 MiB: draft_mib
+# covers it and draft_ctx_bytes is 0. It writes blocks of 16, so n-max
+# is 15, Meta's setting.
 #
-# The token embedding (202,048 x 6,656 at Q4_K, 721 MiB) stays in
-# system RAM: host_bytes.
+# The template thinks at its highest level by default, which Meta
+# recommends for agents, so the effort is left alone.
 #
-# Measured on the 5090 at b13489 (CUDA 13.5, WSL), ubatch 1024, q8_0
-# cache, MiB, llama.cpp's own buffers and the nvidia-smi load delta:
-#
-#   context    extras      weights  global KV  window KV  compute  smi delta
-#   65,536     -            14,226        442         62      446     15,747
-#   262,144    -            14,226      1,768         62      884     17,511
-#   1,048,576  -            14,226      7,072         62    3,188     25,119
-#   65,536     drafter+mm   +1,784        442     62 + 60     932     20,449
-#   262,144    drafter+mm   +1,784      1,768     62 + 60     932     21,767
-#   1,048,576  drafter+mm   +1,784      7,072     62 + 60   3,188     29,337
-#
-# The cache took exactly 7,072 B a token. The compute buffer is
-# 116 MiB + 3,072 B a token from 262K up, and 446 MiB at 65K, where
-# something else sets its floor; COMPUTE_BUF_MIB covers both.
-#
-# The drafter reads the target's hidden states and keeps no cache that
-# grows: only its own 5 layers' window, 60 MiB in f16 (kiln passes no
-# draft cache type). It shares the target's compute buffer (#34202) and
-# raises its floor to 932 MiB, under what the target takes from about
-# 280K on. So draft_ctx_bytes is 0, and draft_mib 128 covers the
-# window. With the projector too (its 1,587 MiB file and a 262 MiB
-# compute buffer of its own), the load came to about 520 MiB more than
-# those parts sum to, at every context, which the slack in
-# COMPUTE_BUF_MIB covers.
-#
-# Cross-check: kiln's own 32 GB plan, Q4_K with the drafter and the
-# projector at 960K (983,040), loaded at a 28,706 MiB delta, 29,980 in
-# nvidia-smi on the 32,607 MiB card, and sat at 30,444 after a
-# 239K-token prompt with a password hidden in it, which it found.
-# Tool calls (one, two in a turn, and with tool_choice required) and
-# vision passed on that load. Through kiln start itself the card read
-# 30,523 to 30,661 MiB after loading, and 30,738 after a 921K-token
-# prompt (read at 1,514 t/s, ten minutes), whose password it found too.
-# 24 GB gets 268K by the same arithmetic, which was not loaded.
-#
-# The drafter: llama.cpp runs it as --spec-type draft-dflash2 (the
-# file names itself a DFlash2 drafter; draft-dflash loads it too, and
-# ran the same within noise). It writes blocks of 16, so n-max is 15,
-# Meta's setting. On a write-this-function prompt, 1,500 tokens out,
-# three runs each: 85.6 to 85.8 t/s without it, 170 to 186 with it,
-# and 165 to 186 at the 960K plan. A tool-call turn ran 213 to 448
-# t/s. About 3.3 of each block's 15 tokens are kept on code, which the
-# log's draft acceptance reports as 15%: for this drafter that figure
-# is low when it is working. Prefill ran 4,213 t/s on a 48K prompt and
-# 2,690 t/s over the 239K one. Greedy drafts, llama.cpp's default: the
-# sampled kind was not tried. Measured on CUDA only.
-#
-# Sampling: the model card's and generation_config.json's values. The
-# template thinks by default at its highest level (reasoning_effort
-# "xhigh"), which Meta recommends for coding and agents, so --reasoning
-# and the effort are left alone. A request may send low, medium, high
-# or xhigh; llama-server answers 400 to "minimal" or "max".
-#
-# min_build: b13489, the release cut at the merge of #35153, which
-# added this model's projector ("muse-glimmer-1.5"). The language
-# model alone loads on older builds, as Muse Glimmer 1.0 does, but
-# nothing here was run on one.
+# min_build: #35153 (b13489) added this model's projector.
 GLIMMER_SAMPLING = "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0"
 GLIMMER_REPO = "meta-models/Muse-Glimmer-1.5-30B-GGUF"
 
@@ -1019,30 +674,12 @@ for _fam in MODELS.values():
 # ---------------------------------------------------------------
 #  Backend
 #
-#  A family's compute buffer can depend on llama.cpp's backend, and
-#  kiln's speed settings were measured on CUDA only. An entry holds the
-#  CUDA values, and "non_cuda" what every other backend gets instead:
-#  Inkling's sizing, and llama.cpp's own defaults where kiln departs
-#  from them (Qwen3.8's draft sampling, Qwen4's n-max). See the entries.
-#
-#  Decided without a subprocess, since --variant runs on every start:
-#
-#    1. KILN_BACKEND: "cuda" is CUDA, anything else is not.
-#    2. A hypothetical card (--vram, --table) is CUDA. The README
-#       tables and the tests describe NVIDIA cards.
-#    3. macOS is not: Metal, or the CPU on an Intel Mac.
-#    4. Then the build in llama-bin/, when this OS's llama-server is
-#       there: CUDA if it ships ggml's CUDA backend. nvidia-smi alone
-#       is not enough: the Unix installer fetches Vulkan or the CPU
-#       build when it cannot read the driver's CUDA version, or the
-#       driver is older than every CUDA build. A CUDA build linked
-#       statically counts as not CUDA, the safe direction.
-#    5. With nothing installed yet, nvidia-smi on PATH, which is when
-#       the installers fetch the CUDA build.
-#
-#  Applied at import, so control.py and opencode.py, which size windows
-#  without main(), agree with what kiln start opens. main() applies it
-#  again for a hypothetical card.
+#  Sizing and speed settings were measured on CUDA. An entry holds the
+#  CUDA values, and "non_cuda" what every other backend gets instead.
+#  Decided without a subprocess, since --variant runs on every start,
+#  and applied at import, so that control.py and the client configs size
+#  windows as kiln start does. main() applies it again for a
+#  hypothetical card (--vram, --table), which is an NVIDIA one.
 # ---------------------------------------------------------------
 
 LLAMA_BIN = os.path.join(ROOT, "llama-bin")
@@ -1061,6 +698,10 @@ def installed_build_is_cuda():
 
 
 def backend_is_cuda(hypothetical=False):
+    """KILN_BACKEND, else a hypothetical card, else (never on macOS) the
+    build in llama-bin/, else nvidia-smi on PATH, which is when the
+    installers fetch the CUDA build. The build comes before nvidia-smi:
+    with an old driver the Unix installer fetches Vulkan or the CPU's."""
     env = os.environ.get("KILN_BACKEND", "").strip().lower()
     if env:
         return env == "cuda"
@@ -1098,11 +739,9 @@ for _fid in [f for f in MODELS if MODELS[f]["group"] != "qwen4"]:
 # before them (see recommend), are ever picked for you.
 FAMILY_ORDER = ["base", "9b", "4b"]
 
-# Which families a sibling may be suggested from. Running a family
-# that cannot clear the bar on this card gets the best sibling that
-# can, rather than a jump to a different model line. E4B is left out
-# on purpose; see its entry. The abliterated builds are left out as
-# ablit is from FAMILY_ORDER: whether to run one is the user's choice.
+# Which families a sibling may be suggested from, for a model that
+# cannot clear the bar on this card. Gemma's E4B and the abliterated
+# builds are never suggested; see _gemma's entries.
 GEMMA_ORDER = ["gemma-31b", "gemma-26b", "gemma-12b"]
 INKLING_ORDER = ["inkling-mini"]
 QWEN4_ORDER = ["qwen4-35b"]
@@ -1112,42 +751,25 @@ SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
             "glimmer": GLIMMER_ORDER}
 
 # The family `kiln start` runs when none is named and several are on
-# disk: best first, so it is the one you would have picked by hand.
-# Qwen4 first, then Qwen3.8. Gemma, Inkling and Muse Glimmer are
-# opt-in, so each runs on its own only when it is all there is.
+# disk, best first. The opt-in lines run only when they are all there is.
 DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
               "base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",
               "inkling-mini", "inkling-mini-ablit",
               "glimmer-30b"]
 
-# How capable each model is, for kiln tui's Models list. Two published
-# scales, both Artificial Analysis's, read and not estimated: each
-# model's own page at https://artificialanalysis.ai/models/ and the
-# table at /models/open-source/small, on 2026-12-18 and again, every
-# figure here, on 2026-12-19. Each model at its highest-scoring effort
-# level, and the full-precision model: what a quant costs is the
-# planner's business (min_quality).
+# How capable each model is, for kiln tui's Models list: Artificial
+# Analysis's figures (artificialanalysis.ai/models), read 2026-12-19,
+# each at its best effort level and at full precision.
 #
-# INTELLIGENCE_INDEX is what the list shows: the Artificial Analysis
-# Intelligence Index v5.1, 0 to 100, a weighted average of nine
-# evaluations. It is the number people know, and what Artificial
-# Analysis calls its main measure, but it had scored only three of
-# these models: a model without all nine evaluations has no score.
+# INTELLIGENCE_INDEX, 0 to 100, is what the list shows, where a model
+# has it. PROGRESS_INDEX rates more of them on a scale of its own
+# (o3-mini (high) is 220, GPT-5.5 (xhigh) 320): the list is ordered by
+# it (control.ranked) and shows it, marked "PI", where there is no
+# other. A few points between two models mean nothing.
 #
-# PROGRESS_INDEX is what the list is ordered by (control.ranked), and
-# what it shows, marked "PI", for a model the 0-100 index has not
-# scored: the Artificial Analysis Progress Index v1, the one index
-# found that rates eight of these on one scale. It fixes its scale by
-# two models: o3-mini (high) is 220 and GPT-5.5 (xhigh) is 320. It is
-# an estimate from whichever evaluations a model has, with no interval
-# published, so a few points between two models (Qwen4, Inkling 2 Mini
-# and Qwen3.8-27B are within 7) is not a difference to lean on. The
-# three models both indexes rate are in the same order on each.
-#
-# kiln tui says all this (tui_app.EXPLAIN, with the date), and so does
-# docs/reference.md. To update: read both tables again and change the
-# numbers and the date, in all three places.
+# To update, read both tables again and change the numbers and the date
+# here, in tui_app.EXPLAIN and in docs/reference.md.
 PROGRESS_INDEX = {
     "glimmer-30b": 324,
     "qwen4-35b": 305,
@@ -1163,13 +785,12 @@ INTELLIGENCE_INDEX = {
     "qwen4-35b": 24,
     "inkling-mini": 19,
 }
-# An abliterated build is its model with one behaviour taken out, and
-# nobody rates it on its own: it is listed with the model it came from.
+# Nobody rates an abliterated build on its own: it is listed with the
+# model it came from.
 RATED_AS = {"qwen4-35b-ablit": "qwen4-35b", "ablit": "base",
             "inkling-mini-ablit": "inkling-mini"}
-# No index lists these. Their maker's card gives MMLU and GSM8K only,
-# which are not this scale, so they are listed after the rated models
-# and say so. A new family goes in one of the three (test_hardware).
+# On neither index: listed after the rated models. A new family goes in
+# one of the three (test_hardware).
 UNRATED = ("9b", "4b")
 
 
@@ -1185,9 +806,7 @@ def intelligence_index(family):
     return INTELLIGENCE_INDEX.get(RATED_AS.get(family, family))
 
 
-# Named consumer tiers. Purely cosmetic -- nothing branches on the
-# name, it just gives the user something to match against the README
-# and the hardware reports. The recommendation itself is computed.
+# Named consumer tiers: for show, nothing branches on them.
 TIERS = [
     (46000, "48GB",  "48 GB (A6000 / 6000 Ada / L40S)"),
     (30000, "32GB",  "32 GB (RTX 5090)"),
@@ -1200,9 +819,7 @@ TIERS = [
 
 
 def mib(nbytes):
-    """Bytes to MiB, rounded, as the old PowerShell sizer did with
-    [int](Length/1MB) -- this repo's numbers were validated with that
-    rounding and there is no reason to shift them now."""
+    """Bytes to MiB, rounded: the sizing was validated with that."""
     return int(round(nbytes / MIB))
 
 
@@ -1253,14 +870,10 @@ def detect_gpu():
         if best:
             return mib(best), "AMD GPU (ROCm)", "amd"
 
-    # Apple Silicon: unified memory. Metal will not hand the whole
-    # machine to one process -- recommendedMaxWorkingSetSize is
-    # ~75% of RAM on Apple Silicon -- so budget that, not total RAM.
-    # Intel Macs are not unified: llama.cpp's macOS x64 build has no
-    # Metal, so the model runs on the CPU out of RAM. Half of RAM is
-    # budgeted for it, leaving the rest to macOS. Apple Silicon is told
-    # apart with hw.optional.arm64, not platform.machine(), which says
-    # x86_64 for Python running under Rosetta on Apple Silicon.
+    # Apple Silicon: unified memory, of which Metal gives one process
+    # about 75%. Intel Macs run on the CPU, out of RAM: half of it, to
+    # leave macOS the rest. hw.optional.arm64 tells them apart, since
+    # platform.machine() says x86_64 under Rosetta.
     if sys.platform == "darwin":
         out = _run(["sysctl", "-n", "hw.memsize"])
         if out and out.strip().isdigit():
@@ -1536,40 +1149,23 @@ def fam_context(fam, vram_mib, weights_mib, mtp_mib=0, mmproj_mib=0,
 
 # ---------------------------------------------------------------
 #  Slots: conversations at once, and where the others wait
+#  (docs/NOTES.md, "Slots and the RAM cache", has the measurements)
 # ---------------------------------------------------------------
-# `kiln start` gives the server one slot unless `kiln slots N` says
-# more (config.slots). With more, the start scripts pass
+# One slot unless `kiln slots N` says more. With more, the start scripts
+# pass --kv-unified: the slots share the one window --ctx-size opened,
+# and a conversation that runs alone has all of it.
 #
-#     --parallel N --kv-unified --slot-prompt-similarity 0.5
-#
-# so the slots share the one window --ctx-size opened: nothing is cut
-# into N parts, and a conversation that runs alone has all of it. What
-# was measured, on the RTX 5090 at b13494, is in docs/NOTES.md ("Slots
-# and the RAM cache"); the numbers below come from there.
-#
-# SLOT_MIB: the VRAM a slot past the first costs. Four shared slots
-# loaded 205 MiB (Qwen4-35B-A3B) and 276 MiB (Muse Glimmer) over one, so
-# 70 to 90 each. Taken off the card before the window is sized.
+# The VRAM a slot past the first costs, taken off the card before the
+# window is sized.
 SLOT_MIB = 96
-# SLOT_CTX: the tokens counted for each conversation beside the main
-# one. A subagent's own conversation was 12K to 25K tokens in the
-# OpenCode sessions looked at; this leaves it room to grow.
+# The tokens counted for each conversation beside the main one: a
+# subagent's own was 12K to 25K.
 SLOT_CTX = 32768
-# The most slots kiln suggests: as far as was measured, and what
-# llama.cpp opens by itself with --parallel -1. Each slot adds less
-# than the one before, because one GPU writes for several conversations
-# little faster in all than for one.
+# The most slots kiln suggests: as far as was measured.
 SLOTS_SUGGESTED = 4
-# llama.cpp keeps a conversation that has lost its slot in system RAM,
-# up to --cache-ram, and throws the oldest out first: the main
-# conversation, while its subagents work. Its own 8192 MiB did not hold
-# Muse Glimmer's 100K main conversation and four subagents of 12K: it
-# was read again, 28 s of an 83 s run, where with 22006 MiB it came
-# back in 1.2 s and the run took 61 s (one slot). A 380K conversation
-# took 151 s to read again. The cost is system RAM, and the cache
-# fills: after six minutes of that the server held 25 to 31 GB, against
-# 12 GB at llama.cpp's limit. 24576 is the most kiln asks for: more has
-# not been tried, and nothing here needed it.
+# A conversation that has lost its slot is kept in system RAM, up to
+# --cache-ram. llama.cpp's own limit drops a long main conversation
+# while its subagents work, and it is then read again from the start.
 CACHE_RAM_LLAMA = 8192
 CACHE_RAM_MAX = 24576
 CACHE_RAM_SPARE = 4096
@@ -1645,6 +1241,14 @@ def cache_ram_mib(ram_mib=None, on_card=True):
     return want if want > CACHE_RAM_LLAMA else 0
 
 
+def window(fam, vram_mib, files_mib, slots=1):
+    """The window a start opens for (weights, MTP head, projector), in
+    MiB each, with that many slots sharing it: each slot past the first
+    takes its SLOT_MIB off the card first."""
+    return fam_context(fam, max(0, vram_mib - SLOT_MIB * (slots - 1)),
+                       *files_mib)
+
+
 def gpu_mib(fam, quant, nbytes):
     """MiB of a weights file that ends up on the GPU: all of it, except
     what the family keeps in system RAM (E4B's per-layer embeddings)."""
@@ -1689,10 +1293,24 @@ def parts_of(path):
     return ["%s-%05d-of-%05d.gguf" % (stem, i, n) for i in range(1, n + 1)]
 
 
+def has_bytes(path):
+    """Whether a model file is there. An empty one is not: it is what a
+    failed download or a full disk leaves, and nothing loads it."""
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
 def weights_bytes(path):
     """Bytes of the weights at path, all parts together. OSError when
     a part is missing."""
     return sum(os.path.getsize(p) for p in parts_of(path))
+
+
+def file_mib(path):
+    """A head's or a projector's MiB, 0 when there is none."""
+    return mib(os.path.getsize(path)) if path and has_bytes(path) else 0
 
 
 def quant_of(fam, filename):
@@ -1724,26 +1342,15 @@ def _combos(family_id):
             for p in list(fam["mmproj"]) + [None]]
 
 
-# Preference among configurations that all clear the bar. Higher is
-# better in every field, compared left to right.
+# Preference among configurations that all clear the bar, compared left
+# to right, higher better:
 #
-# The order is the repo's own reasoning, not a guess:
-#
-#  1. has MTP        The multi-token-prediction head is the single
-#                    biggest generation speedup this architecture has
-#                    (1.5-2x). A better quant that gives it up is a
-#                    better model that answers more slowly, and for
-#                    agentic coding that trade is not worth making.
-#  2. quant rank     Below IQ4-class this model gets noticeably weaker
-#                    at tool-calling, which is most of what Cursor
-#                    asks it to do. See MIN_QUALITY below.
-#  3. MTP precision  q8_0 head over q4_0. A real but small effect on
-#                    draft acceptance -- worth less than either of the
-#                    two above.
-#  4. vision         Ranked below all of it. Nobody points Cursor at a
-#                    vision tower; it is a bonus, not the job.
-#  5. context        Tie-break. Everything here already cleared the
-#                    bar, so more is nice rather than necessary.
+#  1. has MTP        1.5-2x the generation speed, worth more to an agent
+#                    than a better quant.
+#  2. quant rank     Tool calls get weaker as it falls.
+#  3. MTP precision  A small effect on draft acceptance.
+#  4. vision         A bonus, not the job.
+#  5. context        Tie-break: all of these cleared the bar.
 def _score(fam, quant_idx, mtp_id, mmproj_id, ctx):
     n = len(fam["quants"])
     return (
@@ -1770,21 +1377,10 @@ def _flagged(plan, fam):
     return plan
 
 
-def plan_for(vram_mib, family_id, quant=None, quality_floor=True):
-    """Best configuration of one family on this card, or None.
-
-    Searches every (quant x MTP x vision) combination rather than
-    walking a fixed order, then ranks the ones that fit by _score.
-    An ordered walk cannot express this: the first arrangement that
-    happened to clear the bar won, which is how "drop MTP to afford a
-    bigger quant" kept winning on a 32 GB card -- the exact opposite
-    of what this repo concluded by hand.
-    """
+def _configs(vram_mib, family_id, quant=None):
+    """(quant's index, plan) for every (quant x MTP x vision) of a
+    family that loads on this card, or of one quant of it."""
     fam = MODELS[family_id]
-    floor = fam.get("min_quality", len(fam["quants"]) - 1) if quality_floor         else len(fam["quants"]) - 1
-
-    best, best_key = None, None
-    roomiest = None
     for idx, (q, qbytes) in enumerate(fam["quants"]):
         if quant and q != quant:
             continue
@@ -1793,41 +1389,49 @@ def plan_for(vram_mib, family_id, quant=None, quality_floor=True):
             mm_mib = mib(fam["mmproj"][mmproj_id].bytes) if mmproj_id else 0
             ctx = fam_context(fam, vram_mib, gpu_mib(fam, q, qbytes),
                               mtp_mib, mm_mib)
-            if ctx == 0:
-                continue
-            plan = {
-                "family": family_id, "quant": q, "quant_bytes": qbytes,
-                "mtp": mtp_id, "mmproj": mmproj_id, "ctx": ctx,
-            }
-            # Anything that loads at all, for the caller that pinned a
-            # quant and just wants to know what it would get.
-            if roomiest is None or ctx > roomiest["ctx"]:
-                roomiest = plan
-            if idx > floor or ctx < MIN_CTX:
-                continue
-            key = _score(fam, idx, mtp_id, mmproj_id, ctx)
-            if best_key is None or key > best_key:
-                best, best_key = plan, key
+            if ctx:
+                yield idx, {"family": family_id, "quant": q,
+                            "quant_bytes": qbytes, "mtp": mtp_id,
+                            "mmproj": mmproj_id, "ctx": ctx}
 
+
+def plan_for(vram_mib, family_id, quant=None, quality_floor=True):
+    """Best configuration of one family on this card, or None.
+
+    Every combination that clears the bar is ranked by _score. Walking
+    them in a fixed order cannot express the trade: the first to clear
+    the bar won, which dropped the MTP head to afford a bigger quant.
+
+    The quality floor is for a quant kiln picks. One that was named is
+    ranked like any other, and _flagged says it is below the floor.
+    """
+    fam = MODELS[family_id]
+    floor = len(fam["quants"]) - 1
+    if quality_floor and not quant:
+        floor = fam.get("min_quality", floor)
+
+    best, best_key = None, None
+    for idx, plan in _configs(vram_mib, family_id, quant):
+        if idx > floor or plan["ctx"] < MIN_CTX:
+            continue
+        key = _score(fam, idx, plan["mtp"], plan["mmproj"], plan["ctx"])
+        if best_key is None or key > best_key:
+            best, best_key = plan, key
     if best:
         return _flagged(best, fam)
-    if quant and roomiest:
-        # Pinned: report what that choice actually yields, even if it
-        # is under the bar. Refusing to answer would be less useful.
-        return _flagged(roomiest, fam)
-    return None
+    # Named: what that choice yields, even under the bar.
+    return _roomiest(vram_mib, [family_id], quant) if quant else None
 
 
-def _roomiest(vram_mib, family_ids):
-    """The configuration with the largest window across the quants of
-    these families, under the bar or not, or None if nothing loads."""
-    roomiest = None
+def _roomiest(vram_mib, family_ids, quant=None):
+    """The configuration of these families with the largest window,
+    under the bar or not, or None if nothing loads."""
+    best = None
     for fam_id in family_ids:
-        for quant, _ in MODELS[fam_id]["quants"]:
-            plan = plan_for(vram_mib, fam_id, quant=quant)
-            if plan and (roomiest is None or plan["ctx"] > roomiest["ctx"]):
-                roomiest = plan
-    return roomiest
+        for _, plan in _configs(vram_mib, fam_id, quant):
+            if best is None or plan["ctx"] > best["ctx"]:
+                best = plan
+    return best and _flagged(best, MODELS[best["family"]])
 
 
 def recommend(vram_mib, family=None, quant=None, order=None):
@@ -1843,8 +1447,6 @@ def recommend(vram_mib, family=None, quant=None, order=None):
         # would not be the one that was asked for.
         if not plan and not quant:
             plan = _roomiest(vram_mib, [family])
-        if plan:
-            plan["forced"] = True
         return plan
 
     # Qwen4 only where it clears the bar at its own quality floor, so a
@@ -2090,16 +1692,13 @@ def cmd_size_model(args):
         return 1
     vram = args.vram if args.vram else detect_gpu()[0]
     weights = gpu_mib(fam, quant_of(fam, base), nbytes)
-    mtp_mib = mib(os.path.getsize(args.mtp)) if args.mtp and os.path.isfile(args.mtp) else 0
-    mm_mib = mib(os.path.getsize(args.mmproj)) if args.mmproj and os.path.isfile(args.mmproj) else 0
+    files = weights, file_mib(args.mtp), file_mib(args.mmproj)
 
-    # The window with one slot, which is what says how many slots there
-    # is room for, and the window this start opens: each slot past the
-    # first takes its SLOT_MIB off the card first.
-    whole = fam_context(fam, vram, weights, mtp_mib, mm_mib)
+    # The window with one slot says how many slots there is room for;
+    # ctx is the window this start opens with them.
+    whole = window(fam, vram, files)
     slots = slots_open(whole)
-    ctx = whole if slots == 1 else fam_context(
-        fam, max(0, vram - SLOT_MIB * (slots - 1)), weights, mtp_mib, mm_mib)
+    ctx = whole if slots == 1 else window(fam, vram, files, slots)
 
     rows = [
         ("PROBED", 1 if vram else 0),
@@ -2219,7 +1818,9 @@ def llama_build(exe):
     try:
         proc = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True,
-                              errors="replace", timeout=20)
+                              errors="replace", timeout=20,
+                              creationflags=getattr(
+                                  subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return 0
     out = proc.stdout + proc.stderr
@@ -2236,7 +1837,7 @@ def installed_quants(fam_id, models_dir):
     """Complete quants in the same preference order as kiln start."""
     fam = MODELS[fam_id]
     return (q for q, _ in fam["quants"]
-            if all(os.path.isfile(os.path.join(models_dir, f))
+            if all(has_bytes(os.path.join(models_dir, f))
                    for f in weights_files(fam, q)))
 
 

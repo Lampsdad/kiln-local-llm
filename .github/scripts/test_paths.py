@@ -128,6 +128,7 @@ class Entry(unittest.TestCase):
     # name: (args, extra env, exit code, a line of what it prints)
     CASES = {
         "hardware": (["--variant", "base"], {}, 0, "V_ID=base"),
+        "board": (["quants"], {}, 0, ""),
         "download": (["unix"], {"V_ID": "base", "V_QUANTS": "Q8_0",
                                 "QUANT": "NOPE"}, 1, "has no NOPE quant"),
         "tools": (["rm", "unix"], {}, 1, "usage: ./kiln.sh rm VARIANT"),
@@ -199,7 +200,7 @@ class Forwarders(unittest.TestCase):
     # them: bench and kiln tui import them from kiln/. Later features
     # likewise never had a scripts/ entry point.
     NAMES = sorted(n for n in entry.MODULES
-                   if n not in ("sweep", "fidelity", "gguf", "judge",
+                   if n not in ("board", "sweep", "fidelity", "gguf", "judge",
                                 "doctor", "optimize", "switch",
                                 "community"))
 

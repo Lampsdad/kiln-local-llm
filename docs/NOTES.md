@@ -46,6 +46,12 @@ probe still lands on 114688 for this card.
 `34,816 bytes/token` is `16 cached layers × 4 KV heads × 256 head-dim × 2
 (K+V) = 32,768 elements`, at q8_0's 34 bytes per 32-element block.
 
+**Why the bar is 96K** (`KILN_MIN_CTX`). It is the value that reproduces
+the setup chosen by hand on the 32 GB card: `UD-Q5_K_XL` with the q8_0
+MTP head and vision, at 112K. At 64K, `UD-Q6_K_XL` wins with the small
+head, no vision and 64K: a better model that is worse at the job. At
+128K nothing of the 27B fits 32 GB.
+
 ## Model variants
 
 `MODELS` in `kiln/core/hardware.py` is the only place that knows what a
@@ -233,8 +239,9 @@ prefill speed against the 96K bar on 32 GB: 512 leaves 80K, 384 leaves
 1,272 t/s at 256 / 384 / 512. The cross-check was `kiln start` at the
 144K the formula allows, with the BF16 projector. The whole card sat at
 29,367 of 32,607 MiB, desktop included, and 29,895 after a 123K-token
-prompt. Only IQ4_NL was loaded. The Q8_0 numbers are the same
-arithmetic.
+prompt. Only IQ4_NL was loaded: 16,330 MiB of its 16,811 MiB file went
+to the GPU, and nvidia-smi showed 350 to 600 MiB more than llama.cpp's
+own total. The Q8_0 numbers are the same arithmetic.
 
 Gemma's flash-attention scratch (one global layer's K and V at f16) is
 not counted, because none showed up. Fitting the grid to compute =
@@ -497,11 +504,47 @@ file calls itself a DFlash2 drafter, so kiln asks for that.
 **Sizing.** 13 of the 52 layers are global, 2 KV heads of 128, so the
 cache is 7,072 B a token at q8_0, and measured exactly that. The
 compute buffer grows by 3,072 B a token at ubatch 1024, which the
-family pins. The drafter keeps no cache that grows. The token embedding
-(721 MiB) stays in system RAM. The measurements are in
-`kiln/core/hardware.py`, above the entry. On the 5090 the 960K plan
-loaded at a 28,706 MiB delta, and the card read 30,738 MiB after a
-921K-token prompt, with the desktop's 1.6 to 1.9 GB in that.
+family pins (it was not measured at another). The token embedding
+(202,048 x 6,656 at `Q4_K`, 721 MiB) stays in system RAM. On the 5090
+at b13489 (CUDA 13.5, WSL), ubatch 1024, q8_0 cache, MiB:
+
+| Context | Extras | Weights | Global KV | Window KV | Compute | nvidia-smi delta |
+|---|---|---|---|---|---|---|
+| 65,536 | — | 14,226 | 442 | 62 | 446 | 15,747 |
+| 262,144 | — | 14,226 | 1,768 | 62 | 884 | 17,511 |
+| 1,048,576 | — | 14,226 | 7,072 | 62 | 3,188 | 25,119 |
+| 65,536 | drafter + vision | +1,784 | 442 | 62 + 60 | 932 | 20,449 |
+| 262,144 | drafter + vision | +1,784 | 1,768 | 62 + 60 | 932 | 21,767 |
+| 1,048,576 | drafter + vision | +1,784 | 7,072 | 62 + 60 | 3,188 | 29,337 |
+
+The compute buffer is 116 MiB + 3,072 B a token from 262K up; at 65K
+something else sets its floor. The drafter reads the target's hidden
+states and keeps only its own 5 layers' window, 60 MiB in f16. It shares
+the target's compute buffer (#34202) and raises its floor to 932 MiB,
+under what the target takes from about 280K on, so `draft_ctx_bytes` is
+0. With the projector too (its 1,587 MiB file and a 262 MiB compute
+buffer), a load came to about 520 MiB more than those parts, at every
+context, which the slack in `COMPUTE_BUF_MIB` covers.
+
+The 960K plan (983,040) with both loaded at a 28,706 MiB delta, 29,980
+for the whole card, and sat at 30,444 after a 239K-token prompt. Tool
+calls (one, two in a turn, and `tool_choice` required) and vision passed
+on it. Through `kiln start` the card read 30,738 MiB after a 921K-token
+prompt (read at 1,514 t/s), with the desktop's 1.6 to 1.9 GB in that.
+Both prompts had a password hidden in them, which it found. 24 GB gets
+268K by the same arithmetic, which was not loaded.
+
+**Speed.** On a write-this-function prompt, 1,500 tokens out, three runs
+each: 85.6 to 85.8 t/s without the drafter, 170 to 186 with it, and 165
+to 186 at the 960K plan. A tool-call turn ran 213 to 448 t/s. The
+drafter writes blocks of 16, hence n-max 15, Meta's setting. About 3.3
+of each block's 15 tokens are kept on code, which the log reports as a
+draft acceptance of 15%: for this drafter that is normal. Prefill ran
+4,213 t/s on a 48K prompt and 2,690 over the 239K one.
+
+**Minimum build.** b13489 is the release cut at the merge of #35153,
+which added this model's projector. The language model alone loads on
+older builds, as Muse Glimmer 1.0 does; nothing here was run on one.
 
 **A projector of any precision outranks none.** The planner scored a
 projector by its precision's name and knew only `f16`, `bf16` and
@@ -1176,7 +1219,7 @@ worth knowing:
 - `~/.cache/huggingface` holds ~180 GB from *other* research projects.
   `cleanup.bat` deliberately does not touch it.
 - The KL-divergence reference logits (`models/kld-base-qwen3.8.dat`)
-  produced by `kiln quality` (`quality.{bat,sh}`) are large. Delete them once you
+  produced by `kiln quality` are large. Delete them once you
   have settled on a quant.
 
 ## Superseded

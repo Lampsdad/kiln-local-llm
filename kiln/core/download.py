@@ -6,6 +6,10 @@ the machine present. Run by download.sh and download.bat:
                                     download.sh; QUANT= overrides
     download.py windows [VARIANT]   asks for the build and the quant
 
+    download.py unix --dry-run      list the files and their size, and
+                                    stop before anything changes
+    download.py unix --yes          no question at a terminal
+
 Exit 2 means the user chose to stop for lack of space.
 """
 import os
@@ -153,26 +157,36 @@ def at_terminal():
         return False
 
 
-def build_too_old(vid):
+def build_too_old(vid, preview=False, yes=False):
     """True, having said why, when the llama.cpp in llama-bin/ is older
     than this model needs and kiln update could not bring it up to date.
     kiln start would refuse it, so the download would only be wasted
-    disk. A build that is missing or cannot be read is let through:
-    kiln start says the rest."""
+    disk. A build that is missing or cannot be read is let through,
+    with a word when it cannot be read: kiln start says the rest. A
+    preview says what would happen and changes nothing."""
     need = int(kv("--variant", vid).get("V_MIN_BUILD") or 0)
     exe = os.path.join(ROOT, "llama-bin",
                        "llama-server.exe" if os.name == "nt" else "llama-server")
     if not need or not os.path.isfile(exe):
         return False
     have = int(kv("--build", exe).get("BUILD") or 0)
-    if not have or have >= need:
+    if not have:
+        say(" This model needs llama.cpp b%d or newer, and the build in llama-bin/" % need,
+            " could not be read, so kiln cannot check it. If kiln start refuses",
+            " the model, run kiln update.", "")
+        return False
+    if have >= need:
         return False
     say(" This model needs llama.cpp b%d or newer, and this one is b%d." % (need, have),
         " kiln update installs the newest build for every model, and keeps",
         " this one in llama-bin-b%d to go back to if one runs slower on it." % have, "")
-    # Asked only at a terminal. kiln tui runs this with stdin closed,
-    # once its download dialog has said the same.
-    if at_terminal() and ask(" Upgrade llama.cpp now? [Y/n] ").strip().lower().startswith("n"):
+    if preview:
+        say(" kiln get asks before it upgrades, and downloads nothing if the",
+            " upgrade fails.", "")
+        return False
+    # Asked only at a terminal, and not with --yes. kiln tui runs this
+    # with stdin closed, once its download dialog has said the same.
+    if not yes and at_terminal() and ask(" Upgrade llama.cpp now? [Y/n] ").strip().lower().startswith("n"):
         say("", " llama.cpp was left as it was, and nothing was downloaded.")
         return True
     # No stdin: update.bat ends on a pause, which would hold the
@@ -180,8 +194,15 @@ def build_too_old(vid):
     rc = subprocess.call(update_command(), stdin=subprocess.DEVNULL)
     if rc == 0:
         have = int(kv("--build", exe).get("BUILD") or 0)
-        if not have or have >= need:
-            say("", " llama.cpp is up to date. On to the download.", "")
+        if not have:
+            # The update says it worked, but nothing here can show that.
+            # kiln start reads the build again before it serves.
+            say("", " kiln update finished, but the build it installed could not be",
+                " read, so kiln cannot confirm it is b%d or newer. The download" % need,
+                " goes on. If kiln start refuses the model, run kiln update again.", "")
+            return False
+        if have >= need:
+            say("", " llama.cpp is now b%d. On to the download." % have, "")
             return False
         say("", " The newest llama.cpp is b%d, still older than b%d. Nothing was" % (have, need),
             " downloaded. Try again once llama.cpp has published a newer build.")
@@ -197,9 +218,16 @@ def fetch_unix(repo, name, local=""):
     (unsloth's mmproj-F16.gguf, for Qwen and for Gemma) both fit in
     models/: it downloads aside, then moves into place."""
     local = local or name
-    if os.path.isfile(os.path.join("models", local)):
-        print("[OK] already present: %s" % local)
-        return 0
+    path = os.path.join("models", local)
+    if os.path.isfile(path):
+        if os.path.getsize(path):
+            print("[OK] already present: %s" % local)
+            return 0
+        # An empty file is what an interrupted copy or a full disk can
+        # leave. It holds nothing to lose, and kept, it would be skipped
+        # here and refused by llama-server.
+        print("[*] models/%s is empty; replacing it." % local)
+        os.remove(path)
     print("[*] Downloading %s from %s ..." % (name, repo))
     rc = subprocess.run([PY, "-", repo, name, local], input=FETCH,
                         universal_newlines=True).returncode
@@ -207,15 +235,79 @@ def fetch_unix(repo, name, local=""):
     return 128 - rc if rc < 0 else rc
 
 
-def unix():
-    env = os.environ
+def gb(n):
+    return "%.1f GB" % (n / 1e9)
+
+
+def left_to_get(vid, quant, files, plan, shared=None):
+    """(lines to print, bytes): what is still to download, excluding
+    complete files. The registry gives a single total for split weights,
+    so subtract parts on disk."""
+    from kiln.core import hardware
+    fam = hardware.MODELS[vid]
+    extras = {x.local: x.bytes for field in ("mtp_heads", "mmproj")
+              for x in fam[field].values()}
+    out = []
+
+    def row(names, total):
+        existing = 0
+        missing = []
+        for name in names:
+            path = os.path.join("models", name)
+            if not os.path.isfile(path):
+                missing.append(name)
+                continue
+            size = os.path.getsize(path)
+            if size:
+                existing += size
+            else:
+                missing.append(name + "  (empty in models/, downloaded again)")
+        if not missing:
+            out.append("   %12s  %s  (already in models/, skipped)" % (gb(total), names[-1]))
+            return 0
+        remaining = total - existing if existing < total else total
+        out.append("   %12s  %s" % (gb(remaining), ("\n" + " " * 17).join(missing)))
+        return remaining
+
+    need = row(files, dict(fam["quants"])[quant])
+    for kind in ("MMPROJ", "MTP"):
+        if plan.get("REC_%s_FILE" % kind):
+            name = plan.get("REC_%s_LOCAL" % kind) or plan["REC_%s_FILE" % kind]
+            if shared is not None:
+                if name in shared:
+                    out.append("   Already counted with the first build: " + name)
+                    continue
+                shared.add(name)
+            need += row([name], extras[name])
+    return out, need
+
+
+def show_plan(vid, quant, files, plan, shared=None):
+    """Print what is left to download and the room for it; the bytes."""
+    rows, need = left_to_get(vid, quant, files, plan, shared)
+    say(" Files:", *rows)
+    print(" To download: ~%s (%s bytes)" % (gb(need), "{:,}".format(need)))
+    try:
+        free = shutil.disk_usage(".").free
+        print(" Free here  : %s" % gb(free))
+        if free < need:
+            say(" [WARN] not enough free space for this download.",
+                "        kiln clean reclaims space from superseded files.")
+    except OSError:
+        pass
+    return need
+
+
+def unix(preview=False, yes=False, shared=None, env=None):
+    if env is None:
+        env = os.environ
     vid, quants = env["V_ID"], env.get("V_QUANTS", "")
     plan = dict.fromkeys(SIDE + ("REC_QUANT", "REC_TOTAL_GB", "TIER_LABEL", "GPU_NAME"), "")
     plan.update(REC_CTX="0", REC_BELOW_MIN="0", REC_BELOW_QUALITY="0", VRAM_MIB="0", PROBED="0")
     # An explicit QUANT pins the plan to that file; otherwise the card
     # chooses. Either way the same call resolves which MTP head and
     # which mmproj precision fit alongside it.
-    if build_too_old(vid):
+    if build_too_old(vid, preview, yes):
         return 1
     quant = env.get("QUANT", "")
     # A quant this model does not have would fetch a file that is not
@@ -261,6 +353,24 @@ def unix():
     if plan["REC_BELOW_QUALITY"] == "1":
         say("", " NOTE: a low-bit quant, below the quality floor; expect weaker output.")
     say(RULE, "")
+
+    # Shown before anything is installed or fetched, for a metered
+    # connection. Only someone at a terminal is asked; kiln tui asks in
+    # its own dialog and runs this with stdin closed, and a script has
+    # nobody to ask.
+    need = show_plan(vid, quant, files, plan, shared)
+    print()
+    if preview:
+        say(" A preview: nothing was downloaded. To download these:",
+            "   %s./kiln.sh get %s" % ("QUANT=%s " % env["QUANT"] if env.get("QUANT") else "",
+                                      vid))
+        return 0
+    if not need:
+        return 0
+    if not yes and at_terminal() and \
+            ask(" Download ~%s now? [Y/n] " % gb(need)).strip().lower().startswith("n"):
+        say("", " Nothing was downloaded.")
+        return 1
 
     # Fedora and Debian refuse a plain pip install into the system
     # interpreter (PEP 668). Use huggingface_hub if it is already
@@ -406,16 +516,10 @@ def space_ok(total_gb):
 
 
 def fetch_windows(repo, target, local=""):
-    local = local or target
-    if os.path.exists(os.path.join("models", local)):
-        print(" [OK] already present: %s" % local)
-        return True
-    say("", " [*] Downloading %s from %s ..." % (target, repo))
-    return subprocess.run([PY, "-", repo, target, local], input=FETCH,
-                          universal_newlines=True).returncode == 0
+    return fetch_unix(repo, target, local) == 0
 
 
-def windows(want):
+def windows(want, preview=False, shared=None):
     # The recommendation comes first, so the menus can mark it.
     plan = dict(PROBED="0", VRAM_MIB="0", TIER_LABEL="", REC_FAMILY="", REC_QUANT="")
     plan.update(kv("--recommend"))
@@ -451,7 +555,7 @@ def windows(want):
         return 1
     vid = v["V_ID"]
     say("", RULE, " Download: %s" % v["V_LABEL"], " Source: %s" % v["V_REPO"], RULE, "")
-    if build_too_old(vid):
+    if build_too_old(vid, preview):
         return 1
 
     # The draft model's name, for a family whose one is no MTP head.
@@ -493,7 +597,16 @@ def windows(want):
         say("", " NOTE: a low-bit quant, below the quality floor; expect weaker output.")
     print()
 
-    ok = space_ok(plan["REC_TOTAL_GB"])
+    # Every file of the quant, part 1 last.
+    files = lines("--files", vid, "--quant", quant) or [file]
+    if preview:
+        show_plan(vid, quant, files, plan, shared)
+        say(" Preview only. Nothing was downloaded.")
+        return 0
+
+    # Room for what is left, not for the files that are here already.
+    need = left_to_get(vid, quant, files, plan)[1]
+    ok = not need or space_ok("%.1f" % (need / 1e9))
     print()
     if not ok:
         say(" WARNING: not enough free space. Run: kiln clean", "")
@@ -508,10 +621,8 @@ def windows(want):
     if not os.path.exists("models"):
         os.mkdir("models")
 
-    # Each file of the quant, part 1 last, stopping at the first failure.
-    files = lines("--files", vid, "--quant", quant)
-    ok = all(fetch_windows(v["V_REPO"], f) for f in files) if files else \
-        fetch_windows(v["V_REPO"], file)
+    # Stopping at the first failure.
+    ok = all(fetch_windows(v["V_REPO"], f) for f in files)
     for kind in ("MMPROJ", "MTP"):
         if ok and plan.get("REC_%s_FILE" % kind):
             ok = fetch_windows(*(plan.get("REC_%s_%s" % (kind, k), "") for k in ("REPO", "FILE", "LOCAL")))
@@ -528,12 +639,55 @@ def windows(want):
     return 0
 
 
+WINDOWS_HELP = """\
+ Usage:  kiln get [VARIANT|both] [--dry-run] [--yes]
+
+ Downloads a model's weights into models\\, with its MTP head or
+ drafter and its vision projector when the GPU has room for them.
+ With no VARIANT it asks which build, marking the one this GPU is
+ sized for. Before anything is fetched it lists the files, their size
+ and the free space, and the quant menu is the last chance to stop.
+ A model that needs a newer llama.cpp asks to upgrade it first.
+
+ --dry-run shows the files and size without upgrading or downloading.
+ --yes takes every default without asking."""
+
+
 def main(argv):
     sys.stdout.reconfigure(line_buffering=True)
     try:
         if argv[1:2] == ["windows"]:
-            return windows(argv[2] if len(argv) > 2 else "")
-        return unix()
+            args = [a for a in argv[2:] if a]
+            preview = any(a.lower() == "--dry-run" for a in args)
+            names = [a for a in args if a.lower() != "--dry-run"]
+            if len(names) > 1:
+                print(WINDOWS_HELP)
+                return 1
+            want = names[0] if names else ""
+            if want in ("-h", "--help", "/?", "help"):
+                print(WINDOWS_HELP)
+                return 0
+            if preview and want.lower() == "both":
+                shared = set()
+                return windows("base", True, shared) or windows("ablit", True, shared)
+            return windows(want, preview)
+        flags = argv[2:]
+        if flags == ["--dry-run", "both"]:
+            shared = set()
+            for variant in ("base", "ablit"):
+                env = kv("--variant", variant)
+                if not env.get("V_ID"):
+                    return 1
+                env["QUANT"] = os.environ.get("QUANT", "")
+                if unix(preview=True, shared=shared, env=env):
+                    return 1
+            return 0
+        bad = [a for a in flags if a not in ("--dry-run", "--yes")]
+        if bad:
+            print("kiln get: unknown option '%s' (use --dry-run or --yes)" % bad[0],
+                  file=sys.stderr)
+            return 1
+        return unix(preview="--dry-run" in flags, yes="--yes" in flags)
     except KeyboardInterrupt:
         return 130
 

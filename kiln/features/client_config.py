@@ -5,8 +5,8 @@ WSL machine, and the command line around it.
 Each function that takes cli is handed the client's own module
 (opencode or pi_agent), which supplies its names and messages (NAME,
 COMMAND, KEY, PROVIDER_ID, WHAT, CONFIG_HELP, NO_KEY, NOT_INSTALLED,
-CLOSING, AFTER_REMOVE, side_note) and its config_path, load_config,
-provider_block, put and take_out.
+CLOSING, AFTER_REMOVE, side_note) and its config_path, config_paths,
+load_config, provider_block, put and take_out.
 """
 import argparse
 import json
@@ -16,7 +16,7 @@ import shutil
 import stat
 import sys
 
-from kiln.core import features, plan, platform, server, util
+from kiln.core import config, features, plan, platform, server, util
 
 
 def key_path(side=None):
@@ -107,10 +107,12 @@ def strip_jsonc(text):
     return _scan(_scan(text, _drop_comment), _drop_trailing_comma)
 
 
-def load_config(path, fresh, key):
+def load_config(path, fresh, key=None,
+                fix=" Fix it, or point --config at another file."):
     """(config dict, raw text or None when the file does not exist).
-    fresh is what a missing or empty file reads as; key is where the
-    client keeps its providers, which must be an object if present."""
+    fresh is what a missing or empty file reads as. key, where the
+    client keeps its providers, say, must be an object if present. fix
+    ends the message for a file that is not JSON."""
     if not os.path.isfile(path):
         if os.path.exists(path):
             raise util.Refused("%s exists but is not a file" % path)
@@ -125,12 +127,11 @@ def load_config(path, fresh, key):
     try:
         doc = json.loads(strip_jsonc(raw))
     except ValueError as e:
-        raise util.Refused("cannot parse %s (%s). Fix it, or point --config at"
-                           " another file." % (path, e)) from None
+        raise util.Refused("cannot parse %s (%s).%s"
+                           % (path, e, fix)) from None
     if not isinstance(doc, dict):
         raise util.Refused("%s does not hold a JSON object" % path)
-    providers = doc.get(key)
-    if providers is not None and not isinstance(providers, dict):
+    if key and not isinstance(doc.get(key), (dict, type(None))):
         raise util.Refused("\"%s\" in %s is not an object; kiln will not"
                            " overwrite it" % (key, path))
     return doc, raw
@@ -212,15 +213,90 @@ def save_config(path, doc, raw, private=False):
 
 
 # ---------------------------------------------------------------
+#  The default model a connection displaced
+# ---------------------------------------------------------------
+
+def displaced_path(path):
+    """Where the default model kiln took over is kept: beside the file
+    that held it, through a dotfiles symlink, as the backup is."""
+    return os.path.realpath(path) + ".kiln.model"
+
+
+def read_displaced(path, keys):
+    """What keep_displaced kept: {} when an older kiln connected and kept
+    nothing, None when the record is damaged."""
+    try:
+        with open(displaced_path(path), encoding="utf-8") as fh:
+            kept = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return kept if isinstance(kept, dict) and set(kept) <= set(keys) else None
+
+
+def keep_displaced(path, doc, keys):
+    """Remember what doc has in keys, which kiln is about to replace. A
+    damaged record is set aside rather than written over."""
+    real = displaced_path(path)
+    try:
+        if read_displaced(path, keys) is None:
+            os.replace(real, real + ".damaged")
+        config.write({k: doc[k] for k in keys if k in doc}, real)
+    except OSError as e:
+        raise util.Refused("cannot write %s (%s)" % (real, e)) from None
+
+
+def give_back(path, doc, keys, is_kilns, notes):
+    """Put back in doc what kiln displaced, if kiln's default, which
+    is_kilns(dict) tells, is still the one selected: one picked by hand
+    since then stays. With nothing kept, or a damaged record, kiln's is
+    only taken out. Returns True when doc changed."""
+    if not is_kilns(doc):
+        return False
+    kept = read_displaced(path, keys)
+    if kept is None:
+        notes.append("%s is damaged, so the default model it kept was not"
+                     " put back. kiln left that file there."
+                     % displaced_path(path))
+    if not kept or is_kilns(kept):
+        kept = {}
+    for k in keys:
+        if k in kept:
+            doc[k] = kept[k]
+        else:
+            doc.pop(k, None)
+    return True
+
+
+def forget_displaced(path, keys, notes):
+    """Take the record away once the config is without kiln. A damaged
+    one stays: it may be all there is of the user's default."""
+    if read_displaced(path, keys) is None:
+        return
+    try:
+        os.remove(displaced_path(path))
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        notes.append("cannot remove %s (%s)" % (displaced_path(path), e))
+
+
+# ---------------------------------------------------------------
 #  One config
 # ---------------------------------------------------------------
+
+def has_provider(cli, path):
+    """Whether the config at path has a kiln provider."""
+    return cli.PROVIDER_ID in (cli.load_config(path)[0].get(cli.KEY) or {})
+
 
 def follow_config(cli, side, url, local, alias, notes):
     """What kiln start does on side: rewrite the kiln provider for the
     server now running, and start the client on alias. A config with no
     kiln provider is left alone. Returns the path written, or ""."""
     path = cli.config_path(None, side)
-    if cli.PROVIDER_ID not in (cli.load_config(path)[0].get(cli.KEY) or {}):
+    if not has_provider(cli, path):
         return ""
     cli.put(path, cli.provider_block(url, local, side), alias, notes)
     return path
@@ -255,35 +331,55 @@ def also(cli, fn):
 #  Commands
 # ---------------------------------------------------------------
 
-def remove_from(cli, side, path):
-    notes = []
-    if cli.take_out(path, notes):
+def remove_from(cli, side, override=None):
+    """Take kiln out of every config side's client reads: kiln wrote the
+    one it read first, and another may have come before it since. One
+    that cannot be read does not keep kiln in the rest."""
+    found, unread = False, []
+    paths = cli.config_paths(override, side)
+    for path in paths:
+        notes = []
+        try:
+            if not cli.take_out(path, notes):
+                continue
+        except util.Refused as e:
+            unread.append(e)
+            continue
+        found = True
         print("\n Removed the kiln provider from %s" % shown(side, path))
         for n in notes:
             print(" note: " + n)
-        if cli.AFTER_REMOVE:
-            print(cli.AFTER_REMOVE)
-        print()
-    else:
-        print("\n %s has no kiln provider in %s\n"
-              % (cli.NAME, shown(side, path)))
+    if unread and not found:
+        raise unread[0]
+    if not found:
+        print("\n %s has no kiln provider in %s"
+              % (cli.NAME, shown(side, paths[0])))
+    elif cli.AFTER_REMOVE:
+        print(cli.AFTER_REMOVE)
+    print()
+    for e in unread:
+        print("kiln: %s" % e, file=sys.stderr)
+    return 1 if unread else 0
 
 
 def cmd_remove(cli, override):
-    side = platform.here()
-    remove_from(cli, side, cli.config_path(override, side))
-    return 0 if override else also(cli, lambda s, p: remove_from(cli, s, p))
+    status = [remove_from(cli, platform.here(), override)]
+    if not override:
+        status.append(also(cli, lambda side, path: status.append(
+            remove_from(cli, side))))
+    return max(status)
 
 
 def write_to(cli, side, path, url, live, local, notes):
     block = cli.provider_block(url, local, side)
     alias = plan.served_alias(live)
-    backup = cli.put(path, block, alias, notes)
+    backup, visible = cli.put(path, block, alias, notes)
     if cli.side_note and side.env == "windows":
         note = cli.side_note(side)
         if note:
             notes.append(note)
-    report(cli, side, path, url, live, local, backup, alias, notes)
+    report(cli, side, path, url, live, local, backup, alias if visible else "", notes)
+    return visible
 
 
 def cmd_write(cli, override, url, dry):
@@ -315,13 +411,14 @@ def cmd_write(cli, override, url, dry):
 
     if cli.NOT_INSTALLED and not shutil.which(cli.COMMAND):
         notes.append(cli.NOT_INSTALLED)
-    write_to(cli, side, cli.config_path(override, side), url, live, local, notes)
+    visible = write_to(cli, side, cli.config_path(override, side), url, live, local, notes)
     status = 0
     if not (override or pinned):
         status = also(cli, lambda s, p: write_to(cli, s, p,
                                                 server.windows_url(),
                                                 live, local, []))
-    closing(cli, local, plan.served_alias(live))
+    if visible:
+        closing(cli, local, plan.served_alias(live))
     return status
 
 
@@ -411,16 +508,19 @@ BOARD_WIRED = {"sh": re.compile(rb'"kiln"[ \t\v\f\r]*:'),
                "bat": re.compile(rb'"kiln" *:')}
 
 
-def board_unwired(command, cfg, front):
-    """The status board's test: command is on PATH, and its config cfg
-    (None when there is none) names no kiln provider."""
-    if not shutil.which(command):
-        return False
+def next_hint(cli, front):
+    """The status board's hint: the client is on PATH, and its config, if
+    it has one, names no kiln provider."""
+    if not shutil.which(cli.COMMAND):
+        return None
     try:
-        with open(cfg, "rb") as fh:
-            return not BOARD_WIRED[front].search(fh.read())
-    except (OSError, TypeError):    # no config, or none readable
-        return True
+        with open(cli.config_path(None), "rb") as fh:
+            if BOARD_WIRED[front].search(fh.read()):
+                return None
+    except (OSError, util.Refused):    # no config, or none readable
+        pass
+    return {"verb": cli.COMMAND,
+            "text": "connect %s (installed here)" % cli.NAME}
 
 
 FEATURE = features.Feature(

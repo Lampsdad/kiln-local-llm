@@ -28,8 +28,10 @@ CF_EXE_WINDOWS = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
 CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
 # Why the last start got no tunnel, in words; each start clears it.
 TUNNEL_ERROR = os.path.join(ROOT, ".kiln", "tunnel-error")
-TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
-                    re.I)
+# Not api.trycloudflare.com: cloudflared names that when it could not
+# reach it to ask for a tunnel.
+TUNNEL = re.compile(r"https://(?!api\.)[-a-z0-9]+(?:\.[-a-z0-9]+)*"
+                    r"\.trycloudflare\.com", re.I)
 
 
 def installed(plat):
@@ -38,20 +40,23 @@ def installed(plat):
     return shutil.which("cloudflared") is not None
 
 
+def log_url(name):
+    """(the last quick-tunnel address in cloudflared's log NAME, or "",
+    and when the log was written)."""
+    path = os.path.join(ROOT, name)
+    try:
+        mtime = os.path.getmtime(path)
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            hits = TUNNEL.findall(fh.read())
+    except OSError:
+        return "", -1.0
+    return (hits or [""])[-1], mtime
+
+
 def tunnel_url():
     """The newest quick-tunnel address any cloudflared log mentions."""
-    found, newest = "", -1.0
-    for name in CF_LOGS:
-        path = os.path.join(ROOT, name)
-        try:
-            mtime = os.path.getmtime(path)
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                hits = TUNNEL.findall(fh.read())
-        except OSError:
-            continue
-        if hits and mtime > newest:
-            found, newest = hits[-1], mtime
-    return found
+    return max((log_url(name) for name in CF_LOGS),
+               key=lambda found: (bool(found[0]), found[1]))[0]
 
 
 def slow_facts():
@@ -67,6 +72,8 @@ def board_row(ctx):
     if ctx.get("state") in ("ready", "loading") and ctx.get("running"):
         url = tunnel_url()
         out["url"] = url + "/v1" if url else ""
+    if ctx.get("state") == "stopped" and ctx.get("running"):
+        out["error"] = "still open with no server behind it (kiln stop)"
     if ctx.get("state") == "ready" and not out["url"]:
         try:
             with open(TUNNEL_ERROR, encoding="utf-8", errors="replace") as fh:

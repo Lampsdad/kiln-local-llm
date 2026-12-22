@@ -123,6 +123,27 @@ class Roots(Tree):
         self.assertTrue(self.root.startswith(top), roots)
         self.assertEqual(os.lstat(top).st_dev, os.lstat(a).st_dev)
 
+    @WALKS
+    def test_a_models_folder_that_is_a_symlink_is_followed(self):
+        # models/ can be a link to a folder on another disk: the top of
+        # that disk is where the other names are, not the checkout's.
+        far = self.make("disk", "models")
+        a = self.file(far, "a.gguf")
+        os.symlink(far, os.path.join(self.root, "kiln", "far"))
+        seen = os.path.join(self.root, "kiln", "far", "a.gguf")
+        disk, real = os.path.join(self.root, "disk"), os.lstat
+
+        def two_disks(path, *args, **kw):
+            st = real(path, *args, **kw)
+            if (str(path) + "/").startswith(disk + "/") or path == seen:
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1)
+                                      + tuple(st)[3:])
+            return st
+        with mock.patch.object(links.os, "lstat", two_disks):
+            roots = links.search_roots([seen])
+        self.assertIn(disk, roots)
+        self.assertEqual(os.path.dirname(a), far)
+
     def test_a_home_on_another_disk_is_not_searched(self):
         a = self.file(self.models, "a.gguf")
         real = os.stat

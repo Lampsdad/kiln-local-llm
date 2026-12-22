@@ -31,7 +31,9 @@ When a server answers, defaultProvider and defaultModel in pi's
 settings.json, beside models.json, are set to it, so a plain `pi`
 starts on it. After that, `kiln start` keeps both files in step: each
 start rewrites the kiln provider and the default for the model it
-serves. See clients.py.
+serves. See clients.py. The default a connection displaces is kept
+beside settings.json, in settings.json.kiln.model, and --remove puts it
+back unless you have picked another since.
 
 WSL IS TWO MACHINES
 -------------------
@@ -66,7 +68,6 @@ Exit status is 0 on success and 1 when nothing was written because it
 would not have been safe to.
 """
 
-import json
 import os
 import re
 import shutil
@@ -256,6 +257,10 @@ def config_path(override, side=None):
     return os.path.join(agent_dir(side), "models.json")
 
 
+def config_paths(override, side=None):
+    return [config_path(override, side)]
+
+
 def load_config(path):
     """(config dict, raw text or None when the file does not exist).
 
@@ -272,17 +277,15 @@ def settings_path(path):
 
 def load_settings(path):
     """(settings dict, raw text or None when the file does not exist)."""
-    if not os.path.isfile(path):
-        return {}, None
-    try:
-        with open(path, encoding="utf-8-sig") as fh:
-            raw = fh.read()
-        doc = json.loads(client_config.strip_jsonc(raw)) if raw.strip() else {}
-    except (OSError, ValueError) as e:
-        raise Refused("cannot read %s (%s)" % (path, e)) from None
-    if not isinstance(doc, dict):
-        raise Refused("%s does not hold a JSON object" % path)
-    return doc, raw
+    return client_config.load_config(path, {}, fix="")
+
+
+# Where settings.json names pi's default model, and whether it is kiln's.
+MODEL_KEYS = ("defaultProvider", "defaultModel")
+
+
+def on_kiln(doc):
+    return doc.get("defaultProvider") == PROVIDER_ID
 
 
 # ---------------------------------------------------------------
@@ -292,7 +295,7 @@ def load_settings(path):
 def put(path, block, alias, notes):
     """Make block the kiln provider in the models.json at path and, if
     alias is being served, the model pi starts on. Returns the backup
-    made, if any."""
+    path and whether the provider is visible."""
     doc, raw = load_config(path)
     # "providers": null is as good as absent.
     if doc.get("providers") is None:
@@ -303,17 +306,20 @@ def put(path, block, alias, notes):
         settings = settings_path(path)
         try:
             doc, raw = load_settings(settings)
+            if not on_kiln(doc):
+                client_config.keep_displaced(settings, doc, MODEL_KEYS)
             doc["defaultProvider"] = PROVIDER_ID
             doc["defaultModel"] = alias
             client_config.save_config(settings, doc, raw, private=True)
         except Refused as e:
             notes.append("pi's default model was not changed: %s" % e)
-    return backup
+    return backup, True
 
 
 def take_out(path, notes):
-    """Remove the kiln provider from the models.json at path, and a
-    default on it from settings.json. False when there was none."""
+    """Remove the kiln provider from the models.json at path and, while a
+    kiln model is the default in settings.json, put back the default it
+    displaced. False when there was no kiln provider."""
     doc, raw = load_config(path)
     providers = doc.get("providers")
     if not isinstance(providers, dict) or PROVIDER_ID not in providers:
@@ -324,10 +330,12 @@ def take_out(path, notes):
     settings = settings_path(path)
     try:
         doc, raw = load_settings(settings)
-        if doc.get("defaultProvider") == PROVIDER_ID:
-            del doc["defaultProvider"]
-            doc.pop("defaultModel", None)
+        if client_config.give_back(settings, doc, MODEL_KEYS, on_kiln, notes):
             client_config.save_config(settings, doc, raw, private=True)
+            if doc.get("defaultModel"):
+                notes.append("pi starts on %s/%s again."
+                             % (doc.get("defaultProvider"), doc["defaultModel"]))
+        client_config.forget_displaced(settings, MODEL_KEYS, notes)
     except Refused as e:
         notes.append("pi may still start on a kiln model: %s" % e)
     return True
@@ -386,19 +394,8 @@ def diagnose(ctx):
         ids, default)
 
 
-def board_config(front):
-    """models.json where the status board looks: PI_CODING_AGENT_DIR as
-    written, else ~/.pi/agent, as kiln.sh and kiln.bat found it."""
-    d = (os.environ.get("PI_CODING_AGENT_DIR")
-         or os.path.join(os.path.expanduser("~"), ".pi", "agent"))
-    return os.path.join(d, "models.json")
-
-
 def next_hint(ctx):
-    if client_config.board_unwired(COMMAND, board_config(ctx["front"]),
-                                   ctx["front"]):
-        return {"verb": COMMAND, "text": "connect pi (installed here)"}
-    return None
+    return client_config.next_hint(sys.modules[__name__], ctx["front"])
 
 
 FEATURE = features.Feature(

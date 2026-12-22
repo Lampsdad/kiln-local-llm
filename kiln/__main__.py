@@ -23,6 +23,7 @@ if not __package__:
     sys.path[0] = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MODULES = {
+    "board": "kiln.core.board",
     "hardware": "kiln.core.hardware",
     "download": "kiln.core.download",
     "tools": "kiln.core.tools",

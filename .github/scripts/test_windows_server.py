@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for how kiln finds and stops its llama-server on Windows:
 scripts/windows/kiln_server.ps1, behind `kiln stop`, start.bat, the
-benchmark and quality scripts, and control.processes(), behind kiln
+sweep script, and control.processes(), behind kiln
 tui's server row.
 
 What is worth pinning down is what it leaves alone. `taskkill /IM
@@ -66,20 +66,16 @@ class Wiring(unittest.TestCase):
     def test_kiln_stop_and_status_use_port_8080(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 -Stop\nif not errorlevel 1 set "HIT=1"')
-        self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 >nul 2>&1\nif not errorlevel 1 \(')
+        self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 >nul 2>&1\nif errorlevel 1 \(')
 
-    def test_benchmark_and_quality_free_only_kilns_server(self):
-        for f in ("benchmark.bat", "quality.bat"):
-            with self.subTest(f):
-                self.assertIn('"%~dp0kiln_server.ps1" -Port 8080 -Stop',
-                              read("scripts", "windows", f))
+    def test_bench_and_quality_free_only_kilns_server(self):
+        self.assertIn('"%~dp0kiln_server.ps1" -Port 8080 -Stop',
+                      read("scripts", "windows", "sweep.bat"))
 
     def test_nothing_sleeps_after_a_stop_that_waits(self):
         # kiln_server.ps1 and kiln_tunnel.ps1 wait for what they stopped
         # to exit, so a sleep after them only adds seconds to every run.
-        for f in ("benchmark.bat", "quality.bat"):
-            with self.subTest(f):
-                self.assertNotIn("timeout /t", read("scripts", "windows", f))
+        self.assertNotIn("timeout /t", read("scripts", "windows", "sweep.bat"))
         text = read("scripts", "windows", "start.bat")
         stop = text.index('kiln_tunnel.ps1" -Port %PORT% -Stop')
         between = text[stop:text.index('del "%LOG%"', stop)]

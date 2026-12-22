@@ -413,6 +413,55 @@ class Llama(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Proxied(http.server.BaseHTTPRequestHandler):
+    """A proxy, which http_proxy names. It must never be asked."""
+    seen = []
+
+    def do_GET(self):
+        self.seen.append((self.path, self.headers.get("Authorization")))
+        self.send_response(503)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    do_POST = do_GET
+
+    def log_message(self, *a):
+        pass
+
+
+class Proxy(unittest.TestCase):
+    def test_an_https_address_keeps_the_proxy(self):
+        # `kiln opencode --url https://...` may only be reachable by one.
+        from kiln.core import server
+        req = server.urllib.request.Request("https://llm.example.com/v1")
+        with mock.patch.object(server.urllib.request, "urlopen") as usual, \
+                mock.patch.object(server, "_DIRECT") as direct:
+            server.urlopen(req, timeout=1)
+        usual.assert_called_once_with(req, timeout=1)
+        direct.assert_not_called()
+
+    def test_a_proxy_is_never_asked_for_this_machine(self):
+        # urllib sends 127.0.0.1 to http_proxy as well: kiln could not
+        # see its own server, and the proxy got the key.
+        from kiln.core import server
+        from kiln.features import bench
+        urls = []
+        for handler in (Proxied, Stub):
+            httpd = start_server(handler)
+            self.addCleanup(httpd.server_close)
+            self.addCleanup(httpd.shutdown)
+            urls.append("http://127.0.0.1:%d" % httpd.server_address[1])
+        proxy, real = urls
+        env = {"http_proxy": proxy, "HTTP_PROXY": proxy}
+        with mock.patch.dict(os.environ, env):
+            for name in ("no_proxy", "NO_PROXY"):
+                os.environ.pop(name, None)
+            self.assertEqual(server.get(real + "/health", KEY)[0], 200)
+            with self.assertRaises(bench.Failed) as caught:
+                bench._post(real + "/completion", {}, KEY)
+        self.assertIn("501", str(caught.exception))     # the stub has no POST
+        self.assertEqual(Proxied.seen, [])
+
+
 class NoRefusals(unittest.TestCase):
     """Every refused request is a line in llama-server's log, "unauthorized:
     Invalid API Key", which kiln tui showed after each start as if a client
@@ -661,6 +710,35 @@ class NextStep(unittest.TestCase):
             {"id": "9b", "quant": "Q8_0", "label": "Qwen3.8-9B distill"},
             {"id": "gemma-12b", "quant": "", "label": "Gemma 4 12B"}]
 
+    def test_empty_weights_are_downloaded_again_and_not_started(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(control.plan, "MODELS_DIR", folder):
+            path = os.path.join(folder, "Qwen3.8-9B-Q5_K_M.gguf")
+            open(path, "wb").close()
+            rows = control.model_rows(12288, "9b")
+            self.assertEqual(self.step(models=rows), "get")
+            # No quant, and files to clear: a download that stopped
+            # partway, which kiln tui offers to finish or delete.
+            row = next(r for r in rows if r["id"] == "9b")
+            self.assertEqual((row["quant"], row["disk"]["files"]),
+                             ("", ["Qwen3.8-9B-Q5_K_M.gguf"]))
+            with open(path, "wb") as fh:
+                fh.write(b"GGUF")
+            self.assertEqual(self.step(models=control.model_rows(12288, "9b")), "start")
+
+    def test_an_empty_head_is_not_a_head(self):
+        fam = control.hardware.MODELS["base"]
+        heads = [h.local for h in fam["mtp_heads"].values()]
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(control.plan, "MODELS_DIR", folder):
+            for name, data in (("Qwen3.8-27B-UD-Q5_K_XL.gguf", b"x"),
+                               (heads[0], b""), (heads[1], b"x")):
+                with open(os.path.join(folder, name), "wb") as fh:
+                    fh.write(data)
+            self.assertEqual(os.path.basename(control.plan.on_disk("base")[1]),
+                             heads[1])
+            self.assertFalse(control._exists(heads[0]))
+
     def test_the_users_default_is_the_model_to_start(self):
         def start(default):
             n = control.next_step("linux", self.LLAMA, self.BOTH, "stopped",
@@ -810,11 +888,42 @@ class SlowFacts(unittest.TestCase):
             reads.append(plat)
             if len(reads) == 1:
                 ctl.invalidate()        # the upgrade ends mid-read
-            return {"read": len(reads)}
+            return {"read": len(reads), "machine": {"vram_mib": 1}}
         with mock.patch.object(control, "slow_facts", slow_facts):
-            self.assertEqual(ctl.slow(), {"read": 1})
-            self.assertEqual(ctl.slow(), {"read": 2})
-            self.assertEqual(ctl.slow(), {"read": 2})   # cached now
+            self.assertEqual(ctl.slow()["read"], 1)
+            self.assertEqual(ctl.slow()["read"], 2)
+            self.assertEqual(ctl.slow()["read"], 2)     # cached now
+
+    def test_a_gpu_that_did_not_answer_once_is_not_no_gpu_for_minutes(self):
+        ctl = control.Control()
+        cards = [0, 32607]
+        asked = []
+
+        def slow_facts(plat):
+            return {"machine": {"vram_mib": cards.pop(0)}}
+
+        def detect():
+            asked.append(1)
+            return (0 if len(asked) == 1 else 32607), "a card", "nvidia"
+        with mock.patch.object(control, "slow_facts", slow_facts), \
+                mock.patch.object(control.hardware, "detect_gpu", detect), \
+                mock.patch("shutil.which", lambda name: "/x/" + name):
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 0)
+            # Still no answer: only the GPU was asked, nothing re-read.
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 0)
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 32607)
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 32607)
+            self.assertEqual(len(asked), 2)
+
+    def test_a_machine_with_no_gpu_is_read_once(self):
+        ctl = control.Control()
+        with mock.patch.object(control, "slow_facts",
+                               lambda plat: {"machine": {"vram_mib": 0}}), \
+                mock.patch.object(control.hardware, "detect_gpu", self.fail), \
+                mock.patch("shutil.which", lambda name: None):
+            for _ in range(2):
+                self.assertEqual(ctl.slow()["machine"]["vram_mib"], 0)
 
 
 class Clients(unittest.TestCase):
@@ -1020,6 +1129,46 @@ class Serialising(unittest.TestCase):
         self.assertIs(caught.exception.job, first)
         self.ctl.run({"action": "stop"})
 
+    def test_a_key_is_not_kept_waiting_for_the_server(self):
+        # Asking a loading server takes up to 2 s, on kiln tui's own
+        # thread. The state the last status() read is used instead.
+        def state(name):
+            with mock.patch.object(self.ctl, "slow", lambda: {
+                    "recommend": None, "machine": {"vram_mib": 0},
+                    "llama": {"installed": True, "build": "", "mtp": True}}), \
+                    mock.patch.object(control, "client_facts",
+                                      lambda slow=None: {}), \
+                    mock.patch.object(control, "server_facts",
+                                      lambda *a: {"state": name}):
+                return self.ctl.status()
+        state("stopped")
+        with mock.patch.object(self.ctl, "server", self.fail):
+            start = self.ctl.run({"action": "start", "variant": "base"})
+            with self.assertRaises(control.Busy) as caught:
+                self.ctl.run({"action": "opencode"})
+            self.assertIs(caught.exception.job, start)
+            self.assertTrue(state("loading")["busy"])
+            self.assertIsNone(state("ready")["busy"])
+            self.ctl.run({"action": "opencode"})
+            # What was read before a stop does not outlive it.
+            self.ctl.run({"action": "stop"})
+            self.assertNotEqual(self.ctl._state, "ready")
+
+    def test_a_read_from_before_the_start_does_not_say_ready(self):
+        def server_facts(*a):
+            self.ctl.spawn("start", "s", ["start", "base"])
+            return {"state": "ready"}
+        with mock.patch.object(self.ctl, "slow", lambda: {
+                "recommend": None, "machine": {"vram_mib": 0},
+                "llama": {"installed": True, "build": "", "mtp": True}}), \
+                mock.patch.object(control, "client_facts",
+                                  lambda slow=None: {}), \
+                mock.patch.object(control, "server_facts", server_facts):
+            self.ctl.status()
+        with mock.patch.object(self.ctl, "server",
+                               lambda: {"state": "loading"}):
+            self.assertIsNotNone(self.ctl.blocking())
+
     def test_update_runs_on_every_platform(self):
         for plat in ("linux", "fedora", "mac", "windows"):
             with self.subTest(plat=plat):
@@ -1180,7 +1329,8 @@ class ModelRows(unittest.TestCase):
                 mock.patch.object(control.plan, "MODELS_DIR", tmp):
             for quant in ("Q4_K", "Q8_0"):
                 for name in control.hardware.weights_files(fam, quant):
-                    open(os.path.join(tmp, name), "wb").close()
+                    with open(os.path.join(tmp, name), "wb") as fh:
+                        fh.write(b"x")
             row = next(m for m in control.model_rows(32607, "base")
                        if m["id"] == "qwen4-35b")
             self.assertEqual([q["quant"] for q in row["quant_options"]], ["Q8_0", "Q4_K"])
@@ -1203,7 +1353,8 @@ class ModelRows(unittest.TestCase):
                 mock.patch.dict(os.environ):
             del os.environ["KILN_SLOTS"]
             for name in control.hardware.weights_files(fam, "Q4_K"):
-                open(os.path.join(tmp, name), "wb").close()
+                with open(os.path.join(tmp, name), "wb") as fh:
+                    fh.write(b"x")
 
             def rows():
                 got = dict((m["id"], m) for m in control.model_rows(32607, "base"))

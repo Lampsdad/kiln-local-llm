@@ -182,10 +182,18 @@ class Following(Base):
         self.assertEqual(self.read(self.settings), {
             "theme": "dark", "defaultProvider": "kiln", "defaultModel": ALIAS})
 
-        self.assertIn("kiln/%s, %dK context, is now the default in:"
+        self.assertIn("Updated the provider for kiln/%s, %dK context, in:"
                       % (ALIAS, OPENED // 1024), out)
         self.assertIn(self.oc, out)
         self.assertIn(self.pi, out)
+
+    def test_hidden_provider_is_updated_without_claiming_a_new_default(self):
+        self.put(self.oc, dict(OLD_OPENCODE, disabled_providers=["kiln"], model="other/big"))
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("will hide", out)
+        self.assertNotIn("is now the default", out)
+        self.assertEqual(self.read(self.oc)["model"], "other/big")
 
     def test_configs_kiln_never_wrote_are_left_alone(self):
         mine = {"model": "other/big", "provider": {"other": {}}}

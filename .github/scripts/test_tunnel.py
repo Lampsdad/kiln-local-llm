@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 LIB = os.path.join(ROOT, "scripts", "unix", "lib_tunnel.sh")
@@ -32,6 +33,12 @@ TUNNEL_PS1 = os.path.join(ROOT, "scripts", "windows", "kiln_tunnel.ps1")
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 from kiln.core import control  # noqa: E402
+from kiln.features import tunnel  # noqa: E402
+
+QUICK = "https://quiet-fox-1.trycloudflare.com"
+# What cloudflared says when it cannot ask Cloudflare for a tunnel.
+UNREACHABLE = ('ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com'
+               '/tunnel": dial tcp: lookup api.trycloudflare.com: no such host\n')
 
 
 @unittest.skipIf(sys.platform == "win32", "lib_tunnel.sh is the Unix half")
@@ -39,6 +46,7 @@ class OnlyOurs(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
         self.port = random.randint(50000, 59000)
         # A copy of bash named cloudflared, not a script: macOS's ps names
         # a script's interpreter, so a script would never be recognised.
@@ -89,7 +97,7 @@ class OnlyOurs(unittest.TestCase):
 
     def lib(self, call):
         return subprocess.run(["bash", "-c", '. "$1"; ' + call, "-", LIB],
-                              capture_output=True, text=True, timeout=30)
+                              cwd=self.tmp, capture_output=True, text=True, timeout=30)
 
     def alive(self):
         time.sleep(0.5)
@@ -106,6 +114,23 @@ class OnlyOurs(unittest.TestCase):
         self.assertEqual(self.lib("kiln_stop_tunnel %d" % self.port).returncode, 0)
         self.assertEqual(self.alive(), ["longer_port", "next_port",
                                         "not_cloudflared", "t3"])
+
+    def test_a_tunnel_that_went_leaves_no_address(self):
+        # Closing after a crash takes only the one kiln start opened.
+        self.start_everything()
+        os.mkdir(os.path.join(self.tmp, ".kiln"))
+        files = {"cloudflared.url": QUICK,
+                 os.path.join(".kiln", "tunnel.pid"): str(self.procs["linux"].pid)}
+        for call, alive in (("kiln_close_tunnel", 6), ("kiln_stop_tunnel", 4)):
+            for name, text in files.items():
+                with open(os.path.join(self.tmp, name), "w") as fh:
+                    fh.write(text)
+            with self.subTest(call):
+                self.assertEqual(self.lib("%s %d" % (call, self.port)).returncode, 0)
+                self.assertEqual(len(self.alive()), alive)
+                for name in files:
+                    self.assertFalse(os.path.exists(os.path.join(self.tmp, name)))
+        self.assertEqual(self.lib("kiln_close_tunnel %d" % self.port).returncode, 1)
 
     def test_stop_with_nothing_to_stop_says_so(self):
         self.tunnel("t3", "--no-autoupdate", "run")
@@ -213,13 +238,125 @@ class OnlyOursOnWindows(unittest.TestCase):
         self.assertLess(took, 90)
 
 
+class Address(unittest.TestCase):
+    """The tunnel's address, as cloudflared's log gives it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        p = unittest.mock.patch.object(tunnel, "ROOT", tmp.name)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def write(self, name, text, age=0):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.utime(path, (1e9 - age, 1e9 - age))
+
+    def test_the_address_cloudflared_could_not_reach_is_not_it(self):
+        self.write("cloudflared.log", UNREACHABLE)
+        self.assertEqual(tunnel.tunnel_url(), "")
+        self.write("cloudflared.log", "|  %s  |\n" % QUICK + UNREACHABLE)
+        self.assertEqual(tunnel.tunnel_url(), QUICK)
+
+    def test_the_newest_log_that_has_one(self):
+        self.write("cloudflared.log", QUICK, age=9)
+        self.write("cloudflared-err.log", UNREACHABLE)
+        self.assertEqual(tunnel.tunnel_url(), QUICK)
+        self.write("cloudflared-err.log", "https://newer-1.trycloudflare.com")
+        self.assertEqual(tunnel.tunnel_url(), "https://newer-1.trycloudflare.com")
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "the script systemd runs")
+class CursorTunnel(unittest.TestCase):
+    """cursor_tunnel.sh with a stand-in cloudflared and hooks."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        unix = os.path.join(self.root, "scripts", "unix")
+        os.makedirs(unix)
+        shutil.copy(os.path.join(ROOT, "scripts", "unix", "cursor_tunnel.sh"), unix)
+        self.write("scripts/unix/lib_python.sh", "KILN_PY=\n")
+        self.write("scripts/unix/lib_features.sh",
+                   "kiln_feature_on() { return 0; }\n"
+                   'kiln_hooks() { echo "$*" >> hooks; }\n')
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.chmod(path, 0o755)
+
+    def read(self, rel):
+        try:
+            with open(os.path.join(self.root, rel)) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ""
+
+    def start(self, says):
+        # exec, so nothing here looks like a tunnel to port 8080 for long:
+        # another suite, or a kiln in use, might stop it.
+        self.write("bin/cloudflared", "#!/bin/sh\necho '%s'\n%s\n" % (says, "exec sleep 60"))
+        p = subprocess.Popen(
+            ["bash", os.path.join(self.root, "scripts", "unix", "cursor_tunnel.sh")],
+            env=dict(os.environ, PATH=os.path.join(self.root, "bin") + ":" + os.environ["PATH"],
+                     XDG_RUNTIME_DIR=self.root),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+
+        def end():
+            if p.poll() is None:
+                p.terminate()
+            p.wait(timeout=30)
+        self.addCleanup(end)
+        return p
+
+    def test_it_leaves_the_address_for_the_next_start_while_it_is_up(self):
+        p = self.start("|  %s  |" % QUICK)
+        for _ in range(100):
+            if self.read("hooks"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.read("cloudflared.url"), QUICK + "/v1\n")
+        self.assertEqual(self.read("hooks"), "ready %s/v1\n" % QUICK)
+        p.terminate()
+        self.assertEqual(p.wait(timeout=30), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "cloudflared.url")))
+        self.assertIn("stop", self.read("hooks"))
+
+    def test_the_address_cloudflared_could_not_reach_is_not_it(self):
+        self.start(UNREACHABLE.strip())
+        time.sleep(2.5)
+        self.assertEqual(self.read("cloudflared.url"), "")
+        self.assertEqual(self.read("hooks"), "")
+
+
+class LeftOpen(unittest.TestCase):
+    def test_the_tui_names_a_tunnel_with_no_server_behind_it(self):
+        from kiln.features import tunnel
+        row = tunnel.board_row({"state": "stopped", "running": True})
+        self.assertEqual(row["url"], "")
+        self.assertIn("kiln stop", row["error"])
+        for ctx in ({"state": "stopped", "running": False},
+                    {"state": "loading", "running": False}):
+            self.assertEqual(tunnel.board_row(ctx), {"url": "", "error": ""})
+
+
 class NothingKillsByName(unittest.TestCase):
     """Every script goes through the rule above, on both platforms."""
 
     def scripts(self):
         out = subprocess.run(["git", "ls-files", "*.sh", "*.bat", "*.py"], cwd=ROOT,
                              capture_output=True, text=True).stdout.split()
-        return [f for f in out if not f.startswith(".github/")]
+        # One deleted but not committed yet is still listed.
+        return [f for f in out if not f.startswith(".github/")
+                and os.path.isfile(os.path.join(ROOT, f))]
 
     def test_no_kill_by_process_name(self):
         for f in self.scripts():

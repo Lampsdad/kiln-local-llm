@@ -24,7 +24,7 @@ MAX_OUTPUT = 32768
 def _first(names):
     for n in names:
         p = os.path.join(MODELS_DIR, n)
-        if os.path.isfile(p):
+        if hardware.has_bytes(p):
             return p
     return ""
 
@@ -47,22 +47,15 @@ def planned_ctx(fam_id, files, vram, slots=1):
     with that many slots sharing it (kiln slots)."""
     if not vram:
         return 0
-    vram = max(0, vram - hardware.SLOT_MIB * (slots - 1))
     fam = hardware.MODELS[fam_id]
-
-    def size(path):
-        try:
-            return hardware.mib(os.path.getsize(path)) if path else 0
-        except OSError:
-            return 0
-
     weights, mtp, mm = files
     try:
         on_gpu = hardware.gpu_mib(fam, hardware.quant_of(fam, weights),
                                   hardware.weights_bytes(weights))
     except OSError:
         on_gpu = 0
-    return hardware.fam_context(fam, vram, on_gpu, size(mtp), size(mm))
+    return hardware.window(fam, vram, (on_gpu, hardware.file_mib(mtp),
+                                       hardware.file_mib(mm)), slots)
 
 
 def planned_slots(fam_id, files, vram):

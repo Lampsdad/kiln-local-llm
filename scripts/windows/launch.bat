@@ -45,19 +45,12 @@ set "TIER_LABEL="
 call "%~dp0lib_python.bat"
 if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --recommend 2^>nul`) do set "%%A=%%B"
 
-call :probe qwen4-35b HAVE_Q4
-call :probe qwen4-35b-ablit HAVE_Q4A
-call :probe base  HAVE_BASE
-call :probe ablit HAVE_ABL
-call :probe 9b    HAVE_9B
-call :probe 4b    HAVE_4B
-call :probe gemma-31b HAVE_G31
-call :probe gemma-26b HAVE_G26
-call :probe gemma-12b HAVE_G12
-call :probe gemma-e4b HAVE_GE4
-call :probe inkling-mini HAVE_INK
-call :probe inkling-mini-ablit HAVE_INKA
-call :probe glimmer-30b HAVE_GLIM
+:: The quant of each model on disk, as HAVE_<id>. Without Python only the
+:: two 27B builds have a name to look for.
+for /f "delims==" %%V in ('set HAVE_ 2^>nul') do set "%%V="
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" board quants 2^>nul`) do set "%%A=%%B"
+if not defined PY_EXE call :probe base HAVE_base
+if not defined PY_EXE call :probe ablit HAVE_ablit
 
 :: The MTP head and the vision projector serve both 27B variants,
 :: so whichever you fetch first pays for them and the second is
@@ -66,19 +59,22 @@ call :probe glimmer-30b HAVE_GLIM
 set "SHARED= + ~4 GB shared MTP/vision"
 if exist "models\mtp-Qwen3.8-27B-*.gguf" if exist "models\mmproj-*.gguf" set "SHARED="
 
-if defined HAVE_Q4   (set "S1=installed: !HAVE_Q4!")   else (set "S1=not downloaded, ~36-52 GB")
-if defined HAVE_Q4A  (set "S2=installed: !HAVE_Q4A!")  else (set "S2=not downloaded, ~39-62 GB")
-if defined HAVE_BASE (set "S3=installed: !HAVE_BASE!") else (set "S3=not downloaded, ~20 GB!SHARED!")
-if defined HAVE_ABL  (set "S4=installed: !HAVE_ABL!")  else (set "S4=not downloaded, ~21 GB!SHARED!")
-if defined HAVE_9B   (set "S5=installed: !HAVE_9B!")   else (set "S5=not downloaded, ~6-10 GB")
-if defined HAVE_4B   (set "S6=installed: !HAVE_4B!")   else (set "S6=not downloaded, ~3-5 GB")
-if defined HAVE_G31  (set "S7=installed: !HAVE_G31!")  else (set "S7=not downloaded, ~11-35 GB")
-if defined HAVE_G26  (set "S8=installed: !HAVE_G26!")  else (set "S8=not downloaded, ~10-28 GB")
-if defined HAVE_G12  (set "S9=installed: !HAVE_G12!")  else (set "S9=not downloaded, ~4-14 GB")
-if defined HAVE_GE4  (set "S10=installed: !HAVE_GE4!") else (set "S10=not downloaded, ~4-9 GB")
-if defined HAVE_INK  (set "S11=installed: !HAVE_INK!") else (set "S11=not downloaded, ~18-29 GB")
-if defined HAVE_INKA (set "S12=installed: !HAVE_INKA!") else (set "S12=not downloaded, ~18-29 GB")
-if defined HAVE_GLIM (set "S13=installed: !HAVE_GLIM!") else (set "S13=not downloaded, ~16-19 GB")
+set "N=0"
+for %%S in ("36-52 GB" "39-62 GB" "20 GB!SHARED!" "21 GB!SHARED!" "6-10 GB" "3-5 GB" "11-35 GB" "10-28 GB" "4-14 GB" "4-9 GB" "18-29 GB" "18-29 GB" "16-19 GB") do (
+    set /a N+=1
+    set "S!N!=not downloaded, ~%%~S"
+)
+:: Menu order: the Nth name is choice N.
+set "N=0"
+set "HAVE_ANY="
+for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit glimmer-30b) do (
+    set /a N+=1
+    set "ID!N!=%%P"
+    if defined HAVE_%%P (
+        set "S!N!=installed: !HAVE_%%P!"
+        set "HAVE_ANY=1"
+    )
+)
 
 set "M1= " & set "M2= " & set "M3= " & set "M4= " & set "M5= " & set "M6= "
 if "%REC_FAMILY%"=="qwen4-35b" set "M1=*"
@@ -186,7 +182,7 @@ echo.
 if defined REC_FAMILY echo    * = fits this machine best
 echo.
 
-if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not defined HAVE_4B if not defined HAVE_G31 if not defined HAVE_G26 if not defined HAVE_G12 if not defined HAVE_GE4 if not defined HAVE_INK if not defined HAVE_INKA if not defined HAVE_GLIM if not defined HAVE_Q4 if not defined HAVE_Q4A (
+if not defined HAVE_ANY (
     echo  Nothing downloaded yet -- picking one will fetch it.
     echo.
 )
@@ -205,12 +201,7 @@ if not defined SEL (
     if not defined PICK set "PICK=base"
 )
 if /I "!SEL!"=="Q" exit /b 0
-:: Menu order: the Nth name is choice N.
-set "N=0"
-for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit glimmer-30b) do (
-    set /a N+=1
-    if "!SEL!"=="!N!" set "PICK=%%P"
-)
+for /L %%N in (1,1,13) do if "!SEL!"=="%%N" set "PICK=!ID%%N!"
 if not defined PICK (
     echo.
     echo  Not a choice. Try again.
@@ -261,17 +252,25 @@ exit /b %errorlevel%
 :: order start.bat picks, so the menu reports the quant that would
 :: actually load.
 ::
-:: Uses a nested call rather than reading V_* directly: this is
-:: called for every variant while the caller may already hold a
-:: different one, so it must not clobber V_PREFIX in place.
+:: Uses a nested call rather than reading V_* directly: the caller may
+:: already hold another variant, so it must not clobber V_PREFIX in
+:: place.
 :probe
 setlocal
 call "%~dp0lib_variants.bat" "%~1" >nul 2>&1
 set "FOUND="
 for %%Q in (%V_QUANTS%) do (
     if not defined FOUND (
-        if exist "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" set "FOUND=%%Q"
+        if exist "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" call :has_bytes "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" && set "FOUND=%%Q"
     )
 )
 endlocal & set "%~2=%FOUND%"
 exit /b 0
+
+:: :has_bytes <file>  errorlevel 0 when it is not empty. cmd gives a
+:: symlink's own size, 0, so one counts as not empty.
+:has_bytes
+if not "%~z1"=="0" exit /b 0
+set "ATTR=%~a1"
+if not "%ATTR:l=%"=="%ATTR%" exit /b 0
+exit /b 1

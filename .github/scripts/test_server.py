@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -40,6 +41,10 @@ sys.dont_write_bytecode = True
 from kiln.core import control  # noqa: E402
 
 LOOP = "while :; do sleep 1; done"
+
+# What cloudflared says when it cannot ask Cloudflare for a tunnel.
+UNREACHABLE = ('ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com'
+               '/tunnel": dial tcp: lookup api.trycloudflare.com: no such host\n')
 
 # A llama-server for the readiness wait, run as `python -c STUB PORT DELAY
 # KEY`: DELAY s in, as the model finishes loading, it listens on 127.0.0.1
@@ -145,8 +150,9 @@ class Sandbox(unittest.TestCase):
         self.spawn(name, *self.fake(name, body), *args)
 
     def lib(self, call, *args):
+        # From tmp: kiln_stop_server writes down what it stopped, in .kiln/.
         return subprocess.run(["bash", "-c", "set -euo pipefail; . \"$1\"; " + call, "-", LIB, *args],
-                              capture_output=True, text=True, timeout=60)
+                              cwd=self.tmp, capture_output=True, text=True, timeout=60)
 
     def alive(self):
         time.sleep(0.5)
@@ -220,11 +226,12 @@ class Readiness(Sandbox):
     def stub(self, name, delay, key=KEY):
         return self.spawn(name, sys.executable, "-c", STUB, str(self.port), str(delay), key)
 
-    def wait(self, pid):
+    def wait(self, pid, **env):
         started = time.time()
         r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; API_KEY="$4"; '
                             'kiln_wait_healthy "$2" "$3"; echo ready',
                             "-", LIB, str(self.port), str(pid), self.KEY],
+                           env=dict(os.environ, **env),
                            capture_output=True, text=True, timeout=30)
         return r, time.time() - started
 
@@ -243,6 +250,35 @@ class Readiness(Sandbox):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "ready"), r.stderr)
         # A 5 s tick could not say so before 5 s.
         self.assertLess(took, 4)
+
+    def test_a_proxy_is_not_asked_for_this_machine(self):
+        # http_proxy names a port nothing listens on: asked through it, the
+        # server on localhost never answers.
+        server = self.stub("server", 0)
+        dead = free_port()
+        r, _ = self.wait(server.pid, http_proxy="http://127.0.0.1:%d" % dead,
+                         no_proxy="", NO_PROXY="")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ready"), r.stderr)
+
+    def test_a_port_that_is_about_to_be_free_is_not_taken(self):
+        # As a server's is for a moment after its process looks gone.
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.port))
+            s.listen(8)
+            late = threading.Timer(1.0, lambda: s.shutdown(socket.SHUT_RDWR))
+            late.start()
+            r = self.lib("kiln_port_taken %d" % self.port)
+        self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_another_programs_answer_does_not_make_a_dead_server_ready(self):
+        self.stub("other program", 0)
+        for _ in range(100):
+            if self.lib("kiln_port_taken %d" % self.port).returncode == 0:
+                break
+            time.sleep(0.1)
+        r, _ = self.wait(self.dead())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("ready", r.stdout)
 
     def test_a_server_that_died_ends_the_wait(self):
         r, took = self.wait(self.dead())
@@ -315,6 +351,12 @@ class TunnelAddress(Sandbox):
         r, _ = self.wait_for_url(self.dead_cloudflared())
         self.assertEqual(r.stdout.strip(), "url:[%s]" % self.URL)
 
+    def test_the_address_cloudflared_could_not_reach_is_no_tunnel(self):
+        with open(self.log, "w") as fh:
+            fh.write(UNREACHABLE)
+        r, _ = self.wait_for_url(self.dead_cloudflared())
+        self.assertEqual(r.stdout.strip(), "url:[]")
+
     def test_gives_up_quickly_when_cloudflared_has_died(self):
         # Nothing printed and no process: the caller warns, and carries on.
         open(self.log, "w").close()
@@ -379,6 +421,12 @@ class TunnelRefused(Sandbox):
         self.assertIn("kiln start", out)
         self.assertIn("localhost:8080", out)
         self.assertIn("HTTP 429", kept)
+
+    def test_no_way_to_cloudflare_is_said_in_words(self):
+        out, kept = self.failed(UNREACHABLE)
+        self.assertIn("could not reach Cloudflare", out)
+        self.assertIn("could not reach Cloudflare", kept)
+        self.assertNotIn("api.trycloudflare.com", out)
 
     def test_anything_else_quotes_cloudflared(self):
         # "429" inside an id is not a refusal.
@@ -479,12 +527,12 @@ class StartScripts(unittest.TestCase):
         self.assertIn('kiln_server_pids "$port"', text)
         self.assertNotIn("pgrep -x", text)
 
-    def test_benchmark_and_quality_stop_only_kilns_server(self):
-        for f in ("benchmark.sh", "quality.sh"):
-            text = self.read(os.path.join("scripts", "unix", f))
-            with self.subTest(f):
-                self.assertIn("kiln_stop_server 8080", text)
-                self.assertNotIn("pkill", text)
+    def test_bench_and_quality_stop_only_kilns_server(self):
+        text = self.read(os.path.join("scripts", "unix", "sweep.sh"))
+        self.assertIn("kiln_stop_server 8080", text)
+        self.assertNotIn("pkill", text)
+        for verb in ("bench", "quality"):
+            self.assertIn('exec bash "$UNIX/sweep.sh" %s ;;' % verb, self.read("kiln.sh"))
 
 
 @unittest.skipIf(sys.platform == "win32", "start.sh runs under bash")
@@ -609,6 +657,335 @@ class StartOrder(unittest.TestCase):
                     self.assertEqual("tunnel" in events, not how)
 
 
+# The model server in RealStart: answers every GET, until the file `die`
+# is there and it exits with an error, as a crash does.
+SERVER = r"""#!%s
+import http.server, os, sys, threading, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a):
+        pass
+if "--help" in sys.argv:
+    sys.exit(0)
+open("launched", "a").close()
+while os.path.exists("loading"):
+    time.sleep(0.1)
+srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+while not os.path.exists("die"):
+    time.sleep(0.1)
+os.remove("die")
+os._exit(3)
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"),
+                     "ps names a script by its own file name on Linux only")
+class RealStart(Sandbox):
+    """start.sh with the real server and tunnel functions, on a port of its
+    own, with a stand-in llama-server and cloudflared. kiln/__main__.py is
+    one that writes down the hooks it is asked for."""
+    URL = "https://quiet-fox-1.trycloudflare.com"
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "kiln")
+        unix = os.path.join(self.root, "scripts", "unix")
+        shutil.copytree(UNIX_DIR, unix)
+        for name in ("lib_variants.sh", "lib_select.sh", "lib_api_key.sh"):
+            self.write("scripts/unix/" + name, StartOrder.STUBS[name])
+        with open(os.path.join(unix, "start.sh")) as fh:
+            text = fh.read()
+        self.assertIn("\nPORT=8080\n", text)
+        self.write("scripts/unix/start.sh",
+                   text.replace("\nPORT=8080\n", "\nPORT=%d\n" % self.port))
+        self.write("kiln/__main__.py", "import sys\n"
+                   "if sys.argv[1] == 'hooks':\n"
+                   "    with open('hooks', 'a') as fh:\n"
+                   "        print(*sys.argv[2:], file=fh)\n")
+        self.write("models/fake.gguf", "GGUF")
+        self.write("llama-bin/llama-server", SERVER % sys.executable, 0o755)
+        self.cloudflared('echo "| %s |"\n%s' % (self.URL, LOOP))
+        self.addCleanup(self.close_tunnels)
+
+    def write(self, rel, text, mode=0o644):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.chmod(path, mode)
+
+    def cloudflared(self, body):
+        self.write("bin/cloudflared", "#!/bin/sh\n" + body + "\n", 0o755)
+
+    def tunnels(self):
+        r = subprocess.run(["bash", "-c", '. "$1"; kiln_tunnel_pids "$2"', "-",
+                            os.path.join(UNIX_DIR, "lib_tunnel.sh"), str(self.port)],
+                           capture_output=True, text=True, timeout=60)
+        return [int(p) for p in r.stdout.split()]
+
+    def close_tunnels(self):
+        for pid in self.tunnels():
+            os.kill(pid, signal.SIGKILL)
+
+    def read(self, rel):
+        try:
+            with open(os.path.join(self.root, rel)) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return None
+
+    def start(self, name, until="Press Ctrl+C"):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KILN_")}
+        env.update(HOME=self.tmp, PATH=os.path.join(self.root, "bin") + ":" + env["PATH"])
+        out = os.path.join(self.root, name + ".out")
+        with open(out, "w") as fh:
+            self.procs[name] = subprocess.Popen(
+                ["bash", os.path.join(self.root, "scripts", "unix", "start.sh"), "linux"],
+                cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=fh,
+                stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(300):
+            if until in self.read(name + ".out") or self.procs[name].poll() is not None:
+                break
+            time.sleep(0.1)
+        return self.read(name + ".out")
+
+    def ended(self, name):
+        code = self.procs[name].wait(timeout=30)
+        return code, self.read(name + ".out")
+
+    def test_a_crash_closes_the_tunnel_and_unhooks_cursor(self):
+        self.assertIn(self.URL + "/v1", self.start("a"))
+        self.assertEqual(len(self.tunnels()), 1)
+        self.write("die", "")
+        code, out = self.ended("a")
+        self.assertEqual(code, 3, out)
+        self.assertIn("stopped by itself", out)
+        self.assertIn("Its tunnel is closed.", out)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertEqual(self.read("hooks").split("\n"),
+                         ["ready", "ready %s/v1" % self.URL, "stop", ""])
+
+    def test_a_start_that_replaces_the_server_keeps_the_tunnel(self):
+        self.start("a")
+        tunnel = self.tunnels()
+        self.assertEqual(len(tunnel), 1)
+        out = self.start("b")
+        self.assertIn("cloudflared already running; URL unchanged.\n%s/v1" % self.URL, out)
+        _, first = self.ended("a")
+        self.assertNotIn("stopped by itself", first)
+        self.assertEqual(self.tunnels(), tunnel)
+        self.assertNotIn("stop", self.read("hooks"))
+        # The second start did not open that tunnel, but kiln did: a crash
+        # of its server closes it all the same.
+        self.write("die", "")
+        self.assertEqual(self.ended("b")[0], 3)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIn("stop", self.read("hooks"))
+
+    def test_a_server_that_does_not_load_closes_the_last_ones_tunnel(self):
+        self.start("a")
+        self.write("llama-bin/llama-server", "#!/bin/sh\nexit 1\n", 0o755)
+        out = self.start("b")
+        self.assertEqual(self.ended("b")[0], 1, out)
+        self.assertIn("exited unexpectedly", out)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertTrue(self.read("hooks").endswith("\nstop\n"))
+
+    def test_a_start_replaced_while_it_loads_leaves_the_tunnel(self):
+        self.start("a")
+        tunnel = self.tunnels()
+        os.remove(os.path.join(self.root, "launched"))
+        self.write("loading", "")
+        late = threading.Thread(target=self.start, args=("b",), daemon=True)
+        late.start()
+        for _ in range(200):
+            if self.read("launched") is not None:
+                break
+            time.sleep(0.1)
+        os.remove(os.path.join(self.root, "loading"))
+        self.assertIn("Press Ctrl+C", self.start("c"))
+        self.assertEqual(self.ended("b")[0], 1)
+        late.join(10)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), tunnel)
+        self.assertNotIn("stop", self.read("hooks"))
+
+    def test_a_stop_is_not_a_crash(self):
+        self.start("a")
+        r = subprocess.run(["bash", "-c", '. scripts/unix/lib_server.sh; '
+                            'kiln_stop_server %d' % self.port], cwd=self.root,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, out = self.ended("a")
+        self.assertNotIn("stopped by itself", out)
+
+    def test_a_tunnel_kiln_start_did_not_open_is_left_alone(self):
+        cf = self.spawn("own tunnel", os.path.join(self.root, "bin", "cloudflared"),
+                        "tunnel", "--url", "http://127.0.0.1:%d" % self.port)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [cf.pid])
+        self.start("a")
+        self.write("die", "")
+        self.assertEqual(self.ended("a")[0], 3)
+        self.assertIsNone(cf.poll())
+
+    def test_a_port_another_program_has_is_refused_before_the_load(self):
+        self.spawn("other", sys.executable, "-c", STUB, str(self.port), "0", "any")
+        for _ in range(100):
+            if self.lib("kiln_port_taken %d" % self.port).returncode == 0:
+                break
+            time.sleep(0.1)
+        out = self.start("a")
+        self.assertEqual(self.ended("a")[0], 1, out)
+        self.assertIn("another program is using port %d" % self.port, out)
+        self.assertNotIn("Server is ready", out)
+        self.assertIsNone(self.read("launched"))
+
+    def test_no_way_to_cloudflare_leaves_no_address_and_unhooks_cursor(self):
+        self.cloudflared("echo '%s'; exit 1" % UNREACHABLE.strip())
+        out = self.start("a")
+        self.assertIn("could not reach Cloudflare", out)
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertIn("could not reach Cloudflare", self.read(".kiln/tunnel-error"))
+        self.assertEqual(self.read("hooks"), "ready\nstop\n")
+
+    def test_an_empty_model_is_refused_before_the_running_server_is_stopped(self):
+        self.write("scripts/unix/lib_variants.sh", 'V_LABEL=test; V_ID=9b; V_ALIAS=m\n'
+                   'V_PREFIX=model; V_QUANTS="Q8_0 Q4_K"; V_SPLIT=""\n')
+        shutil.copy(SELECT, os.path.join(self.root, "scripts", "unix"))
+        self.write("models/model-Q8_0.gguf", "")
+        self.server("serving", "--port", str(self.port))
+        time.sleep(0.3)
+        out = self.start("a")
+        self.assertEqual(self.ended("a")[0], 1, out)
+        self.assertIn("model-Q8_0.gguf is empty (0 bytes)", out)
+        self.assertIsNone(self.procs["serving"].poll())
+        self.assertIsNone(self.read("launched"))
+
+
+@unittest.skipIf(sys.platform == "win32", "kiln.sh is the Unix front door")
+class FrontDoor(Sandbox):
+    """kiln.sh in a copy whose scripts only write down that they ran."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "kiln")
+        self.unix = os.path.join(self.root, "scripts", "unix")
+        os.mkdir(self.root)
+        shutil.copy(os.path.join(ROOT, "kiln.sh"), self.root)
+        for d in ("kiln", "scripts"):
+            shutil.copytree(os.path.join(ROOT, d), os.path.join(self.root, d),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        for name in os.listdir(self.unix):
+            path = os.path.join(self.unix, name)
+            if not name.startswith("lib_") and name.endswith(".sh"):
+                with open(path, "w") as fh:
+                    fh.write('#!/bin/sh\nPORT=%d\necho "%s $*" >> "%s/ran"\n'
+                             % (self.port, name, self.root))
+        for lib, call, says in (("server", "kiln_stop_server", "stop server"),
+                                ("tunnel", "kiln_stop_tunnel", "stop tunnel"),
+                                ("features", "kiln_hooks", "hooks")):
+            with open(os.path.join(self.unix, "lib_%s.sh" % lib), "a") as fh:
+                fh.write('%s() { echo "%s $*" >> "$ROOT/ran"; }\n' % (call, says))
+        with open(os.path.join(self.root, "api_key.txt"), "w") as fh:
+            fh.write("kept")
+
+    def kiln(self, *args):
+        return subprocess.run(["bash", os.path.join(self.root, "kiln.sh"), *args],
+                              env=dict(os.environ, HOME=self.tmp), cwd=self.tmp,
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=60)
+
+    def ran(self):
+        try:
+            with open(os.path.join(self.root, "ran")) as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_help_and_a_stray_argument_run_nothing(self):
+        # `kiln stop --help` once stopped the server.
+        for verb in ("stop", "status", "setup", "update", "hardware", "bench",
+                     "quality", "clean", "start", "rm", "default", "slots", "path",
+                     "key", "key rotate"):
+            with self.subTest(verb):
+                r = self.kiln(*verb.split() + ["--help"])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertRegex(r.stdout, r"(?s)Usage:\n   %s\b" % verb.split()[0])
+        for args in ("stop now", "status x", "setup x", "update --yes", "hardware x",
+                     "bench foo", "quality foo", "clean foo"):
+            with self.subTest(args):
+                r = self.kiln(*args.split())
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("kiln %s takes no argument, and got '%s'"
+                              % tuple(args.split()), r.stderr)
+        self.assertEqual(self.ran(), [])
+        with open(os.path.join(self.root, "api_key.txt")) as fh:
+            self.assertEqual(fh.read(), "kept")
+        self.assertEqual(self.kiln("stop").returncode, 0)
+        self.assertEqual(self.ran(), ["stop server %d" % self.port,
+                                      "stop tunnel %d" % self.port, "hooks stop"])
+
+    def test_get_takes_one_model(self):
+        r = self.kiln("get", "9b", "4b")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("takes one variant, and got '9b' and '4b'", r.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_bench_and_quality_reach_the_sweep(self):
+        for verb in ("bench", "quality"):
+            self.assertEqual(self.kiln(verb).returncode, 0)
+        self.assertEqual(self.ran(), ["sweep.sh bench", "sweep.sh quality"])
+
+    def test_a_folder_it_cannot_enter_ends_it(self):
+        with open(os.path.join(self.root, "kiln.sh")) as fh:
+            text = fh.read()
+        self.assertRegex(text, r'\ncd "\$ROOT" \|\| exit')
+
+
+@unittest.skipIf(sys.platform == "win32", "lib_select.sh is the Unix half")
+class EmptyFiles(Sandbox):
+    """A 0-byte file has a model's name and cannot be loaded."""
+
+    def select(self, files, **env):
+        os.makedirs(os.path.join(self.tmp, "models"), exist_ok=True)
+        for name, text in files.items():
+            with open(os.path.join(self.tmp, "models", name), "w") as fh:
+                fh.write(text)
+        env = dict({"PATH": os.environ["PATH"], "HOME": self.tmp, "V_PREFIX": "m",
+                    "V_ID": "9b", "V_LABEL": "test", "V_QUANTS": "Q8 Q6 Q4",
+                    "V_MTP_FILES": "mtp-a.gguf mtp-b.gguf", "V_MMPROJ_FILES": "vis.gguf"},
+                   **env)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1" >/dev/null; '
+                            'echo "$QUANT|$MODEL_EMPTY|$MTP|$MMPROJ"', "-", SELECT],
+                           cwd=self.tmp, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_the_next_quant_head_and_projector_are_taken(self):
+        self.assertEqual(self.select({"m-Q8.gguf": "", "m-Q6.gguf": "x", "mtp-a.gguf": "",
+                                      "mtp-b.gguf": "x", "vis.gguf": ""}),
+                         "Q6||./models/mtp-b.gguf|")
+
+    def test_one_empty_part_counts(self):
+        parts = {"m-Q8-00001-of-00002.gguf": "x", "m-Q8-00002-of-00002.gguf": "",
+                 "m-Q4-00001-of-00002.gguf": "x", "m-Q4-00002-of-00002.gguf": "x"}
+        split = {"V_SPLIT": "-00001-of-00002"}
+        self.assertEqual(self.select(parts, **split), "Q4|||")
+        # The one asked for by name is not swapped for another.
+        self.assertEqual(self.select(parts, QUANT="Q8", **split), "Q8|1||")
+
+    def test_only_an_empty_one(self):
+        self.assertEqual(self.select({"m-Q6.gguf": ""}), "Q6|1||")
+
+
 @unittest.skipIf(sys.platform == "win32", "the probe runs under bash")
 class MtpProbe(Sandbox):
     """llama-server's --help is about 60 KB. Piped into grep -q, it quits
@@ -627,7 +1004,8 @@ class MtpProbe(Sandbox):
             fh.write(help_text)
         binary = self.script("bin", 'cat "%s"' % os.path.join(self.tmp, "help.txt"))
         os.makedirs(os.path.join(self.tmp, "models"))
-        open(os.path.join(self.tmp, "models", "mtp.gguf"), "w").close()
+        with open(os.path.join(self.tmp, "models", "mtp.gguf"), "w") as fh:
+            fh.write("GGUF")
         env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
                     "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
                     "V_QUANTS": "", "V_MTP_FILES": "mtp.gguf",
@@ -924,7 +1302,8 @@ class StatusBoard(unittest.TestCase):
         shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(root, "kiln"))
         os.makedirs(os.path.join(root, "models"))
         for f in files:
-            open(os.path.join(root, "models", f), "w").close()
+            with open(os.path.join(root, "models", f), "wb") as fh:
+                fh.write(b"GGUF")
         # No network: the board's update check is the only thing that asks.
         env = dict(os.environ, HOME=root, KILN_NO_UPDATE_CHECK="1")
         r = subprocess.run(["bash", os.path.join(root, "kiln.sh"), "status"],

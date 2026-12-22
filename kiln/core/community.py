@@ -59,10 +59,11 @@ def gpu_name(raw):
 def gb(vram_mib):
     """A card's memory to the nearest GB, as its box says: 32 for the
     32607 MiB nvidia-smi reports for an RTX 5090. 0 for none."""
-    if isinstance(vram_mib, bool) or not isinstance(vram_mib, (int, float)) \
-            or not math.isfinite(vram_mib) or vram_mib <= 0:
+    try:
+        _finite(vram_mib)
+    except ValueError:
         return 0
-    return int(round(vram_mib / 1024.0))
+    return max(0, int(round(vram_mib / 1024.0)))
 
 
 def card(gpu, vram_mib):
@@ -70,11 +71,20 @@ def card(gpu, vram_mib):
     return "%s %d GB" % (gpu_name(gpu), gb(vram_mib))
 
 
-def _number(value, kind, low, high):
+def _finite(value):
+    """ValueError unless value is a number a float can hold."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("not a number")
-    if not math.isfinite(value):
+    try:
+        ok = math.isfinite(value)
+    except OverflowError:       # an int of more than 308 digits
+        ok = False
+    if not ok:
         raise ValueError("not a finite number")
+
+
+def _number(value, kind, low, high):
+    _finite(value)
     if kind is int and value != int(value):
         raise ValueError("not a whole number")
     if not low <= value <= high:

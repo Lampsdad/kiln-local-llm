@@ -93,6 +93,20 @@ class Session(unittest.TestCase):
         self.assertEqual((v["requests"], v["recent"], v["last"], v["draft"],
                           v["ctx_max"]), (0, [], None, None, 0))
 
+    def test_one_request_finishing_leaves_the_other_showing(self):
+        # kiln slots: the other conversation is still being written.
+        s = usage.Session()
+        s.add(usage.event("start", 1, task="1"))
+        s.add(usage.event("start", 2, task="2"))
+        s.add(usage.event("progress", 3, task="1", phase="gen", tokens=9,
+                          tps=80.0))
+        self.assertEqual(s.view()["live"]["task"], "1")
+        s.add(usage.event("done", 4, task="2", ctx_used=10))
+        self.assertEqual((s.view()["live"]["task"], s.view()["live"]["tps"]),
+                         ("1", 80.0))
+        s.add(usage.event("done", 5, task="1", ctx_used=20))
+        self.assertIsNone(s.view()["live"])
+
     def test_the_sparkline_keeps_the_recent_replies(self):
         s = usage.Session()
         for i in range(usage.RECENT + 5):

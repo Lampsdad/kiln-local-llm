@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -65,12 +66,23 @@ class Temp(unittest.TestCase):
         return got, out.getvalue(), err.getvalue()
 
 
+class Community(unittest.TestCase):
+    def test_a_number_no_float_holds_is_refused_not_a_crash(self):
+        # json reads 1e999 as infinity and a long run of digits whole.
+        from kiln.core import community
+        for n in (float("inf"), float("nan"), 10 ** 400, True, "8"):
+            with self.subTest(n=str(n)[:9]):
+                with self.assertRaises(ValueError):
+                    community._number(n, int, 1, 10 ** 6)
+                self.assertEqual(community.gb(n), 0)
+        self.assertEqual(community.gb(-(10 ** 400)), 0)
+        self.assertEqual((community.gb(32607), community.gb(-5)), (32, 0))
+
+
 class Config(Temp):
     def test_round_trip(self):
         config.set_enabled("cursor", False)
         self.assertEqual(config.load(), {"features": {"cursor": False}})
-        self.assertFalse(config.enabled("cursor"))
-        self.assertTrue(config.enabled("tunnel"))
         config.set_enabled("tunnel", False)
         config.set_enabled("cursor", True)
         self.assertEqual(self.on_disk(),
@@ -124,6 +136,7 @@ class Config(Temp):
     def test_slots_that_are_not_a_count_are_one(self):
         for text in ('{"slots": 0}', '{"slots": 9}', '{"slots": -2}',
                      '{"slots": 2.5}', '{"slots": 4.0}', '{"slots": true}',
+                     '{"slots": 1e999}', '{"slots": -1e999}',
                      '{"slots": "many"}', '{"slots": [4]}',
                      '{"slots": null}', "[4]"):
             with self.subTest(text=text):
@@ -715,7 +728,8 @@ class FrontDoor(unittest.TestCase):
         os.makedirs(models)
         for fid, quant in (("base", "UD-Q5_K_XL"), ("9b", "Q8_0")):
             for name in hardware.weights_files(hardware.MODELS[fid], quant):
-                open(os.path.join(models, name), "wb").close()
+                with open(os.path.join(models, name), "wb") as fh:
+                    fh.write(b"x")
 
         def pick():
             r = subprocess.run(
@@ -782,6 +796,77 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("kiln enable doctor", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.root, "api_key.txt")))
+
+    def test_get_help_is_help_and_a_bad_option_says_so(self):
+        # Story 01: get --help once fell through to "unknown variant".
+        for arg in ("--help", "-h"):
+            r = self.kiln("get", arg)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+            self.assertIn("Usage:  kiln get [VARIANT|both] [--dry-run] [--yes]", r.stdout)
+            self.assertIn("--dry-run", r.stdout)
+        self.assertIn("get [VARIANT|both] [--dry-run] [--yes]", self.kiln("help").stdout)
+        r = self.kiln("get", "9b", "--preview-please")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unknown get option '--preview-please'", r.stderr)
+        r = self.kiln("get", "nosuchmodel")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unknown variant 'nosuchmodel'", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "models")))
+
+    def test_get_dry_run_lists_the_files_and_fetches_nothing(self):
+        # download.sh passes the flag through to download.py. With no GPU
+        # this is also the "could not size this GPU" path.
+        r = self.kiln("get", "9b", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(" Files:", r.stdout)
+        self.assertIn(" To download: ~", r.stdout)
+        self.assertIn("A preview: nothing was downloaded", r.stdout)
+        self.assertNotIn("huggingface_hub", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "models")))
+
+    def test_preview_both_variants_stops_before_installing(self):
+        r = self.kiln("get", "both", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.count("A preview: nothing was downloaded"), 2)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "models")))
+
+    def test_status_sends_an_empty_weights_file_to_doctor(self):
+        # Story 01: a zero-byte file with the expected name was a model
+        # ready to start on the board, though doctor saw it was not.
+        llama = os.path.join(self.root, "llama-bin")
+        os.makedirs(llama)
+        exe = os.path.join(llama, "llama-server")
+        with open(exe, "w") as fh:
+            fh.write('#!/bin/sh\ncase "$1" in\n'
+                     '  --version) echo "version: 13500 (abc)" >&2 ;;\n'
+                     '  *) echo "--spec-type draft-mtp" ;;\nesac\n')
+        os.chmod(exe, 0o755)
+        # A port nothing serves on, so a server the user has up on 8080
+        # is neither found nor asked anything.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        start = os.path.join(self.root, "scripts", "unix", "start.sh")
+        with open(start) as fh:
+            text = fh.read()
+        self.assertIn("\nPORT=8080\n", text)
+        with open(start, "w") as fh:
+            fh.write(text.replace("\nPORT=8080\n", "\nPORT=%d\n" % port))
+        models = os.path.join(self.root, "models")
+        os.makedirs(models)
+        open(os.path.join(models, "Qwen3.8-9B-Q5_K_M.gguf"), "wb").close()
+        r = self.kiln("status")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("empty file", r.stdout)
+        self.assertIn("Qwen3.8-9B-Q5_K_M.gguf  0 bytes, cannot load", r.stdout)
+        self.assertIn(" Next:  ./kiln.sh doctor --no-inference   "
+                      "models/Qwen3.8-9B-Q5_K_M.gguf is empty", r.stdout)
+        self.assertNotIn("./kiln.sh start", r.stdout)
+        with open(os.path.join(models, "Qwen3.8-9B-Q5_K_M.gguf"), "wb") as fh:
+            fh.write(b"GGUF")
+        r = self.kiln("status")
+        self.assertNotIn("empty file", r.stdout)
+        self.assertIn(" Next:  ./kiln.sh start", r.stdout)
 
     def test_disable_tunnel_closes_the_one_that_is_up(self):
         open(self.up, "w").close()

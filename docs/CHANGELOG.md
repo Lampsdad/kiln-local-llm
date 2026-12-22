@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **See a download or a removal before it happens.** `kiln get
+  --dry-run` lists the files and the size without installing, upgrading
+  or fetching anything, and a normal `kiln get` at a terminal asks
+  first; `--yes` skips the questions. `kiln rm VARIANT --dry-run` lists
+  the files and hard links it would delete.
+
 - **Automatic startup recovery.** `kiln start` accounts for VRAM in
   use on NVIDIA and retries with a smaller context after allocation
   failures. [`kiln optimize`](reference.md#kiln-optimize) shows the
@@ -168,6 +174,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`kiln status` is one Python program on both platforms**
+  (`kiln/core/board.py`) and answers in less than half the time.
+  Without Python, `kiln.sh` and `kiln.bat` print a shorter board. An
+  API key under 16 characters is no longer partly shown.
+- **`benchmark` and `quality` `.sh` / `.bat` are now `sweep.sh` and
+  `sweep.bat`.** `kiln bench` and `kiln quality` work as before.
+- **`--help` works after every `kiln` command**, and a command that
+  takes no argument, or an option kiln does not know, is an error.
+  `kiln stop --help` used to stop the server.
+
 - **Deleting a model frees its space when it is hard-linked.** A model
   file with another name (a hard link from a second checkout, a scratch
   folder or another app's model folder) kept its bytes after `kiln rm`
@@ -246,6 +262,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An empty model file counted as a model.** A full disk or an
+  interrupted copy leaves a file of 0 bytes. `kiln start` picked it,
+  stopped the server that was running and then failed. Empty weights,
+  parts, MTP heads and projectors are now skipped, named on the status
+  board, and downloaded again by `kiln get`.
+- **With no internet, kiln showed `https://api.trycloudflare.com` as
+  your tunnel** and gave it to Cursor. It now says it could not reach
+  Cloudflare.
+- **macOS and Linux: a server that crashed left its public tunnel
+  open.** The tunnel now closes and Cursor gets its own settings back.
+  A start also refuses a port another program already holds, rather
+  than taking that program's answer for its own. The TUI's Tunnel row
+  names a tunnel left with no server behind it.
+- **A proxy in the environment broke kiln's checks of its own
+  server.** Local addresses no longer go through it.
+- **Windows: `kiln setup` said "Setup complete" after a download had
+  failed**, and could leave half a `cloudflared.exe` behind. It now
+  says what is missing and exits with an error.
+- **Asking for a quant below the usual floor dropped its MTP head and
+  vision projector** although they fit.
+- **macOS and Linux: `kiln update` stopped halfway could leave no
+  llama.cpp.** The old build is put back.
+- **Turning a client off gives back what it replaced.** `kiln opencode
+  --remove` looks at all of OpenCode's config names, and `kiln pi
+  --remove` restores pi's earlier default model.
+- `KILN_MIN_CTX` accepts `96K` as well as `98304`.
+
 - **A vision projector whose precision kiln did not know counted as
   none.** When a card could not hold everything, the planner ranked a
   projector by its precision and knew only `f16`, `bf16` and `q8_0`.
@@ -280,6 +323,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   terminal, `kiln get` still shows both bars.
 
 ### Removed
+
+- `docs/ci-floor/`, the notes and scripts of a finished CI timing
+  study. They are in the git history.
 
 - **The Slurm launch path.** `scripts/unix/slurm-llama.sh` and its
   tunnel helper `scripts/unix/start-cloudflared-once.sh` are gone. They

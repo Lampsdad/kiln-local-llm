@@ -89,7 +89,7 @@ def follow():
                 written.append(tool)
             lines += ["   note: " + n for n in notes]
     if written:
-        lines.insert(0, "kiln/%s, %dK context, is now the default in:"
+        lines.insert(0, "Updated the provider for kiln/%s, %dK context, in:"
                      % (alias, served["ctx"] // 1024))
         lines += [tool.RESTART for tool in on
                   if tool in written and tool.RESTART]

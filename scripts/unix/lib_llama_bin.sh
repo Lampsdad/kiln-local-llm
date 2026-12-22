@@ -41,7 +41,7 @@
 #  The macOS tarball needs nothing extra. Its dylibs sit beside
 #  llama-server, linked as @rpath/libggml-metal.0.dylib and so on
 #  with @rpath = @loader_path, and the .0.dylib names are symlinks.
-#  So the folder is copied whole with cp -a, which keeps them.
+#  So the folder is moved whole, which keeps them.
 #
 #  A server running from llama-bin/ keeps running through an
 #  update: the folder is renamed, not deleted, and the new build
@@ -91,6 +91,14 @@ _kiln_llama_bin_whole() {
         *)
             return 0 ;;
     esac
+}
+
+# Clears what kiln_install_llama_bin was building, and puts back what it
+# had moved aside if it was stopped halfway. Its variables are in reach.
+_kiln_unstage() {
+    if [ ! -e llama-bin ] && [ -e "$old" ]; then mv "$old" llama-bin || true; fi
+    if [ -n "$prior" ] && [ -e "$prior" ] && [ ! -e "$old" ]; then mv "$prior" "$old" || true; fi
+    rm -rf "$stage"
 }
 
 kiln_install_llama_bin() {
@@ -272,13 +280,19 @@ EOF
         echo "[OK] Already on the newest llama.cpp build ($tag). Nothing to download."
         return 0
     fi
-    local stage
-    stage="$(mktemp -d)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$stage'" RETURN
+    # Beside llama-bin/, so that putting the new build in place is a rename
+    # and takes no time and no second copy. One left by a kiln that was
+    # killed goes first.
+    local stage="llama-bin-build.$$" old="llama-bin.old.$$" had_old=0 prior="" d
+    for d in llama-bin-build.*; do
+        if [ -d "$d" ] && ! kill -0 "${d##*.}" 2>/dev/null; then rm -rf "$d"; fi
+    done
+    mkdir "$stage" || return 1
+    trap '_kiln_unstage; exit 130' INT TERM HUP
+    trap '_kiln_unstage; trap - RETURN INT TERM HUP' RETURN
 
     # Each failure returns rather than leaving it to set -e, which would
-    # exit past the RETURN trap and leave the stage in the temp folder.
+    # exit past the RETURN trap and leave the stage there.
     echo "[*] Downloading $(basename "$bin_url")..."
     curl -fL "$bin_url" -o "$stage/bin.tgz" || {
         echo "ERROR: the download failed. llama-bin/ was left as it was."
@@ -313,10 +327,9 @@ EOF
         return 1
     fi
     dest="$stage/out"
-    mkdir -p "$dest"
-    cp -a "$(dirname "$server")/." "$dest/"
+    mv "$(dirname "$server")" "$dest"
     if [ -d "$stage/cudart" ]; then
-        find "$stage/cudart" -type f -name 'lib*.so*' -exec cp -a {} "$dest/" \;
+        find "$stage/cudart" -type f -name 'lib*.so*' -exec mv {} "$dest/" \;
     fi
     chmod +x "$dest/llama-server" "$dest/llama-cli" 2>/dev/null || true
 
@@ -343,7 +356,6 @@ EOF
     # number cannot be read goes to llama-bin-backup/. A folder already
     # at that name (the same build reinstalled) is set aside, not
     # deleted, until the new build is in place.
-    local old="llama-bin.old.$$" had_old=0 prior=""
     if [ -e llama-bin ] || [ -L llama-bin ]; then
         if [ "$update" = 1 ]; then
             if [ "$have" -gt 0 ] 2>/dev/null; then
@@ -367,8 +379,6 @@ EOF
         had_old=1
     fi
     if ! mv "$dest" llama-bin; then
-        # A move across filesystems copies, so a failed one can leave a partial llama-bin/.
-        rm -rf llama-bin
         echo "ERROR: could not move the new llama.cpp $tag into llama-bin/."
         if [ "$had_old" = 1 ]; then
             if mv "$old" llama-bin; then

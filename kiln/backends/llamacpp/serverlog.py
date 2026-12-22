@@ -333,20 +333,23 @@ class Parser:
     it has read of each request until the request's release line."""
 
     def __init__(self):
-        self.tasks = {}
-        self.failed = []
         self.elapsed = None     # seconds since the server started
         self.before = None      # where the last file's clock had got to
         self.first = False      # this file's first timed line is to come
+        self.slots = 1          # the server's slots, as its log says
+        self._reset()
+
+    def _reset(self):
+        """Forget the requests: another run's, or another file's, where
+        one half-read never ends. A new run numbers them from 0 again."""
+        self.tasks = {}
+        self.failed = []
         self.chosen = {}        # slot: how it was last chosen (_select)
         self.released = None    # the clock at the last release
-        self.slots = 1          # the server's slots, as its log says
         self.full = False       # every slot was busy until that release
 
     def new_file(self):
-        # A request half-read in the old file never ends in this one.
-        self.tasks = {}
-        self.chosen, self.released, self.full = {}, None, False
+        self._reset()
         self.before, self.first = self.elapsed, True
 
     def feed(self, text, at):
@@ -366,8 +369,7 @@ class Parser:
             body = text[m.end():]
         events, clean = self._line(level, body, at)
         if run and "run" not in [e["kind"] for e in events]:
-            self.tasks = {}
-            self.chosen, self.released, self.full = {}, None, False
+            self._reset()
             events = [usage.event("run", at)] + events
             clean = "server starting" if clean is None else clean
         return events, clean
@@ -419,8 +421,7 @@ class Parser:
                          >= self.slots)
             return self._release(m.group(1), int(m.group(2)), at)
         if "llama_server: initializing" in body:
-            self.tasks = {}
-            self.chosen, self.released, self.full = {}, None, False
+            self._reset()
             self.slots = 1
             return [usage.event("run", at)], "server starting"
         m = SLOT_CTX.search(body)

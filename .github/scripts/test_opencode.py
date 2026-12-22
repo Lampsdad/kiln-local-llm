@@ -207,6 +207,10 @@ class Base(unittest.TestCase):
         plan.hardware.detect_gpu = self.saved_gpu
         self.tmp.cleanup()
 
+    def model_file(self, name):
+        with open(os.path.join(self.models, name), "w") as fh:
+            fh.write("x")   # an empty file does not count as a model
+
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -564,7 +568,7 @@ class WindowsByNameTest(Base):
 class ContextTest(Base):
     def setUp(self):
         super().setUp()
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
         self.saved_plan = plan.planned_ctx
         plan.planned_ctx = lambda *a: 114688
 
@@ -632,6 +636,194 @@ class DefaultModelTest(Base):
         self.write_cfg('{"model": "other/foo"}')
         self.assertEqual(self.run_cli()[0], 0)
         self.assertEqual(json.loads(self.read_cfg())["model"], "other/foo")
+
+
+class DisplacedModelTest(Base):
+    """docs/user-stories/03-opencode.md: removing kiln gives back the
+    default it displaced, and a hidden kiln is never made the default."""
+
+    ORIGINAL = """{
+  // mine
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {"other": {"options": {"baseURL": "https://x/v1"}},},
+  "model": "other/foo",%s
+}
+"""
+
+    def connect(self, url=None):
+        if url is None:
+            with serve(FakeLlama) as url:
+                return self.connect(url)
+        code, out, err = self.run_cli("--url", url)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def model(self):
+        return json.loads(self.read_cfg()).get("model")
+
+    def set_model(self, model):
+        doc = json.loads(self.read_cfg())
+        doc["model"] = model
+        self.write_cfg(json.dumps(doc, indent=2) + "\n")
+
+    def remove(self, server_up=False):
+        if server_up:
+            with serve(FakeLlama):
+                code, out, err = self.run_cli("--remove")
+        else:
+            code, out, err = self.run_cli("--remove")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(client_config.displaced_path(self.cfg)))
+        return out
+
+    def test_remove_gives_back_the_displaced_default(self):
+        self.write_cfg(self.ORIGINAL % "")
+        self.connect()
+        self.assertEqual(self.model(), "kiln/qwen3.8-27b")
+        out = self.remove()
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(doc["model"], "other/foo")
+        self.assertEqual(sorted(doc["provider"]), ["other"])
+        self.assertIn("starts on other/foo again", out)
+
+    def test_remove_while_the_server_still_runs(self):
+        self.write_cfg(self.ORIGINAL % "")
+        self.connect()
+        self.remove(server_up=True)
+        self.assertEqual(self.model(), "other/foo")
+
+    def test_reconnecting_keeps_the_first_default(self):
+        self.write_cfg(self.ORIGINAL % "")
+        with serve(FakeLlama) as url:
+            self.connect(url)
+            first = self.read_cfg()
+            with open(client_config.displaced_path(self.cfg), "rb") as fh:
+                kept = fh.read()
+            self.connect(url)
+        self.assertEqual(self.read_cfg(), first)
+        with open(client_config.displaced_path(self.cfg), "rb") as fh:
+            self.assertEqual(fh.read(), kept)
+        self.remove()
+        self.assertEqual(self.model(), "other/foo")
+
+    def test_a_default_picked_after_connecting_stays(self):
+        self.write_cfg(self.ORIGINAL % "")
+        self.connect()
+        self.set_model("other/bar")
+        self.remove()
+        self.assertEqual(self.model(), "other/bar")
+
+    def test_a_default_kiln_displaced_later_is_the_one_given_back(self):
+        self.write_cfg(self.ORIGINAL % "")
+        self.connect()
+        self.set_model("other/bar")
+        self.connect()
+        self.assertEqual(self.model(), "kiln/qwen3.8-27b")
+        self.remove()
+        self.assertEqual(self.model(), "other/bar")
+
+    def test_no_default_before_means_none_after(self):
+        self.write_cfg('{"provider": {"other": {}}}')
+        self.connect()
+        self.assertEqual(self.model(), "kiln/qwen3.8-27b")
+        out = self.remove()
+        self.assertNotIn("model", json.loads(self.read_cfg()))
+        self.assertIn("default model is unset again", out)
+
+    def test_a_fresh_config_loses_kilns_default_on_remove(self):
+        self.connect()
+        self.remove()
+        self.assertEqual(json.loads(self.read_cfg()),
+                         {"$schema": opencode.SCHEMA})
+
+    def test_a_damaged_record_is_kept_and_does_not_block_removal(self):
+        record = client_config.displaced_path(self.cfg)
+        for damage in ("{", "[]", '{"other": 1}'):
+            self.write_cfg(self.ORIGINAL % "")
+            self.connect()
+            with open(record, "w") as fh:
+                fh.write(damage)
+            code, out, err = self.run_cli("--remove")
+            self.assertEqual(code, 0, err)
+            self.assertIn("is damaged", out)
+            self.assertIn("default model is unset again", out)
+            doc = json.loads(self.read_cfg())
+            self.assertEqual(sorted(doc["provider"]), ["other"])
+            self.assertNotIn("model", doc)
+            with open(record) as fh:
+                self.assertEqual(fh.read(), damage)
+        # Connecting again does not write over it either.
+        self.connect()
+        with open(record + ".damaged") as fh:
+            self.assertEqual(fh.read(), damage)
+
+    def test_a_config_connected_before_this_loses_kilns_default(self):
+        self.write_cfg(json.dumps({"model": "kiln/qwen3.8-27b",
+                                   "provider": {"kiln": {}, "other": {}}}))
+        self.remove()
+        self.assertEqual(json.loads(self.read_cfg()),
+                         {"provider": {"other": {}}})
+
+    def test_kiln_start_then_remove_gives_it_back(self):
+        self.write_cfg(json.dumps({"model": "other/foo", "provider": {
+            "other": {}, "kiln": {"options": {}}}}))
+        with mock.patch.object(opencode, "config_path",
+                               lambda override, side=None: self.cfg):
+            self.assertEqual(opencode.follow(
+                platform.here(), "http://127.0.0.1:9/v1", LOCAL,
+                "qwen3.8-27b", []), self.cfg)
+        self.assertEqual(self.model(), "kiln/qwen3.8-27b")
+        self.remove()
+        self.assertEqual(self.model(), "other/foo")
+
+    def test_a_start_on_another_model_keeps_the_first_default(self):
+        self.write_cfg(self.ORIGINAL % "")
+        self.connect()
+        with mock.patch.object(opencode, "config_path",
+                               lambda override, side=None: self.cfg):
+            opencode.follow(platform.here(), "http://127.0.0.1:9/v1", LOCAL,
+                            "qwen3.8-9b", [])
+        self.assertEqual(self.model(), "kiln/qwen3.8-9b")
+        self.remove()
+        self.assertEqual(self.model(), "other/foo")
+
+    def assert_hidden_left_alone(self, extra, word):
+        self.write_cfg(self.ORIGINAL % extra)
+        out = self.connect()
+        self.assertIn(word, out)
+        self.assertIn("was not made OpenCode's default", out)
+        self.assertNotIn("starts on this", out)
+        self.assertNotIn("It starts on kiln/", out)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(doc["model"], "other/foo")
+        self.assertIn("kiln", doc["provider"])
+        self.remove()
+        self.assertEqual(self.model(), "other/foo")
+
+    def test_hidden_by_enabled_providers_is_not_made_the_default(self):
+        self.assert_hidden_left_alone('\n  "enabled_providers": ["other"],',
+                                      "enabled_providers")
+
+    def test_hidden_by_disabled_providers_is_not_made_the_default(self):
+        self.assert_hidden_left_alone('\n  "disabled_providers": ["kiln"],',
+                                      "disabled_providers")
+
+    def test_hiding_kiln_later_moves_the_default_back(self):
+        self.write_cfg(self.ORIGINAL % "")
+        self.connect()
+        doc = json.loads(self.read_cfg())
+        doc["enabled_providers"] = ["other"]
+        self.write_cfg(json.dumps(doc))
+        out = self.connect()
+        self.assertIn("moved back off kiln", out)
+        self.assertEqual(self.model(), "other/foo")
+
+    def test_print_keeps_nothing(self):
+        self.write_cfg(self.ORIGINAL % "")
+        with serve(FakeLlama) as url:
+            self.assertEqual(self.run_cli("--print", "--url", url)[0], 0)
+        self.assertEqual(self.read_cfg(), self.ORIGINAL % "")
+        self.assertFalse(os.path.exists(client_config.displaced_path(self.cfg)))
 
 
 LOCAL = [{"alias": "qwen3.8-27b", "name": "Qwen3.8-27B (local)",
@@ -754,6 +946,23 @@ class BothSidesTest(Base):
         self.assertEqual(self.cli("--remove")[0], 0)
         for p in (self.here_cfg, self.win_cfg):
             self.assertNotIn("provider", self.read(p))
+
+    def test_remove_finds_kiln_behind_a_config_that_came_later(self):
+        self.cli()
+        before = os.path.join(os.path.dirname(self.here_cfg),
+                              "opencode.jsonc")
+        for text, status in (('{"model": "a/b"}', 0), ("{oops", 1)):
+            with open(before, "w") as fh:
+                fh.write(text)
+            code, out, err = self.cli("--remove")
+            self.assertEqual(code, status, err)
+            self.assertIn("Removed the kiln provider from " + self.here_cfg,
+                          out)
+            self.assertNotIn("provider", self.read(self.here_cfg))
+            with open(before) as fh:
+                self.assertEqual(fh.read(), text)
+            os.remove(before)
+            self.cli()
 
     def test_a_broken_windows_config_stops_nothing_here(self):
         os.makedirs(os.path.dirname(self.win_cfg))

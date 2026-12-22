@@ -12,11 +12,12 @@
 # 15 minutes. kiln writes it, and kiln-judge-cursor.json beside it, while the judge
 # is on and Cursor is connected (kiln cursor); kiln disable judge takes both out again.
 #
-# Only a chat on one of kiln's models is judged: for any other model it says allow, which leaves
-# Cursor's own approval settings in charge. It fails closed: no judge or an answer it cannot read
-# asks you about a shell command, and blocks any other call, which Cursor cannot ask about.
-# Anything else that goes wrong exits 2, which Cursor takes as deny (kiln also marks the hook
-# failClosed).
+# Only a chat on one of kiln's models is judged: when Cursor names any other model it says allow,
+# which leaves Cursor's own approval settings in charge. It fails closed: a call that names no model,
+# or one made while kiln's model names cannot be read, is judged too. No judge or an answer it cannot
+# read asks you about a shell command, and blocks any other call, which Cursor cannot ask about.
+# Anything else that goes wrong, a call it cannot read included, exits 2, which Cursor takes as deny
+# (kiln also marks the hook failClosed).
 
 $ErrorActionPreference = "Stop"
 $hookEvent = ""
@@ -115,23 +116,22 @@ $url = $url.TrimEnd("/")
 $timeout = 30
 if ($cfg -and $cfg.timeout_s) { $timeout = [int][math]::Ceiling([double]$cfg.timeout_s) }
 
-$ev = $null
-try { $ev = [Console]::In.ReadToEnd() | ConvertFrom-Json } catch { }
-if (-not $ev) { $ev = New-Object PSObject }
+$ev = [Console]::In.ReadToEnd().TrimStart([char]0xFEFF) | ConvertFrom-Json
+if ($ev -isnot [Management.Automation.PSCustomObject]) { throw "the call is not a JSON object" }
 $hookEvent = [string]$ev.hook_event_name
 $shell = $hookEvent -eq "beforeShellExecution"
-$model = ("{0} {1}" -f $ev.model_id, $ev.model).ToLower()
+$model = ("{0} {1}" -f $ev.model_id, $ev.model).Trim().ToLowerInvariant()
+$names = @()
+if ($cfg -and $cfg.models -is [array]) { $names = @($cfg.models | Where-Object { $_ -is [string] -and $_ }) }
 $ours = [bool]($cfg -and $cfg.all)
-if ($cfg -and $cfg.models) {
-    foreach ($m in $cfg.models) {
-        if ($m -and $model.Contains(([string]$m).ToLower())) { $ours = $true }
-    }
+foreach ($m in $names) {
+    if ($model.Contains($m.ToLowerInvariant())) { $ours = $true }
 }
 if ($hookEvent -eq "beforeSubmitPrompt") {
     if ($ours) { Keep $ev }
     Answer @{ continue = $true }
 }
-if (-not $ours) { Answer @{ permission = "allow" } }
+if ($model -and $names.Count -and -not $ours) { Answer @{ permission = "allow" } }
 
 if ($shell) {
     $tool = "shell"
@@ -142,8 +142,14 @@ if ($shell) {
     if ($inp -is [string]) { try { $inp = $inp | ConvertFrom-Json } catch { } }
     if ($null -eq $inp) { $inp = @{} }
 }
+# The project is the workspace, not the folder the agent chose to run a command in: reads inside the
+# project are allowed without a question. Cursor may write a root as /c:/work/shop.
 $cwd = [string]$ev.cwd
-if (-not $cwd -and $ev.workspace_roots) { $cwd = [string]@($ev.workspace_roots)[0] }
+$roots = @($ev.workspace_roots | Where-Object { $_ -is [string] -and $_ } |
+    ForEach-Object { $_ -replace '^/([A-Za-z]:)', '$1' })
+if ($roots.Count -and ($roots -replace '/', '\') -notcontains ($cwd -replace '/', '\')) {
+    $cwd = $roots[0]
+} elseif (-not $roots.Count -and $shell) { $cwd = "" }
 $body = ConvertTo-Json @{ client = "cursor"; tool = $tool; input = $inp; cwd = $cwd; user = @(Said $ev) } -Compress -Depth 20
 
 try {

@@ -20,7 +20,7 @@ import sys
 import time
 
 from kiln.backends import gguf
-from kiln.core import config, control, features, hardware, plan, server
+from kiln.core import config, control, features, hardware, plan, server, util
 from kiln.core.paths import ROOT, STATE_DIR
 
 HISTORY = os.path.join(STATE_DIR, "switch.json")
@@ -214,7 +214,9 @@ def launch(ctl, target, before, keep, wait, force):
             if not os.path.isfile(PENDING):
                 break
     except KeyboardInterrupt:
+        ignore_signals()
         cancel()
+    ignore_signals()
     # The launcher is in its own session, so neither a signal to this
     # process nor c in kiln tui reaches it. Left running, it would go on
     # to replace the model with nothing to check it or run the hooks.
@@ -240,19 +242,27 @@ def cancelled(ctl, old):
     """Say what serves after a cancel. Once the old model has stopped,
     leave nothing half started: no load, no tunnel to an empty port, no
     judge or Cursor pointed at it. That is what kiln stop does."""
-    srv = ctl.server()
+    ignore_signals()
+    serving = False
     for _ in range(40):
-        # A killed server can answer for a moment while it exits.
-        if srv["state"] == "stopped" or (old and matches(srv, old)):
-            break
-        time.sleep(0.25)
         srv = ctl.server()
-    if old and matches(srv, old):
-        print("Switch cancelled. %s is still serving." % old.label)
-        return 1
-    subprocess.run(ctl.command(["stop"]), cwd=ROOT, stdin=subprocess.DEVNULL)
-    print("Switch cancelled. No model is serving now.%s"
-          % (" To serve the previous one again: kiln start %s" % old.variant if old else ""))
+        if srv["state"] == "stopped":
+            break
+        # Twice, a second apart: a killed server can answer for a moment
+        # while it exits.
+        before, serving = serving, bool(old and matches(srv, old))
+        if before and serving:
+            print("Switch cancelled. %s is still serving." % old.label)
+            return 1
+        time.sleep(1 if serving else 0.25)
+    # Out of reach of the terminal's Ctrl+C, like this process by now.
+    own = ({"creationflags": util.CREATE_NEW_PROCESS_GROUP} if not POSIX
+           else {"start_new_session": True})
+    subprocess.run(ctl.command(["stop"]), cwd=ROOT, stdin=subprocess.DEVNULL, **own)
+    print("Switch cancelled. No model is serving now.")
+    if old:
+        print("To serve the previous one again: kiln switch %s --quant %s%s"
+              % (old.variant, old.quant, " --no-mtp" if old.no_mtp else ""))
     return 1
 
 
@@ -298,7 +308,7 @@ def change(ctl, target, old, keep, wait, force):
         print("Could not load %s. Restoring %s..." % (target.label, old.label), flush=True)
         rc = launch(ctl, old, None, keep, wait, False)
         if rc == CANCELLED or not os.path.isfile(PENDING):
-            return cancelled(ctl, None)
+            return cancelled(ctl, old)
         srv = ctl.server()
         if not rc and matches(srv, old):
             finish(srv, old, old)
@@ -364,6 +374,17 @@ def interrupted(signum, frame):
     raise KeyboardInterrupt
 
 
+SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP")
+           if hasattr(signal, name)]
+
+
+def ignore_signals():
+    """A cancel is under way: a second one must not cut it short. Not
+    SIG_IGN, which kiln stop would inherit."""
+    for s in SIGNALS:
+        signal.signal(s, lambda signum, frame: None)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="kiln switch", allow_abbrev=False,
                                      description="List installed models or switch on the same endpoint.")
@@ -403,9 +424,8 @@ def main(argv=None):
         if POSIX:
             # c in kiln tui, pressed twice, and a closing terminal end
             # this with a signal: cancel as Ctrl+C does.
-            for name in ("SIGTERM", "SIGHUP"):
-                if hasattr(signal, name):
-                    signal.signal(getattr(signal, name), interrupted)
+            for s in SIGNALS[1:]:
+                signal.signal(s, interrupted)
         with exclusive():
             srv = ctl.server()
             old = current(srv)

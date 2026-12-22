@@ -41,6 +41,12 @@ if [ ! -f "$MODEL" ]; then
     echo "ERROR: $MODEL not found. Run: VARIANT=${V_ID} ./kiln.sh get"
     exit 1
 fi
+# As a full disk leaves it. Here, before anything that serves is stopped.
+if [ -n "${MODEL_EMPTY:-}" ]; then
+    echo "ERROR: $MODEL is empty (0 bytes), so it cannot be loaded."
+    echo "       To download it again: VARIANT=${V_ID} ./kiln.sh get"
+    exit 1
+fi
 
 # ── API key (the tunnel URL is public — see lib_api_key.sh) ──
 . "$SCRIPT_DIR/lib_api_key.sh"
@@ -87,6 +93,16 @@ else
     echo "Stopping any existing instances..."
     kiln_stop_server "$PORT" || true
     kiln_stop_tunnel "$PORT" || true
+fi
+
+# With kiln's own server gone, the port is free unless another program
+# has it. That program would answer for a server that cannot start.
+if kiln_port_taken "$PORT" 2>/dev/null; then
+    echo "ERROR: another program is using port $PORT, so llama-server cannot."
+    echo "       Close that program, then run kiln start again."
+    # A tunnel left up would lead to it.
+    if kiln_close_tunnel "$PORT"; then kiln_hooks stop; fi
+    exit 1
 fi
 
 # A switch must release the old server's VRAM before measuring what
@@ -199,6 +215,11 @@ while :; do
     wait "$SERVER_PID" || true
     if [ -z "$OPT_LIMIT" ] || ! kiln_optimize --retry "$LOG" "$CTX" "$SLOTS" "$RETRIES"; then
         echo "ERROR: llama-server exited unexpectedly. Check $LOG for details."
+        # A switch goes back to the last model, on the tunnel it had, and
+        # a start that took over from this one keeps the tunnel too.
+        if [ -z "${KILN_SWITCH_LOAD:-}" ] && ! kiln_was_stopped "$SERVER_PID"; then
+            if kiln_close_tunnel "$PORT" 2>/dev/null; then kiln_hooks stop; fi
+        fi
         exit 1
     fi
     RETRIES=$((RETRIES + 1))
@@ -232,81 +253,83 @@ if [ -n "$NO_TUNNEL" ] || ! command -v cloudflared &>/dev/null; then
     echo "The API is reachable at http://localhost:$PORT/v1"
     echo "API key: $API_KEY"
     echo "Press Ctrl+C to stop the server."
-    wait $SERVER_PID
+    wait "$SERVER_PID" || kiln_server_crashed $? "$PORT" "$SERVER_PID"
     exit 0
 fi
 
-if [ "$PLATFORM" = linux ]; then
-    echo "Starting Cloudflare tunnel..."
-    if [ -n "$(kiln_tunnel_pids "$PORT")" ]; then
-        echo "cloudflared already running; URL unchanged."
-        if [ -f "./cloudflared.url" ]; then cat "./cloudflared.url"; fi
-        CF_PID=""
-    else
-        # kiln_tunnel_pids (lib_tunnel.sh) finds the tunnel on the next
-        # start whether it was given 127.0.0.1 or localhost.
-        cloudflared tunnel --url "http://127.0.0.1:$PORT" >"$CF_LOG" 2>&1 &
-        CF_PID=$!
-        TUNNEL_URL="$(kiln_wait_tunnel_url "$CF_LOG" "$CF_PID")"
-        if [ -n "$TUNNEL_URL" ]; then
-            echo "$TUNNEL_URL/v1" | tee ./cloudflared.url
-        else
-            # A URL left from an earlier tunnel is for a process that is gone.
-            rm -f ./cloudflared.url
-            kiln_tunnel_failed "$CF_LOG" "$PORT"
-        fi
-    fi
-    # The ready hooks after the tunnel: Cursor follows it once
-    # `kiln cursor` has been run here.
-    if [ -f ./cloudflared.url ]; then
-        kiln_hooks ready "$(cat ./cloudflared.url)"
-    fi
-    # Without a tunnel Cursor has nothing to paste the key next to.
-    if [ ! -f "$KILN_TUNNEL_ERROR" ]; then
-        echo
-        echo "============================================================"
+# Linux says which key goes with the URL it printed above; the others
+# print the two together.
+tunnel_banner() {
+    local pad="  "
+    echo
+    echo "============================================================"
+    if [ "$PLATFORM" = linux ]; then
         echo "  API key (paste into Cursor's OpenAI API Key field):"
         echo
         echo "    $API_KEY"
         echo
         echo "  The tunnel URL is public. Requests without this key are"
         echo "  rejected."
-        if [ ! -f .kiln/cursor.json ] && kiln_feature_on cursor; then
-            echo
-            echo "  \`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
-        fi
-        echo "============================================================"
-    fi
-else
-    echo "Starting Cloudflare tunnel..."
-    cloudflared tunnel --url "http://localhost:$PORT" >"$CF_LOG" 2>&1 &
-    CF_PID=$!
-    TUNNEL_URL="$(kiln_wait_tunnel_url "$CF_LOG" "$CF_PID")"
-    # The ready hooks after the tunnel: Cursor follows it once
-    # `kiln cursor` has been run here.
-    if [ -n "$TUNNEL_URL" ]; then
-        kiln_hooks ready "$TUNNEL_URL/v1"
-    fi
-    echo
-    echo "============================================================"
-    if [ -n "$TUNNEL_URL" ]; then
-        echo " Base URL: $TUNNEL_URL/v1"
     else
-        kiln_tunnel_failed "$CF_LOG" "$PORT"
+        pad=" "
+        if [ -n "$TUNNEL_URL" ]; then
+            echo " Base URL: $TUNNEL_URL/v1"
+        else
+            kiln_tunnel_failed "$CF_LOG" "$PORT"
+        fi
+        echo
+        echo " API key (paste into Cursor's OpenAI API Key field):"
+        echo "   $API_KEY"
+        echo
+        echo " The tunnel URL is public. Requests without the key are rejected."
     fi
-    echo
-    echo " API key (paste into Cursor's OpenAI API Key field):"
-    echo "   $API_KEY"
-    echo
-    echo " The tunnel URL is public. Requests without the key are rejected."
     if [ ! -f .kiln/cursor.json ] && kiln_feature_on cursor; then
         echo
-        echo " \`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
+        echo "$pad\`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
     fi
     echo "============================================================"
+}
+
+echo "Starting Cloudflare tunnel..."
+TUNNEL_URL=""
+if [ "$PLATFORM" = linux ] && [ -n "$(kiln_tunnel_pids "$PORT")" ]; then
+    echo "cloudflared already running; URL unchanged."
+    if [ -f ./cloudflared.url ]; then cat ./cloudflared.url; fi
+else
+    # kiln_tunnel_pids (lib_tunnel.sh) finds the tunnel on the next
+    # start whether it was given 127.0.0.1 or localhost.
+    CF_HOST=localhost
+    if [ "$PLATFORM" = linux ]; then CF_HOST=127.0.0.1; fi
+    cloudflared tunnel --url "http://$CF_HOST:$PORT" >"$CF_LOG" 2>&1 &
+    CF_PID=$!
+    # A URL left from an earlier tunnel is for a process that is gone.
+    rm -f ./cloudflared.url
+    TUNNEL_URL="$(kiln_wait_tunnel_url "$CF_LOG" "$CF_PID")"
+    if [ -n "$TUNNEL_URL" ]; then
+        echo "$TUNNEL_URL/v1" > ./cloudflared.url
+        mkdir -p .kiln
+        echo "$CF_PID" > .kiln/tunnel.pid
+        if [ "$PLATFORM" = linux ]; then cat ./cloudflared.url; fi
+    else
+        # Not left to come up later, with nobody told its address.
+        kill "$CF_PID" 2>/dev/null || true
+        CF_PID=""
+        if [ "$PLATFORM" = linux ]; then kiln_tunnel_failed "$CF_LOG" "$PORT"; fi
+    fi
 fi
+# The ready hooks after the tunnel: Cursor follows it once `kiln cursor`
+# has been run here.
+if [ -n "$TUNNEL_URL" ]; then
+    kiln_hooks ready "$TUNNEL_URL/v1"
+elif [ -f ./cloudflared.url ]; then
+    kiln_hooks ready "$(cat ./cloudflared.url)"
+fi
+# On Linux, not without a tunnel: there is nothing to paste the key next to.
+if [ "$PLATFORM" != linux ] || [ ! -f "$KILN_TUNNEL_ERROR" ]; then tunnel_banner; fi
+# Without a tunnel Cursor points nowhere.
+if [ -f "$KILN_TUNNEL_ERROR" ]; then kiln_hooks stop; fi
 echo
 echo "Press Ctrl+C to stop everything."
 
 # ── keep running until interrupted ───────────────────────────
-wait $SERVER_PID
+wait "$SERVER_PID" || kiln_server_crashed $? "$PORT" "$SERVER_PID"

@@ -24,6 +24,18 @@ PROBE_TIMEOUT = 2
 LISTEN_TIMEOUT = 0.3
 
 
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+
+def urlopen(req, timeout):
+    """urllib's own sends even 127.0.0.1 to the proxy http_proxy names,
+    key and all. kiln's server speaks plain http and is asked directly.
+    An https address, given with --url, keeps the proxy it may need."""
+    if req.full_url.startswith("https:"):
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _DIRECT(req, timeout=timeout)
+
+
 def windows_url():
     """The server as Windows reaches it from beside WSL: 127.0.0.1, which
     WSL forwards to a server inside it, under NAT and mirrored alike."""
@@ -55,7 +67,7 @@ def fetch(url, key):
     if key:
         req.add_header("Authorization", "Bearer " + key)
     try:
-        with urllib.request.urlopen(req, timeout=PROBE_TIMEOUT) as r:
+        with urlopen(req, timeout=PROBE_TIMEOUT) as r:
             return r.status, r.read(), _named(r.headers)
     except urllib.error.HTTPError as e:
         try:

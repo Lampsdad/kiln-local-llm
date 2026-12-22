@@ -8,6 +8,7 @@
 #
 #  Sets:
 #    MODEL      path to the weights that will be loaded
+#    MODEL_EMPTY  1 when that file, or a part of it, is empty
 #    MTP        path to the draft model (an MTP head; Muse
 #               Glimmer's DFlash drafter), or empty
 #    MMPROJ     path to the vision projector, or empty
@@ -40,6 +41,16 @@ _sel_root="$(cd "$_sel_dir/../.." && pwd)"
 _sel_py="$KILN_PY"
 _sel_entry="$_sel_root/kiln/__main__.py"
 
+# kiln_whole FILE: neither it nor, when it is part 1 of several, any
+# other part is empty, as a full disk or an interrupted copy leaves one.
+# llama-server cannot load that.
+kiln_whole() {
+    local part
+    for part in ${1/-00001-of-/-?????-of-}; do
+        [ -s "$part" ] || return 1
+    done
+}
+
 MODEL=""
 MTP=""
 MMPROJ=""
@@ -54,13 +65,19 @@ FIT_ARGS=()
 if [ -n "${QUANT:-}" ]; then
     MODEL="./models/${V_PREFIX}-${QUANT}${V_SPLIT:-}.gguf"
 else
+    _empty=""
     for _q in ${V_QUANTS}; do
-        if [ -f "./models/${V_PREFIX}-${_q}${V_SPLIT:-}.gguf" ]; then
-            MODEL="./models/${V_PREFIX}-${_q}${V_SPLIT:-}.gguf"
-            QUANT="$_q"
-            break
-        fi
+        _f="./models/${V_PREFIX}-${_q}${V_SPLIT:-}.gguf"
+        [ -f "$_f" ] || continue
+        # An empty one only when there is no other, for start.sh to name.
+        if kiln_whole "$_f"; then MODEL="$_f"; QUANT="$_q"; break; fi
+        echo "  [WARN] skipping $_f: it is empty (0 bytes)"
+        _empty="${_empty:-$_q}"
     done
+    if [ -z "$MODEL" ] && [ -n "$_empty" ]; then
+        QUANT="$_empty"
+        MODEL="./models/${V_PREFIX}-${QUANT}${V_SPLIT:-}.gguf"
+    fi
     # Nothing on disk: name the historical default so the
     # "not found" message below points somewhere real.
     if [ -z "$MODEL" ]; then
@@ -79,6 +96,9 @@ else
     fi
 fi
 
+MODEL_EMPTY=""
+if [ -f "$MODEL" ] && ! kiln_whole "$MODEL"; then MODEL_EMPTY=1; fi
+
 # ── MTP head and vision projector ───────────────────────────
 # The family lists its own, best precision first; kiln get
 # downloads whichever the card had room for. Families without
@@ -91,7 +111,7 @@ fi
 # script, which is how a missing mmproj used to kill start_mac.sh
 # before it printed anything.
 for _f in ${V_MTP_FILES:-}; do
-    if [ -z "$MTP" ] && [ -f "./models/$_f" ]; then
+    if [ -z "$MTP" ] && [ -s "./models/$_f" ]; then
         MTP="./models/$_f"
     fi
 done
@@ -102,7 +122,7 @@ if [ "${KILN_NO_MTP:-0}" = "1" ]; then
     MTP=""
 fi
 for _f in ${V_MMPROJ_FILES:-}; do
-    if [ -z "$MMPROJ" ] && [ -f "./models/$_f" ]; then
+    if [ -z "$MMPROJ" ] && [ -s "./models/$_f" ]; then
         MMPROJ="./models/$_f"
     fi
 done
@@ -349,4 +369,4 @@ kiln_slot_args() {
     fi
 }
 
-unset _sel_dir _sel_root _sel_py _q _f
+unset _sel_dir _sel_root _sel_py _q _f _empty

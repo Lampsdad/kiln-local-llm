@@ -70,6 +70,9 @@ class Sandbox(unittest.TestCase):
         self.download(OLD)
         self.download(NEW)
         sw.remember(OLD, None)
+        # A cancel leaves this process deaf to a second one.
+        for s in sw.SIGNALS:
+            self.addCleanup(signal.signal, s, signal.getsignal(s))
 
     def download(self, setup):
         paths = []
@@ -290,10 +293,35 @@ class Switching(Sandbox):
         self.ctl.command.assert_called_once_with(["stop"])
         run.assert_called_once()
         self.assertIn("No model is serving", text)
-        self.assertIn("kiln start base", text)
+        self.assertIn("kiln switch base --quant UD-Q5_K_XL --no-mtp", text)
         self.assertEqual(self.load.call_count, 1)
         self.hooks.assert_not_called()
         self.assertEqual(sw.saved("current"), OLD)
+
+    def test_one_last_answer_from_a_server_going_down_is_not_serving(self):
+        self.ctl.server.side_effect = [facts(OLD), facts(OLD), facts(None)]
+        self.load.side_effect = lambda *args: sw.CANCELLED
+        with mock.patch.object(subprocess, "run") as run, \
+                mock.patch.object(sw.time, "sleep") as sleep:
+            self.assertIn("No model is serving", self.cli("9b", rc=1))
+        run.assert_called_once()
+        self.assertEqual(sleep.call_args_list, [mock.call(1)])
+
+    @unittest.skipIf(os.name == "nt", "a second cancel is a signal on POSIX")
+    def test_a_second_cancel_does_not_skip_kiln_stop(self):
+        self.ctl.server.return_value = facts(None)
+
+        def stop(*args, **kw):
+            for s in sw.SIGNALS:
+                os.kill(os.getpid(), s)
+            # Nor does the terminal's Ctrl+C reach kiln stop itself.
+            self.assertTrue(kw["start_new_session"])
+            stopped.append(1)
+        stopped = []
+        with mock.patch.object(subprocess, "run", stop), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sw.cancelled(self.ctl, OLD), 1)
+        self.assertEqual(stopped, [1])
 
     def test_cancel_during_the_restore_does_not_try_again(self):
         def fail_then_cancel(*args):
@@ -302,7 +330,7 @@ class Switching(Sandbox):
             return 1 if self.load.call_count == 1 else sw.CANCELLED
         self.load.side_effect = fail_then_cancel
         with mock.patch.object(subprocess, "run") as run:
-            self.assertIn("No model is serving", self.cli("9b", rc=1))
+            self.assertIn("kiln switch base --quant UD-Q5_K_XL --no-mtp", self.cli("9b", rc=1))
         self.assertEqual(self.load.call_count, 2)
         run.assert_called_once()
         self.hooks.assert_not_called()

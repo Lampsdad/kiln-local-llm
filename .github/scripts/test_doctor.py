@@ -208,9 +208,47 @@ class Doctor(unittest.TestCase):
 
     def test_busy_or_loading_skips_generation(self):
         self.responses["/health"] = 503, {"error": {"message": KEY}}
-        self.assertFalse(self.report()["ok"])
+        self.patch(plan, "planned_ctx", lambda *args: 0)
+        report = self.report()
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.rows["Fit"]["status"], "warn")
+        self.assertEqual(report["next"], "Wait and retry kiln doctor")
         self.assertIn("loading", self.rows["Server"]["detail"])
         self.assertEqual(len(self.seen), 1)
+
+    def test_a_server_failure_comes_before_a_fit_or_disk_warning(self):
+        self.patch(plan, "planned_ctx", lambda *args: 0)
+        self.responses["/health"] = 500, {}
+        self.assertIn("owns the port", self.report()["next"])
+        self.assertEqual(self.rows["Fit"]["status"], "warn")
+        # Stopped: making room comes before the start that needs it.
+        self.patch(server, "listening", lambda _: False)
+        self.assertIn("smaller setup", self.report()["next"])
+
+    def test_a_tunnel_left_open_is_reported(self):
+        self.patch(control, "processes", lambda *args: (False, True))
+        self.patch(tunnel, "tunnel_url",
+                   lambda: "https://example.trycloudflare.com")
+        for on in (True, False):    # a switch is no reason to hide it
+            config.set_enabled("tunnel", on)
+            with mock.patch.object(server, "listening", lambda _: False):
+                self.report()
+            self.assertEqual((self.rows["tunnel"]["status"],
+                              self.rows["tunnel"]["fix"]),
+                             ("warn", "kiln stop"))
+        config.set_enabled("tunnel", True)
+        Path(server.KEY_FILE).write_text("different")
+        self.report()
+        self.assertEqual(self.rows["tunnel"]["fix"], "kiln stop")
+        # kiln's own server, on the key from before `kiln key rotate`.
+        with mock.patch.object(control, "processes", lambda *args: (True, True)):
+            self.report()
+        self.assertEqual(self.rows["API key"]["status"], "fail")
+        self.assertEqual(self.rows["tunnel"]["status"], "ok")
+        # Behind a model that is still loading it is expected.
+        self.responses["/health"] = 503, {"error": {}}
+        self.report()
+        self.assertEqual(self.rows["tunnel"]["status"], "ok")
 
     def test_empty_chat_or_http_error_stops_before_tool_request(self):
         for self.responses["chat"] in (completion(content="  "), (400, AUTH_ERROR),

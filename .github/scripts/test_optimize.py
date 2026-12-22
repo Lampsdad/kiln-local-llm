@@ -25,6 +25,7 @@ class Sandbox(unittest.TestCase):
         self.root = Path(tmp.name)
         self.state = self.root / ".kiln" / "optimize.json"
         self.patch(opt, "PATH", str(self.state))
+        self.patch(opt, "LAST", str(self.root / ".kiln" / "optimize-last.json"))
         self.patch(config, "PATH", str(self.root / ".kiln" / "config.json"))
         env = mock.patch.dict(os.environ, {})
         env.start()
@@ -164,10 +165,6 @@ class Recovery(Sandbox):
 
 
 class LastChoice(Sandbox):
-    def setUp(self):
-        super().setUp()
-        self.patch(opt, "LAST", str(self.root / ".kiln" / "optimize-last.json"))
-
     def test_the_tui_row_is_the_last_choice_and_whether_this_start_skips_it(self):
         self.assertEqual(opt.board_row({}), {"last": {}, "env_off": False})
         doc = {"model": "m.gguf", "planned": 131072, "window": 98304, "slots": 1,

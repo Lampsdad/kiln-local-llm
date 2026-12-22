@@ -337,6 +337,7 @@ class Share(Sandbox):
         self.write(self.results, bench_doc())
         code, out = self.share()
         url = [w for w in out.split() if w.startswith("https://")][0]
+        self.assertIn("Opening this link sends the report to GitHub", out)
         base, query = url.split("?", 1)
         self.assertEqual(base, selfupdate.REPO_URL + "/issues/new")
         q = urllib.parse.parse_qs(query)
@@ -354,6 +355,7 @@ class Share(Sandbox):
         code, out = self.share()
         self.assertEqual(code, 0)
         url = [w for w in out.split() if w.startswith("https://")][0]
+        self.assertNotIn("Opening this link sends", out)
         self.assertNotIn("report=", url)
         self.assertIn("template=" + share.TEMPLATE, url)
         self.assertIn("paste the file's contents", out)
@@ -361,22 +363,35 @@ class Share(Sandbox):
     def test_the_machine_keeps_one_random_id(self):
         self.write(self.results, bench_doc())
         self.share()
-        first = json.load(open(self.saved, encoding="utf-8"))["id"]
+        def saved_id():
+            with open(self.saved, encoding="utf-8") as fh:
+                return json.load(fh)["id"]
+
+        first = saved_id()
         self.assertRegex(first, "^[0-9a-f]{16}$")
         self.share()
-        self.assertEqual(json.load(open(self.saved, encoding="utf-8"))["id"], first)
+        self.assertEqual(saved_id(), first)
         self.write(self.ids, {"id": "../not-an-id"})
         self.share()
-        again = json.load(open(self.saved, encoding="utf-8"))["id"]
+        again = saved_id()
         self.assertRegex(again, "^[0-9a-f]{16}$")
         self.assertNotEqual(again, first)
 
-    def test_json_prints_the_report_and_saves_nothing(self):
+    def test_help_explains_the_preview_and_prefilled_link(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            share.main(["--help"])
+        help_text = " ".join(out.getvalue().split())
+        self.assertIn(".kiln/community.json", help_text)
+        self.assertIn("before you submit", help_text)
+        self.assertFalse(os.path.exists(self.ids))
+
+    def test_json_saves_only_the_id(self):
         self.write(self.results, bench_doc())
         code, out = self.share("--json")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), community.validate(json.loads(out)))
         self.assertFalse(os.path.exists(self.saved))
+        self.assertTrue(os.path.exists(self.ids))
 
     def test_a_file_from_before_speeds_were_kept_gives_its_run(self):
         doc = bench_doc()
@@ -424,7 +439,8 @@ class Maintainer(Sandbox):
         self.assertTrue(community_table.add(json.dumps(report(rid="bbbbbbbb")), store)[1])
         out = os.path.join(self.dir, "table.json")
         table = community_table.build(store, out)
-        self.assertEqual(json.load(open(out, encoding="utf-8")), table)
+        with open(out, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), table)
         self.assertEqual(table["machines"], 2)
 
     def test_add_refuses_what_is_not_a_good_report(self):

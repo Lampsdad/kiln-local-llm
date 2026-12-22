@@ -23,7 +23,7 @@ import sys
 import time
 import urllib.parse
 
-from kiln.core import community, config, features, platform
+from kiln.core import community, config, features, platform, util
 from kiln.core.paths import ROOT, STATE_DIR
 
 # selfupdate.REPO_URL's issues; a test holds the two together.
@@ -47,15 +47,6 @@ def machine_id():
     rid = secrets.token_hex(8)
     config.write({"id": rid}, ID_FILE)
     return rid
-
-
-def benchmark():
-    try:
-        with open(RESULTS_FILE, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    return doc if isinstance(doc, dict) else None
 
 
 def measured(doc):
@@ -175,12 +166,12 @@ def show(report, left, url, whole):
     print()
     print(" Saved as %s. Besides the above it holds the date and a random"
           % os.path.basename(REPORT_FILE))
-    print(" id for this machine, so a newer report replaces this one. No file")
-    print(" paths, host or user names, keys or addresses.")
+    print(" ID that links reports from this checkout. No file paths, host or")
+    print(" user names, keys or addresses.")
     print()
     if whole:
-        print(" To share it, open this link, read the report in the form, and")
-        print(" press Submit new issue (a GitHub account is needed):")
+        print(" Opening this link sends the report to GitHub. Review it here first.")
+        print(" To publish it, press Submit new issue on GitHub:")
     else:
         print(" To share it, open this link and paste the file's contents into")
         print(" the Report box (it is too long to put in the link):")
@@ -192,12 +183,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(
         prog="kiln share",
         description="Prepare a report of the speeds kiln's benchmark measured on "
-                    "this machine, for kiln's community table. It sends "
-                    "nothing: it prints a link to post it yourself.")
+                    "this machine. Opening a prefilled link sends the report to "
+                    "GitHub before you submit it. Even a JSON preview saves a random "
+                    "ID in .kiln/community.json to link reports from this checkout.")
     p.add_argument("--json", action="store_true",
                    help="print only the report, as JSON")
     args = p.parse_args(argv)
-    doc = benchmark()
+    doc = util.read_json(RESULTS_FILE)
     if not doc:
         print("No measured speeds yet. The benchmark measures them: press b "
               "in kiln tui. Then kiln share prepares the report.")

@@ -213,7 +213,6 @@ def canned_status(state="stopped", bench_doc=None):
             model("9b", "Qwen3.8-9B distill [b]x[/b]", "", False, 0, 0,
                   get={"quant": "Q8_0", "ctx": 262144, "gb": 9.8}),
         ],
-        "shared": {"mtp": "mtp.gguf", "vision": "mmproj.gguf"},
         "server": {"state": state, "port": 8081,
                    "local_url": "http://127.0.0.1:8081/v1",
                    "alias": "alias-base" if state == "ready" else "",
@@ -1552,7 +1551,28 @@ class App(unittest.TestCase):
         self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base",
                                          "links": []}])
 
-    def test_delete_sends_only_the_other_names_it_shows(self):
+    def test_delete_with_more_links_than_fit_deletes_nothing(self):
+        # It once deleted the model and three of them, and left the rest
+        # holding the space where nothing would find them again.
+        st = canned_status()
+        st["models"][0]["disk"]["linked"] = True
+        ctl = FakeControl(st)
+        ctl.found = {"delete": [os.path.abspath("copy-%d.gguf" % i)
+                                for i in range(4)],
+                     "kept": [], "missing": 0, "frees": 0}
+        said = []
+
+        async def go(app, pilot):
+            app.notify = lambda text, **kw: said.append(text)
+            await pilot.press("D")
+            await self.until(pilot, lambda: len(said) > 1)
+            self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+        self.drive(go, ctl, size=(80, 24))
+        self.assertIn("4 other names", said[-1])
+        self.assertIn("kiln rm base in a terminal", said[-1])
+        self.assertEqual(ctl.requests, [])
+
+    def test_delete_lists_the_other_names_it_deletes(self):
         # Six files and three long names still fit 80x24, buttons too.
         st = canned_status()
         disk = st["models"][0]["disk"]
@@ -1562,7 +1582,7 @@ class App(unittest.TestCase):
         ctl = FakeControl(st)
         far = os.path.join(os.path.abspath(os.sep), "srv", "shared-models",
                            "a-folder-name-long-enough-to-wrap", "x" * 30)
-        names = [os.path.join(far, "copy-%d.gguf" % i) for i in range(4)]
+        names = [os.path.join(far, "copy-%d.gguf" % i) for i in range(3)]
         ctl.found = {"delete": names, "kept": [], "missing": 0, "frees": 0}
 
         async def go(app, pilot):
@@ -1572,11 +1592,8 @@ class App(unittest.TestCase):
                 if isinstance(app.screen, self.tui_app.Confirm):
                     break
             body = app.screen.body
-            for path in names[:3]:
+            for path in names:
                 self.assertIn(path, body)
-            self.assertNotIn(names[3], body)
-            self.assertIn("and 1 more, left for kiln rm base in a terminal",
-                          body)
             # Room for the names: three lines of the files in models.
             self.assertIn("and 5 more\n", body)
             # The heading, every line of the body and both buttons are
@@ -1589,7 +1606,7 @@ class App(unittest.TestCase):
             await pilot.pause(0.2)
         self.drive(go, ctl, size=(80, 24))
         self.assertEqual(ctl.requests, [{"action": "rm", "variant": "base",
-                                         "links": names[:3]}])
+                                         "links": names}])
 
     def test_delete_shows_the_home_folder_as_a_tilde(self):
         self.assertEqual(
@@ -2397,10 +2414,58 @@ class App(unittest.TestCase):
                 return job
         return Ctl(canned_status("ready"))
 
+    def test_c_asks_before_it_stops_a_model_that_serves(self):
+        # On macOS and Linux start.sh stays in the foreground, so its job
+        # still runs while the model serves: c killed it without a word.
+        async def start(app, pilot, state, alias):
+            job = control.Job("9", "start", "Start", ["start", "base"])
+            job.cancel = lambda: cancelled.append(state)
+            app.ctl.jobs["9"] = job
+            app.attach(job)
+            app.status["server"].update(state=state, alias=alias)
+            await pilot.press("c")
+            await pilot.pause(0.1)
+
+        async def go(app, pilot):
+            await start(app, pilot, "loading", "")
+            self.assertEqual(cancelled, ["loading"])
+            # The model it replaces, still up while the new one starts.
+            await start(app, pilot, "ready", "alias-9b")
+            self.assertEqual(cancelled, ["loading", "ready"])
+            for alias in ("", control.hardware.MODELS["base"]["alias"]):
+                await start(app, pilot, "ready", alias)
+                self.assertIsInstance(app.screen, self.tui_app.Confirm)
+                self.assertEqual(app.screen.heading, "Stop the server?")
+                await pilot.press("escape")
+                await pilot.pause(0.1)
+            self.assertEqual(cancelled, ["loading", "ready"])
+            self.assertEqual(app.ctl.requests, [])
+        cancelled = []
+        self.drive(go, FakeControl(canned_status("ready")))
+
+    def test_a_job_that_never_ran_is_said(self):
+        # kiln could not be started: it is over before the first look.
+        ctl, said = self.job_control(), []
+
+        def run(req):
+            job = control.Job("1", req["action"], "Set up OpenCode", ["x"])
+            ctl.jobs["1"] = job
+            job.start([os.path.join(ROOT, "no-such-program")], lambda: None)
+            return job
+        ctl.run = run
+
+        async def go(app, pilot):
+            app.notify = lambda text, **kw: said.append(text)
+            await pilot.press("o")
+            self.assertTrue(await self.job_done(app, pilot))
+            self.assertIn("Set up OpenCode failed (exit 127). The output is "
+                          "under Activity.", said)
+        self.drive(go, ctl)
+
     async def job_done(self, app, pilot):
         return await self.until(pilot, lambda: (
             app.job_id and not app.ctl.jobs[app.job_id].running
-            and not app.job_seen_running and app.job_state != "running"))
+            and app.job_reported and app.job_state != "running"))
 
     def test_a_job_has_activity_while_it_runs_then_hands_it_back(self):
         async def go(app, pilot):

@@ -191,9 +191,11 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Install llama.cpp and cloudflared, and put kiln on PATH | `kiln setup` | `./kiln.sh setup` |
 | What this GPU can run | `kiln hardware` | `./kiln.sh hardware` |
 | Prepare your measured speeds to post for others | `kiln share` | `./kiln.sh share` |
+| Preview a download | `kiln get --dry-run` | `./kiln.sh get --dry-run` |
 | Download what kiln recommends | `kiln get` | `./kiln.sh get` |
 | Download a named model | `kiln get base` | `./kiln.sh get base` |
 | Download both Qwen3.8-27B builds | `kiln get both` | `./kiln.sh get both` |
+| Preview a removal, including hard links | `kiln rm gemma-12b --dry-run` | `./kiln.sh rm gemma-12b --dry-run` |
 | Delete a model's files | `kiln rm gemma-12b` | `./kiln.sh rm gemma-12b` |
 | Serve a model | `kiln start` | `./kiln.sh start` |
 | Serve a named model | `kiln start ablit` | `./kiln.sh start ablit` |

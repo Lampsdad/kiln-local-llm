@@ -42,9 +42,10 @@ that an agent's subagents, or two apps, do not wait their turn. Without
 it kiln starts the server with one slot, and they do. The slots share
 the one window the server opens, where a plain `--parallel N` would
 give each a part of it. `kiln slots` alone shows the setting and what
-kiln suggests for the model a bare start runs, and `kiln slots 1` goes
-back to one at a time. It is kept in `.kiln/config.json`, and the next
-start uses it. A start opens no more slots than its model's window has
+kiln suggests for the model a bare start runs. With multiple slots it
+shows the adjusted shared window and the budget for one conversation.
+`kiln slots 1` goes back to one at a time. Kiln saves the setting in
+`.kiln/config.json` for the next start. A start opens no more slots than its model's window has
 room for, counting 96K tokens for the main conversation and 32K for
 each other slot, four at most: a 228K window gets four and a 112K
 window stays at one, whatever is set. What it gains and what it costs
@@ -87,7 +88,19 @@ Override the model and the quant with environment variables:
 VARIANT=base QUANT=UD-Q4_K_XL ./kiln.sh get
 ```
 
-On Windows, `kiln get base` asks for the quant instead.
+Use `kiln get --dry-run` on Windows or `./kiln.sh get --dry-run` on
+macOS and Linux to preview the files and estimated download size without
+installing packages or updating llama.cpp.
+On macOS and Linux a normal download asks for confirmation at a terminal.
+Use `--yes` to skip the download question, and the one about upgrading
+llama.cpp for a model that needs a newer build. Scripts with closed input
+run unattended.
+On Windows, `kiln get base` asks for the quant instead, and `--yes`
+takes every default without asking.
+
+If kiln cannot read the llama.cpp build, it shows the required build
+and warns that compatibility is unverified. The download can continue.
+A known incompatible build still blocks the download until upgraded.
 
 `kiln rm VARIANT` deletes a model's files from `models/`: every quant
 of it there, including the finished parts of a split quant whose
@@ -106,9 +119,16 @@ deletes them too. Windows lists a file's names itself; on Linux and
 macOS kiln looks through your home folder and then the rest of that
 disk, for 30 s at most, and says how many names it did not find. It
 keeps a name another model in `models/` uses, and deletes each name
-only while it is still the same file. With `--yes`, the other names
-stay. Whenever a name is left, found or not, it ends by saying how
-many and how much space stays in use, and exits with an error.
+only while it is still the same file.
+
+Use `kiln rm VARIANT --dry-run` to review the files and hard links
+without deleting anything; it works while the model is being served
+too. Plain `--yes` stops before deleting any
+files if links outside `models/` would keep space in use. Run
+`kiln rm VARIANT` without flags to review those links while the
+original path still exists. The app deletes only the outside names
+you approved. If links remain after removal, kiln reports how much
+space they still hold and exits with an error.
 
 Every platform serves every model, with its MTP head and vision
 projector where it has them, behind the generated API key.
@@ -153,7 +173,9 @@ and appear in server statistics. Use `--no-inference` to skip both.
 on the side where you run it. It checks the address, key reference
 and listed model without running client commands. For Cursor it checks
 pending changes and compares the saved override with kiln's record.
-The tunnel check looks at the local process and its log. Doctor never
+The tunnel check looks at the local process and its log, and warns when
+a tunnel is still open with no server behind it (`kiln stop` closes it).
+Doctor never
 contacts a client URL or tests the public route, Cursor's encrypted key
 or a running editor. A custom endpoint can explain a warning.
 
@@ -261,8 +283,9 @@ need no change. The steps:
 
 **Cancelling.** If the old model has not stopped yet, it keeps serving.
 After that, kiln stops the load and leaves nothing running, as
-`kiln stop` does, and says which `kiln start` brings the old model
-back. Running `kiln stop` during a switch cancels it the same way.
+`kiln stop` does. It prints a `kiln switch` command with the previous
+quant and draft setting so you can bring the same setup back.
+Running `kiln stop` during a switch cancels it the same way.
 
 **What it refuses.** kiln switches only a server it started and can
 verify with its key. It refuses while a model is still loading, when
@@ -619,8 +642,9 @@ Delete the file to start again from zero.
 the files it would delete and asks, with Cancel as the default, and
 runs `kiln rm`. Where a file is hard-linked, it first looks for the
 file's other names, as `kiln rm` does, lists up to three in the same
-question, and deletes the ones it lists, so the space is freed; the
-job's output says if any name is left. It will not delete the
+question, and deletes the ones it lists, so the space is freed. With
+more than three it deletes nothing and points you to `kiln rm`, which
+shows them all. It will not delete the
 model being served; stop it first with `x`.
 
 Under the models, **Estimated speed** gives the highlighted model's
@@ -751,10 +775,12 @@ performance. Unknown GPU configurations get the raw tokens per second.
 report for other people with the same GPU. It reads
 `kiln-benchmark.json`, saves the report as `kiln-community-report.json`,
 prints it, and prints a link. The link opens a new GitHub issue with the
-report already in the form. kiln sends nothing: you read the report and
-press Submit yourself, or you don't. If the report is too long for a
-link, kiln prints the plain form link and asks you to paste the file.
-`kiln share --json` prints only the report.
+report already in the form. Review the report locally first. Opening
+the prefilled link sends the report to GitHub. Pressing Submit publishes
+it. If the report is too long for a link, kiln prints the plain form
+link and asks you to paste the file. `kiln share --json` prints the
+report without creating a report file. Even this preview creates the
+local ID on first use.
 
 A report holds the GPU's name and memory, the platform (Linux, WSL,
 Windows or macOS), the kiln release and llama.cpp build, and for each
@@ -763,7 +789,7 @@ draft acceptance, the window that loaded and the day it was measured.
 A setup that failed to load says only that. There are no file paths,
 host or user names, keys, addresses or error messages. It also holds a
 random id that kiln keeps in `.kiln/community.json`, so a newer report
-from the same machine replaces its older one instead of counting twice.
+from the same checkout replaces its older one instead of counting twice.
 
 Reports a maintainer accepts go into `kiln/core/community.json`, which
 ships with kiln. `kiln hardware` then shows a "Reported for the RTX
@@ -832,7 +858,7 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 
 | Variable | What it does |
 |---|---|
-| `KILN_MIN_CTX` | The context bar kiln sizes for, in tokens: 96K unless set. Lower favours quant quality, higher favours the window. See [models.md](models.md#trading-context-against-quality). |
+| `KILN_MIN_CTX` | The context bar kiln sizes for, in tokens (`98304`, or `96K`): 96K unless set. Lower favours quant quality, higher favours the window. See [models.md](models.md#trading-context-against-quality). |
 | `KILN_NO_OPTIMIZE=1` | Skip [automatic sizing adjustments and recovery](#kiln-optimize) for this launch. |
 | `KILN_NO_TUNNEL=1` | `kiln start` opens no tunnel: no public URL, though the server still listens on your LAN, behind the key. Cursor cannot reach it then. `l` in the app does the same. For good: `kiln disable tunnel`. |
 | `KILN_SLOTS` | The slots this one start opens, 1 to 8, whatever `kiln slots` saved and whatever the window has room for. The benchmark sets it to 1. |
@@ -874,8 +900,8 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | `--api-key-file` | `api_key.txt` | see [Security](../README.md#security-in-brief) |
 
 The batch sizes and KV precision are reasoned from the architecture,
-**not measured**. `kiln bench` (`benchmark.{bat,sh}`) measures them so
-you can confirm or override.
+**not measured**. `kiln bench` measures them so you can
+confirm or override.
 
 ---
 
@@ -912,8 +938,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `download.bat` | Finds Python and runs `download.py`, which asks for the model (argument 1 skips that) and the quant, and checks free space. Resumable. |
 | `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma, Inkling and Muse Glimmer, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. Context comes from `hardware.py`; without Python it passes `--fit on`, and with no GPU readable it assumes a 32 GB card (114,688). |
-| `benchmark.bat` | Quant speed, ubatch sweep, KV precision, throughput vs depth. |
-| `quality.bat` | KL-divergence of each Qwen3.8-27B quant against Q8_0. |
+| `sweep.bat` | `kiln bench`: quant speed, ubatch sweep, KV precision, throughput vs depth. `kiln quality`: KL-divergence of each Qwen3.8-27B quant against Q8_0. |
 | `cleanup.bat` | Reclaim space from superseded GGUFs. Requires typing `DELETE`. |
 | `lib_variants.bat` | Resolves a build to its repo, filename prefix, Cursor alias, MTP head, projector and launch flags. Reads the registry from `hardware.py`. |
 | `lib_api_key.bat` | Generates the API key, locks the file to your account, hands back `API_KEY`. |
@@ -943,6 +968,7 @@ release, so old paths keep working.
 | `core/control.py` | Reads the same state as the status board and runs kiln commands for `kiln tui` and the benchmark, from a fixed list. |
 | `core/server.py` | The API key, what answers on kiln's port, and the URL a client on this machine should use. |
 | `core/plan.py` | What kiln would serve from this checkout: the files on disk for each model, the window `kiln start` would open, and the models a client config lists. |
+| `core/board.py` | `kiln status`, on both platforms: what is installed, on disk and running, and the one thing to do next. `kiln.sh` and `kiln.bat` print a short version of their own without Python. |
 | `core/community.py` | The community table: what a `kiln share` report may hold and the checks a posted one passes, the table built from accepted reports (`community.json`), and the lines `kiln hardware` and `kiln tui` show from it. |
 | `core/platform.py` | Windows, WSL, Linux or macOS, and from WSL the Windows side: each side's home folder, environment and paths. |
 | `core/paths.py` / `core/util.py` | Where the checkout and its files are; small helpers the features share. |
@@ -963,7 +989,7 @@ release, so old paths keep working.
 | `features/selfupdate.py` | Fast-forwards the checkout to the newest release, or to `main` if you opted in. Refuses rather than overwrite local edits or commits. Behind `kiln self-update` and the board's `kiln` row. |
 | `features/bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
 | `features/fidelity.py` | The benchmark's fidelity check (`bench --fidelity`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
-| `features/sweep.py` | The steps of `kiln bench` and `kiln quality`, behind `benchmark` / `quality` `.sh` and `.bat`, which keep each platform's wording. |
+| `features/sweep.py` | The steps of `kiln bench` and `kiln quality`, behind `sweep.sh` and `sweep.bat`. |
 | `features/tui.py` / `features/tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app, its Activity dashboard included. |
 
 **macOS and Linux** (`scripts/unix/`)
@@ -974,13 +1000,13 @@ release, so old paths keep working.
 | `update.sh` | `kiln update`: the newest llama.cpp build into `llama-bin/`, keeping the old one by its number in `llama-bin-bNNNNN/`. `kiln get` runs it for a model that needs a newer build. |
 | `lib_llama_bin.sh` | Installs the newest llama.cpp build into `llama-bin/`: on NVIDIA the CUDA build matched to the driver, otherwise Vulkan, then CPU; Metal on Apple Silicon. Behind `install.sh` and `update.sh`. |
 | `lib_tunnel.sh` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared`. Behind `kiln stop` and `start.sh`. |
-| `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, and reads the tunnel's URL. Behind `kiln stop`, the status board, `start.sh`, `benchmark.sh` and `quality.sh`. |
+| `lib_server.sh` | Finds or stops kiln's own llama-server, the one on kiln's port, and reads the tunnel's URL. Behind `kiln stop`, `start.sh` and `sweep.sh`. |
 | `lib_features.sh` | Asks `features.py` which features are on, and runs their hooks. Behind `kiln.sh` and `start.sh`. |
 | `kiln_path.sh` | Links `~/.local/bin/kiln` to this checkout's `kiln.sh`. Behind `kiln path` and `install.sh`. |
 | `download.sh` | Picks the model this GPU is sized for, then runs `download.py`. `QUANT=` and `VARIANT=` override. |
 | `start.sh` | Tuned launcher. Context comes from `hardware.py`, falling back to `--fit on`. `start_mac.sh` / `start_linux.sh` / `start_fedora.sh` run it for their platform. |
 | `cursor_tunnel.sh` | Runs a quick tunnel to port 8080 on its own, for a systemd service, and points Cursor at each new URL once `kiln cursor` has been run. Turns Cursor's override off when it stops. Opens no tunnel while the tunnel is turned off, and leaves Cursor alone while Cursor is. |
-| `benchmark.sh` / `quality.sh` / `cleanup.sh` | Shell twins of the Windows tools. |
+| `sweep.sh` / `cleanup.sh` | Shell twins of the Windows tools. |
 | `lib_variants.sh` / `lib_api_key.sh` | Shell twins of the Windows libraries. |
 | `lib_select.sh` | Picks the weights, MTP head, vision projector and context for a launch, and builds the per-family server flags. Used by `start.sh`. |
 | `lib_python.sh` | Finds a Python that actually runs, and strips the CR that Windows Python puts on every line. |
@@ -1079,8 +1105,7 @@ want *these* models running *well*:
   On a 12 GB card that means a different *model*, not just a smaller
   context.
 - **A measurement path, not just claims.** `kiln bench`
-  (`benchmark.{bat,sh}`) and `kiln quality` (`quality.{bat,sh}`) let you
-  check every tuning decision here against your own hardware and your
+  and `kiln quality` let you check every tuning decision here against your own hardware and your
   own copies of the files.
 - **Remote access built in.** A Cloudflare tunnel plus a generated API
   key, so you can point Cursor at your desktop GPU from a laptop.
