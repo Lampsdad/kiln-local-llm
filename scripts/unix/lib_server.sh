@@ -75,15 +75,19 @@ kiln_stop_server() {
 # On 0.0.0.0 the port can look free to the server while another program
 # has it on 127.0.0.1, where kiln would then read that program's answer.
 # Not on the first answer: a server on its way out loses its command
-# line, which kiln_server_pids reads, before its port.
+# line, which kiln_server_pids reads, before its port. Each try is
+# capped: connecting to a program that has hung takes over a minute.
 kiln_port_taken() {
-    local n=0
-    while (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; do
-        [ "$n" -lt 25 ] || return 0
-        n=$((n + 1))
-        sleep 0.2 2>/dev/null || { sleep 1; n=$((n + 4)); }
+    local rc end=$((SECONDS + 5))
+    while :; do
+        rc=0
+        curl -s -o /dev/null --noproxy '*' --connect-timeout 1 --max-time 1 \
+            "http://127.0.0.1:$1/" 2>/dev/null || rc=$?
+        # 7: refused, so nothing is there. 127: no curl to ask with.
+        case "$rc" in 7 | 127) return 1 ;; esac
+        [ "$SECONDS" -lt "$end" ] || return 0
+        sleep 0.2 2>/dev/null || sleep 1
     done
-    return 1
 }
 
 # kiln_was_stopped PID: kiln stop, another start or a switch stopped it.

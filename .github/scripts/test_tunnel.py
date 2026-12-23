@@ -444,6 +444,9 @@ class Watched(unittest.TestCase):
         else:
             subprocess.run(["bash", "-c", ". scripts/unix/lib_server.sh; kiln_stop_server %d"
                             % self.port], cwd=self.root, timeout=60)
+            # Nobody else collects this test's child, and until then macOS
+            # says it is there. init collects a real one.
+            self.server.wait(timeout=30)
 
     def test_a_crash_closes_the_tunnel_and_unhooks_cursor(self):
         self.assertTrue(self.after(self.crash))

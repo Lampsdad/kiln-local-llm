@@ -22,6 +22,7 @@ matched. The MTP probe runs against a fake binary with a large help text.
 """
 import os
 import random
+import re
 import shutil
 import signal
 import socket
@@ -262,13 +263,29 @@ class Readiness(Sandbox):
 
     def test_a_port_that_is_about_to_be_free_is_not_taken(self):
         # As a server's is for a moment after its process looks gone.
+        # close, not shutdown: macOS refuses that on a listening socket.
         with socket.socket() as s:
             s.bind(("127.0.0.1", self.port))
             s.listen(8)
-            late = threading.Timer(1.0, lambda: s.shutdown(socket.SHUT_RDWR))
+            late = threading.Timer(1.0, s.close)
             late.start()
             r = self.lib("kiln_port_taken %d" % self.port)
         self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_a_program_that_has_hung_holds_the_port_and_not_the_start(self):
+        # Once its queue is full, connecting to it hangs.
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.port))
+            s.listen(0)
+            for _ in range(4):
+                c = socket.socket()
+                self.addCleanup(c.close)
+                c.setblocking(False)
+                c.connect_ex(("127.0.0.1", self.port))
+            began = time.monotonic()
+            r = self.lib("kiln_port_taken %d" % self.port)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.monotonic() - began, 30)
 
     def test_another_programs_answer_does_not_make_a_dead_server_ready(self):
         self.stub("other program", 0)
@@ -305,12 +322,15 @@ class Readiness(Sandbox):
     def test_the_key_stays_off_curls_command_line(self):
         # argv is world-readable in /proc: the key goes to curl on stdin.
         with open(LIB, encoding="utf-8") as fh:
-            curl = [line for line in fh
-                    if line.lstrip().startswith(("curl ", "| curl "))]
-        self.assertTrue(curl)
+            text = fh.read().replace("\\\n", " ")
+        curl = [line for line in text.splitlines()
+                if re.match(r"\s*(until .*\| *)?curl ", line)]
+        self.assertEqual(len(curl), 2, curl)
         for line in curl:
-            self.assertIn("-K -", line)
+            self.assertNotIn("KEY", line.split("curl ", 1)[1])
             self.assertNotIn("-H", line)
+        # Who asks whether a port is free sends no key at all.
+        self.assertEqual(["-K -" in line for line in curl], [False, True])
 
 
 @unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
