@@ -5,7 +5,7 @@ shim at the root that calls it.
 What is worth pinning down: a verb exits with the code of the script it
 hands off to, because kiln tui judges success by exit code; an unknown
 command fails; `kiln key set` writes the key it was given, byte for byte,
-whatever cmd would otherwise do to it; `kiln quality` reaches quality.bat;
+whatever cmd would otherwise do to it; `kiln quality` reaches sweep.bat;
 and a checkout in a folder cmd cannot handle is refused, not run.
 
 The Windows half runs the real batch files under cmd.exe, in copies made
@@ -14,6 +14,7 @@ Anything that would download, install or stop a server is replaced by a
 stub in that copy, except the unknown-variant path, which is refused
 before any of that happens. The static checks run on any platform.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -74,6 +75,15 @@ def section(text, label):
 
 
 class StaticChecks(unittest.TestCase):
+    def test_doctor_dispatch_checks_feature_and_forwards_flags(self):
+        text = read("scripts", "windows", "kiln.bat")
+        self.assertRegex(text, r'if /I "%CMD%"=="doctor"\s+goto :cmd_doctor')
+        body = section(text, ":cmd_doctor")
+        self.assertIn("call :need_feature DOCTOR doctor", body)
+        self.assertIn('main__.py" doctor %2 %3', body)
+        self.assertIn("exit /b %errorlevel%", body)
+        self.assertIn("%C_AC%doctor%C_0%", section(text, ":cmd_help"))
+
     def test_no_errorlevel_is_read_inside_an_if_block(self):
         # The house style indents every line inside a ( ) block. Inside
         # one, %errorlevel% is expanded when the block is parsed, before
@@ -86,11 +96,45 @@ class StaticChecks(unittest.TestCase):
                     bad.append("%s:%d" % ("/".join(parts), n))
         self.assertEqual(bad, [])
 
-    def test_quality_is_dispatched_to_quality_bat(self):
+    def test_the_launch_menu_offers_as_many_builds_as_it_can_pick(self):
+        # Choice N is the Nth name of the loop that reads the answer.
+        menu = read("scripts", "windows", "launch.bat")
+        names = menu.split("for %%P in (", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(names[-1], "glimmer-30b")
+        for n in range(1, len(names) + 1):
+            self.assertIn("[%d] " % n, menu)
+        self.assertNotIn("[%d] " % (len(names) + 1), menu)
+        self.assertIn("Enter choice [1-%d, Q]" % len(names), menu)
+
+    def test_default_is_dispatched_to_the_tools_and_is_in_the_help(self):
+        text = read("scripts", "windows", "kiln.bat")
+        self.assertRegex(text,
+                         r'if /I "%CMD%"=="default"\s+goto :cmd_default_model')
+        body = section(text, ":cmd_default_model")
+        self.assertIn("tools default windows %2 %3", body)
+        self.assertIn("exit /b %errorlevel%", body)
+        self.assertIn("%C_AC%default%C_0% [VARIANT^|none]",
+                      section(text, ":cmd_help"))
+        self.assertIn("kiln default [VARIANT|none]", text)
+
+    def test_with_no_default_saved_the_picker_asks_as_it_always_did(self):
+        menu = read("scripts", "windows", "launch.bat")
+        self.assertIn('set "ENTER=recommended"\n', menu)
+        self.assertIn('set /p SEL="Enter choice [1-13, Q] '
+                      '(default=%ENTER%): "\n', menu)
+        # Enter: the saved default, then the recommended build, then base.
+        picks = [line.strip() for line in menu.split("\n")
+                 if 'set "PICK=' in line and "%%" not in line
+                 and "~1" not in line]
+        self.assertEqual(picks, ['set "PICK=%DEFAULT_MODEL%"',
+                                 'if not defined PICK set "PICK=%REC_FAMILY%"',
+                                 'if not defined PICK set "PICK=base"'])
+
+    def test_quality_is_dispatched_to_sweep_bat(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'if /I "%CMD%"=="quality"\s+goto :cmd_quality')
         body = section(text, ":cmd_quality")
-        self.assertIn('call "%~dp0quality.bat"', body)
+        self.assertIn('call "%~dp0sweep.bat" quality', body)
         self.assertIn("exit /b %errorlevel%", body)
 
     def test_quality_is_in_the_help_and_the_header(self):
@@ -98,6 +142,15 @@ class StaticChecks(unittest.TestCase):
         self.assertIn("quality", section(text, ":cmd_help"))
         self.assertIn("KL-divergence of each quant vs Q8_0", section(text, ":cmd_help"))
         self.assertIn("kiln bench | quality | clean | help", text)
+
+    def test_help_names_the_feature_switches_on_both(self):
+        bat = section(read("scripts", "windows", "kiln.bat"), ":cmd_help")
+        sh = read("kiln.sh")
+        sh = sh[sh.index("usage() {"):sh.index("\nUSAGE\n")]
+        for verb in ("features", "enable", "disable"):
+            with self.subTest(verb=verb):
+                self.assertIn("echo   %C_AC%" + verb + "%C_0% ", bat)
+                self.assertIn("\n   " + verb + " ", sh)
 
     def test_help_names_every_self_update_flag(self):
         # The help on both platforms once left out --release, the only way
@@ -142,9 +195,8 @@ class StaticChecks(unittest.TestCase):
         self.assertEqual(lines[-1], '"%~dp0scripts\\windows\\kiln.bat" %*')
         self.assertNotIn("call", " ".join(lines).lower())
 
-    def test_status_powershell_takes_its_paths_from_the_environment(self):
-        text = read("scripts", "windows", "kiln.bat")
-        self.assertNotIn("(Get-PSDrive C)", text)
+    def test_powershell_takes_its_paths_from_the_environment(self):
+        text = read("scripts", "windows", "start.bat")
         self.assertNotIn("'%CF_LOG%'", text)
         self.assertIn("-LiteralPath $env:KILN_PS_FILE", text)
         # A caret inside the quotes reaches PowerShell as a literal ^ and
@@ -173,6 +225,7 @@ class FrontDoor(unittest.TestCase):
         os.makedirs(dst)
         shutil.copy(os.path.join(ROOT, "kiln.bat"), dst)
         shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(dst, "scripts"))
+        shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(dst, "kiln"))
         for rel, body in (stubs or {}).items():
             with open(os.path.join(dst, *rel.split("/")), "w", newline="\r\n") as fh:
                 fh.write(body)
@@ -241,6 +294,16 @@ class FrontDoor(unittest.TestCase):
         self.assertNotIn("Installing/upgrading", p.out)
         self.assertNotIn("Downloading", p.out)
 
+    def test_get_preview_never_calls_the_download_script(self):
+        dst = self.checkout(stubs={"scripts/windows/download.bat": "@exit /b 7\n"})
+        root = os.path.join(dst, "kiln.bat")
+        for args in ("get 9b --dry-run", "get --dry-run 9b"):
+            with self.subTest(args=args):
+                p = self.run_kiln(root, args)
+                self.assertEqual(p.returncode, 0, p.out)
+                self.assertIn("Preview only", p.out)
+                self.assertNotIn("Installing/upgrading", p.out)
+
     def test_benchmark_can_select_the_lower_installed_quant(self):
         # Stop just after the real weight picker, before touching any server.
         start = read("scripts", "windows", "start.bat")
@@ -248,10 +311,8 @@ class FrontDoor(unittest.TestCase):
         self.assertIn(marker, start)
         start = start.replace(marker, "echo CHOSEN=!MODEL!\nexit /b 0\n" + marker, 1)
         dst = self.checkout(stubs={"scripts/windows/start.bat": start})
-        models = os.path.join(dst, "models")
-        os.mkdir(models)
         for quant in ("Q8_0", "Q4_K_M"):
-            open(os.path.join(models, "Qwen3.8-9B-%s.gguf" % quant), "wb").close()
+            self.gguf(dst, "Qwen3.8-9B-%s.gguf" % quant)
         target = os.path.join(dst, "kiln.bat")
         with mock.patch.dict(ENV, QUANT="Q4_K_M"):
             p = self.run_kiln(target, "start 9b")
@@ -279,13 +340,350 @@ class FrontDoor(unittest.TestCase):
                 self.assertEqual(p.returncode, 7, p.out)
                 self.assertIn("STUB-RAN", p.out)
 
-    def test_quality_runs_quality_bat_and_passes_its_exit_code(self):
-        stubs = {"scripts/windows/quality.bat":
-                 "@echo off\necho QUALITY-STUB\nexit /b 5\n"}
+    def test_kiln_default_saves_the_model_and_enter_in_the_picker_takes_it(self):
+        stubs = {"scripts/windows/start.bat":
+                 "@echo off\necho STUB-START %~1\nexit /b 7\n"}
         dst = self.checkout(stubs=stubs)
-        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "quality")
-        self.assertEqual(p.returncode, 5, p.out)
-        self.assertIn("QUALITY-STUB", p.out)
+        kiln = os.path.join(dst, "kiln.bat")
+        settings = os.path.join(dst, ".kiln", "config.json")
+        self.gguf(dst, "Qwen3.8-9B-Q8_0.gguf")
+        p = self.run_kiln(kiln, "default")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("No default model is set.", p.out)
+        self.assertFalse(os.path.exists(settings))
+        p = self.run_kiln(kiln, "default 9b")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("Default model: Qwen3.8-9B distill (9b)", p.out)
+        self.assertIn("kiln start runs it when you name no model.", p.out)
+        with open(settings) as fh:
+            self.assertEqual(json.load(fh), {"default_model": "9b"})
+        p = self.run_kiln(kiln, "default nosuchmodel")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn("unknown variant 'nosuchmodel'", p.out)
+        # stdin is NUL, which is Enter at the picker: the user's
+        # default starts, not the build this machine is sized for.
+        p = self.run_kiln(kiln, "start")
+        self.assertIn("(default=9b, your default)", p.out)
+        self.assertIn("STUB-START 9b", p.out)
+        self.assertEqual(p.returncode, 7, p.out)
+        p = self.run_kiln(kiln, "default none")
+        self.assertEqual(p.returncode, 0, p.out)
+        with open(settings) as fh:
+            self.assertEqual(json.load(fh), {})
+
+        # By its number, in the list the menu prints.
+        p = subprocess.run('cmd.exe /d /c ""%s" start"' % kiln, input=b"5\r\n",
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env=ENV, timeout=180)
+        out = p.stdout.decode("latin-1")
+        self.assertRegex(out, r"\[5\] .*9B")
+        self.assertIn("STUB-START 9b", out)
+
+    def test_bench_and_quality_run_sweep_bat_and_pass_its_exit_code(self):
+        stubs = {"scripts/windows/sweep.bat":
+                 "@echo off\necho SWEEP-STUB %*\nexit /b 5\n"}
+        dst = self.checkout(stubs=stubs)
+        for verb in ("bench", "quality"):
+            p = self.run_kiln(os.path.join(dst, "kiln.bat"), verb)
+            self.assertEqual(p.returncode, 5, p.out)
+            self.assertIn("SWEEP-STUB " + verb, p.out)
+
+    # In place of kiln_server.ps1 and kiln_tunnel.ps1: write down that they
+    # were asked, and find nothing.
+    ASKED = ('param([int]$Port = 8080, [switch]$Stop)\n'
+             'Add-Content -LiteralPath (Join-Path (Join-Path $PSScriptRoot "..\\..") '
+             '"events") -Value "$(Split-Path -Leaf $PSCommandPath)-$Stop"\nexit 1\n')
+
+    def quiet(self, **more):
+        """A checkout with no way to a real server, tunnel or client. Its
+        kiln/__main__.py answers hooks itself, writing them down."""
+        stubs = {"scripts/windows/kiln_server.ps1": self.ASKED,
+                 "scripts/windows/kiln_tunnel.ps1": self.ASKED}
+        stubs.update({"scripts/windows/%s.bat" % k: v for k, v in more.items()})
+        dst = self.checkout(stubs=stubs)
+        main = os.path.join(dst, "kiln", "__main__.py")
+        os.rename(main, os.path.join(dst, "kiln", "real_main.py"))
+        with open(main, "w") as fh:
+            fh.write("import os, runpy, sys\n"
+                     "here = os.path.dirname(os.path.abspath(__file__))\n"
+                     "if sys.argv[1] == 'hooks':\n"
+                     "    with open(os.path.join(here, '..', 'events'), 'a') as fh:\n"
+                     "        fh.write('hooks:' + ':'.join(sys.argv[2:]) + '\\n')\n"
+                     "    sys.exit()\n"
+                     "runpy.run_path(os.path.join(here, 'real_main.py'), run_name='__main__')\n")
+        return dst
+
+    def gguf(self, dst, *files, data=b"GGUF"):
+        os.makedirs(os.path.join(dst, "models"), exist_ok=True)
+        for name in files:
+            with open(os.path.join(dst, "models", name), "wb") as fh:
+                fh.write(data)
+
+    def test_help_and_a_stray_argument_run_nothing(self):
+        # `kiln stop --help` once stopped the server.
+        ran = "@echo off\necho RAN>>events\nexit /b 0\n"
+        dst = self.quiet(install=ran, update=ran, start=ran, launch=ran, sweep=ran,
+                         cleanup=ran, download=ran)
+        kiln = os.path.join(dst, "kiln.bat")
+        with open(os.path.join(dst, "api_key.txt"), "w") as fh:
+            fh.write("kept")
+        for verb in ("stop", "status", "setup", "update", "hardware", "bench",
+                     "quality", "clean", "start", "rm", "default", "slots", "path",
+                     "key", "key rotate", "get", "get 9b"):
+            with self.subTest(verb):
+                p = self.run_kiln(kiln, verb + " --help")
+                self.assertEqual(p.returncode, 0, p.out)
+                self.assertRegex(p.out.lower(), r"usage:\S*\s+(kiln|\S*kiln\.bat) " + verb.split()[0])
+                self.assertNotIn("Press any key", p.out)
+        for tail in ("stop now", "status x", "setup x", "update --yes", "hardware x",
+                     "bench foo", "quality foo", "clean foo"):
+            with self.subTest(tail):
+                p = self.run_kiln(kiln, tail)
+                self.assertEqual(p.returncode, 1, p.out)
+                self.assertIn("takes no arguments", p.out)
+        self.assertEqual(self.events(dst), [])
+        with open(os.path.join(dst, "api_key.txt")) as fh:
+            self.assertEqual(fh.read(), "kept")
+        # And with none it still stops both.
+        p = self.run_kiln(kiln, "stop")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(self.events(dst), ["kiln_server.ps1-True", "kiln_tunnel.ps1-True",
+                                            "hooks:stop"])
+
+    def test_get_takes_yes_in_any_place_and_one_model(self):
+        # A question reads an empty stdin with --yes, even here where the
+        # test types an answer.
+        dst = self.checkout(stubs={"scripts/windows/download.bat":
+                                   "@echo off\nset \"A=\"\nset /p A=\n"
+                                   "echo GOT [%~1] [%A%] [%~2]\nexit /b 0\n"})
+        kiln = os.path.join(dst, "kiln.bat")
+
+        def get(tail):
+            p = subprocess.run('cmd.exe /d /c ""%s" %s"' % (kiln, tail), input=b"typed\r\n",
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env=ENV, timeout=180)
+            return Result(p.returncode, p.stdout.decode("latin-1"))
+        for tail, says in (("get 9b", "GOT [9b] [typed] []"),
+                           ("get 9b --yes", "GOT [9b] [] []"),
+                           ("get --yes 9b", "GOT [9b] [] []"),
+                           ("get --yes", "GOT [] [] []")):
+            with self.subTest(tail):
+                p = get(tail)
+                self.assertEqual(p.returncode, 0, p.out)
+                self.assertIn(says, p.out)
+        p = get("get both --yes")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertLess(p.out.index("GOT [base] []"), p.out.index("GOT [ablit] []"))
+        for tail in ("get 9b 4b", "get --nope", "get 9b --nope"):
+            with self.subTest(tail):
+                p = get(tail)
+                self.assertEqual(p.returncode, 1, p.out)
+                self.assertIn("Usage: kiln get", p.out)
+                self.assertNotIn("GOT", p.out)
+
+    def test_a_mistyped_start_option_is_refused_and_stops_nothing(self):
+        dst = self.quiet()
+        self.gguf(dst, "Qwen3.8-9B-Q8_0.gguf")
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "start 9b --no-mpt")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn('unknown start option "--no-mpt"', p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_an_empty_model_is_refused_before_a_server_is_stopped(self):
+        dst = self.quiet()
+        self.gguf(dst, "Qwen3.8-9B-Q8_0.gguf", data=b"")
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "start 9b")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(r"models\Qwen3.8-9B-Q8_0.gguf is empty (0 bytes)", p.out)
+        self.assertIn("kiln get 9b", p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_a_good_quant_is_taken_over_an_empty_better_one(self):
+        start = read("scripts", "windows", "start.bat")
+        marker = 'if not exist "%BINARY%" ('
+        self.assertEqual(start.count(marker), 1)
+        start = start.replace(marker, "echo CHOSEN=!MODEL! [!MTP!]\nexit /b 0\n" + marker)
+        dst = self.quiet(start=start)
+        self.gguf(dst, "Qwen3.8-9B-Q8_0.gguf", "mtp-Qwen3.8-9B-Q8_0.gguf", data=b"")
+        self.gguf(dst, "Qwen3.8-9B-Q4_K_M.gguf")
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "start 9b")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn(r"CHOSEN=models\Qwen3.8-9B-Q4_K_M.gguf []", p.out)
+
+    def test_a_mistyped_key_verb_is_refused(self):
+        dst = self.checkout()
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "key bogus")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn("kiln key [show|rotate|set KEY]", p.out)
+        self.assertFalse(os.path.exists(os.path.join(dst, "api_key.txt")))
+
+    ODD_KEY = "k!a^b&echo RAN|x%d>c"
+
+    def test_kiln_key_shows_a_key_of_your_own_as_it_is(self):
+        dst = self.checkout()
+        with open(os.path.join(dst, "api_key.txt"), "w") as fh:
+            fh.write(self.ODD_KEY)
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "key")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("   %s\r\n" % self.ODD_KEY, p.out)
+
+    def tunnel(self, log, tries=40):
+        """start.bat from the wait for the tunnel's address on, with `log`
+        as what cloudflared wrote."""
+        text = read("scripts", "windows", "start.bat")
+        at = text.index("echo Waiting for tunnel URL...\n")
+        self.assertIn("if %TTRIES% GEQ 40 (", text)
+        text = ('@echo off\nsetlocal enabledelayedexpansion\ncd /d "%~dp0..\\.."\n'
+                'call "%~dp0lib_ui.bat"\ncall "%~dp0lib_api_key.bat"\nset PORT=1\n'
+                'set CF_LOG=cloudflared-err.log\nset ALIAS=m\nset "TUNNEL_URL="\n'
+                'set "FEATURE_CURSOR=1"\n'
+                + text[at:].replace("GEQ 40 (", "GEQ %d (" % tries))
+        dst = self.quiet(start=text)
+        for name, data in (("api_key.txt", self.ODD_KEY), ("cloudflared-err.log", log)):
+            with open(os.path.join(dst, name), "w") as fh:
+                fh.write(data)
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "start 9b")
+        self.assertEqual(p.returncode, 0, p.out)
+        try:
+            with open(os.path.join(dst, ".kiln", "tunnel-error")) as fh:
+                kept = fh.read()
+        except FileNotFoundError:
+            kept = None
+        return p.out, self.events(dst), kept
+
+    UNREACHABLE = ('ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com'
+                   '/tunnel": dial tcp: lookup api.trycloudflare.com: no such host\n')
+
+    def test_the_tunnel_address_and_the_key_are_shown(self):
+        out, events, kept = self.tunnel(
+            "x https://api.trycloudflare.com/tunnel\n|  https://quiet-fox-1.trycloudflare.com  |\n")
+        self.assertIn("    https://quiet-fox-1.trycloudflare.com/v1\r\n", out)
+        self.assertIn("    %s\r\n" % self.ODD_KEY, out)
+        self.assertEqual(events, ["hooks:ready:https://quiet-fox-1.trycloudflare.com/v1"])
+        self.assertIsNone(kept)
+
+    def test_the_address_cloudflared_could_not_reach_is_no_tunnel(self):
+        out, events, kept = self.tunnel(self.UNREACHABLE)
+        self.assertNotIn("api.trycloudflare.com", out)
+        self.assertIn("could not reach Cloudflare", out)
+        self.assertIn("could not reach Cloudflare", kept)
+        self.assertEqual(events, ["hooks:stop"])
+
+    def test_a_tunnel_that_never_came_up_is_closed(self):
+        out, events, kept = self.tunnel("INF starting\n", tries=1)
+        self.assertIn("tunnel did not come up", out)
+        self.assertIn("two minutes", kept)
+        self.assertEqual(events, ["kiln_tunnel.ps1-True", "hooks:stop"])
+
+    def install(self, update, cloudflared):
+        """kiln setup with a stubbed update.bat, and a folder of its own for
+        cloudflared, downloaded from a port nothing listens on."""
+        text = read("scripts", "windows", "install.bat")
+        folder = os.path.join(tempfile.mkdtemp(dir=self.tmp), "cf")
+        for old, new in ((r"C:\Program Files (x86)\cloudflared", folder),
+                         ("https://github.com/cloudflare/cloudflared/releases/latest/download/",
+                          "http://127.0.0.1:1/"),
+                         # As on a machine with no NVIDIA card.
+                         ("\nnvidia-smi ", "\nno-such-nvidia-smi ")):
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        if cloudflared:
+            os.makedirs(folder)
+            open(os.path.join(folder, "cloudflared.exe"), "w").close()
+        dst = self.quiet(install=text, update="@echo off\necho UPDATE-STUB\nexit /b %d\n" % update)
+        with open(os.path.join(dst, "scripts", "windows", "kiln_path.ps1"), "w") as fh:
+            fh.write("exit 0\n")
+        # What an interrupted unpack leaves: the server without its GPU half.
+        os.makedirs(os.path.join(dst, "llama-bin"))
+        open(os.path.join(dst, "llama-bin", "llama-server.exe"), "w").close()
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "setup")
+        return p, os.listdir(folder)
+
+    def test_setup_says_what_it_could_not_download(self):
+        p, left = self.install(update=1, cloudflared=False)
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn("UPDATE-STUB", p.out)
+        self.assertIn("llama.cpp and cloudflared could not be installed", p.out)
+        self.assertNotIn("Setup complete", p.out)
+        self.assertNotIn("cloudflared installed.", p.out)
+        self.assertEqual(left, [])
+
+    def test_setup_completes_a_partial_llama_bin(self):
+        p, _ = self.install(update=0, cloudflared=True)
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("UPDATE-STUB", p.out)
+        self.assertNotIn("already populated", p.out)
+        self.assertIn("Setup complete", p.out)
+
+    # In place of kiln_tunnel.ps1: writes down that it was asked, and
+    # answers as if a tunnel were up while the file tunnel-up is there.
+    # No test here may reach the real one, which stops a real tunnel.
+    TUNNEL = {"scripts/windows/kiln_tunnel.ps1":
+              'param([int]$Port = 8080, [switch]$Stop)\n'
+              '$root = Join-Path $PSScriptRoot "..\\.."\n'
+              'Add-Content -LiteralPath (Join-Path $root "events") '
+              '-Value "stop $Port $Stop"\n'
+              'if (Test-Path -LiteralPath (Join-Path $root "tunnel-up")) '
+              '{ exit 0 }\nexit 1\n'}
+
+    def events(self, dst):
+        try:
+            with open(os.path.join(dst, "events")) as fh:
+                return fh.read().split()
+        except FileNotFoundError:
+            return []
+
+    def test_a_verb_of_a_feature_that_is_off_names_the_switch(self):
+        dst = self.checkout(stubs=self.TUNNEL)
+        kiln = os.path.join(dst, "kiln.bat")
+        # By hand: kiln disable bench is refused while kiln tui needs it.
+        os.makedirs(os.path.join(dst, ".kiln"))
+        with open(os.path.join(dst, ".kiln", "config.json"), "w") as fh:
+            json.dump({"features": {"cursor": False, "bench": False}}, fh)
+        p = self.run_kiln(kiln, "cursor --status")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" cursor is turned off here. Turn it on with: kiln "
+                      "enable cursor", p.out)
+        p = self.run_kiln(kiln, "tui")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" tui needs bench, which is turned off here. Turn it "
+                      "on with: kiln enable bench", p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_disable_tunnel_closes_the_one_that_is_up(self):
+        dst = self.checkout(stubs=self.TUNNEL)
+        kiln = os.path.join(dst, "kiln.bat")
+        up = os.path.join(dst, "tunnel-up")
+        open(up, "w").close()
+        p = self.run_kiln(kiln, "disable tunnel")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("tunnel is off. kiln enable tunnel turns it back on.",
+                      p.out)
+        self.assertIn(" stopped cloudflared: the tunnel that was up is "
+                      "closed", p.out)
+        # None up: it says only what the switch did.
+        os.remove(up)
+        p = self.run_kiln(kiln, "disable tunnel")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("tunnel is already off.", p.out)
+        self.assertNotIn("stopped cloudflared", p.out)
+        self.assertEqual(self.events(dst), ["stop", "8080", "True"] * 2)
+        # No other switch looks for a tunnel.
+        open(up, "w").close()
+        for tail in ("disable cursor", "enable cursor", "enable tunnel",
+                     "disable holodeck", "features"):
+            self.run_kiln(kiln, tail)
+        self.assertEqual(len(self.events(dst)), 6)
+
+    def test_optimize_dispatch_and_switch(self):
+        root = os.path.join(self.checkout(), "kiln.bat")
+        r = self.run_kiln(root, "optimize --help")
+        self.assertEqual(r.returncode, 0, r.out)
+        self.assertIn("usage: kiln optimize", r.out)
+        self.assertEqual(self.run_kiln(root, "disable optimize").returncode, 0)
+        r = self.run_kiln(root, "optimize")
+        self.assertEqual(r.returncode, 1, r.out)
+        self.assertIn("kiln enable optimize", r.out)
 
     def test_unknown_command_fails_and_still_prints_help(self):
         dst = self.checkout()
@@ -361,9 +759,7 @@ class FrontDoor(unittest.TestCase):
 
     def _board(self, *files):
         dst = self.checkout()
-        os.makedirs(os.path.join(dst, "models"))
-        for f in files:
-            open(os.path.join(dst, "models", f), "w").close()
+        self.gguf(dst, *files)
         p = self.run_kiln(os.path.join(dst, "kiln.bat"), "status")
         self.assertEqual(p.returncode, 0, p.out)
         return [" ".join(line.split()) for line in p.out.splitlines()]
@@ -395,6 +791,27 @@ class FrontDoor(unittest.TestCase):
         out = self._board(*parts + extras + ["Qwen3.8-27B-UD-Q5_K_XL.gguf"])
         self.assertIn("Qwen4-35B-A3B Q4_K MTP head vision", out)
         self.assertIn("shared files no MTP head no vision", out)
+
+    def test_status_board_gives_muse_glimmer_its_drafter_and_projector(self):
+        # Its drafter is dflash-Muse-Glimmer-* and its projector
+        # mmproj-Muse-Glimmer-*: on its row, and neither is weights.
+        weights = "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+        extras = ["dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+                  "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"]
+        out = self._board(*extras)
+        self.assertFalse([l for l in out if l.startswith("Muse Glimmer")])
+        out = self._board(weights)
+        self.assertIn("Muse Glimmer Q4_K no DFlash drafter no vision", out)
+        out = self._board(weights, *extras)
+        self.assertIn("Muse Glimmer Q4_K DFlash drafter vision", out)
+        # It is on disk, so the next step is not to download something.
+        self.assertFalse([l for l in out if "download the weights" in l])
+
+    def test_help_lists_muse_glimmer(self):
+        p = self.run_kiln(os.path.join(self.checkout(), "kiln.bat"), "help")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("glimmer-30b", p.out)
+        self.assertIn("b13489+", p.out)
 
     def test_status_board_tells_the_two_inkling_builds_apart(self):
         # models\Inkling-2-Mini-*.gguf also matches the abliterated files,

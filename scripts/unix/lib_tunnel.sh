@@ -2,13 +2,18 @@
 # ============================================================
 #  kiln's own Cloudflare quick tunnel, and no one else's.
 #
-#  Sourced by kiln.sh, the start scripts and slurm-llama.sh.
+#  Sourced by kiln.sh and the start scripts.
 #
 #    kiln_tunnel_pids PORT   cloudflared processes forwarding to
 #                            PORT, one PID a line
 #    kiln_stop_tunnel PORT   stop them; returns 1 if there were none
-#    kiln_cursor_follow URL  point Cursor at it (see below)
-#    kiln_cursor_unfollow    and turn that off again
+#    kiln_close_tunnel PORT  stop only the one a kiln start opened
+#                            (KILN_TUNNEL_PID), not cursor_tunnel.sh's;
+#                            returns 1 if it is not up
+#
+#  The tunnel feature's shell half (kiln disable tunnel turns it off).
+#  What follows the tunnel, Cursor, is a hook: kiln_hooks in
+#  lib_features.sh.
 #
 #  Other programs run cloudflared too: a named tunnel, T3 Code's
 #  remote access, another project's quick tunnel. `pkill -x
@@ -31,8 +36,13 @@ kiln_tunnel_pids() {
     return 0
 }
 
+# The PID of the tunnel a start opened. Later starts keep that tunnel.
+KILN_TUNNEL_PID=".kiln/tunnel.pid"
+
 kiln_stop_tunnel() {
     local pids
+    # The address goes whether or not its tunnel is still up.
+    rm -f ./cloudflared.url "$KILN_TUNNEL_PID"
     pids="$(kiln_tunnel_pids "$1")"
     [ -n "$pids" ] || return 1
     # shellcheck disable=SC2086  # one PID per word
@@ -40,18 +50,15 @@ kiln_stop_tunnel() {
     return 0
 }
 
-# Cursor follows kiln's tunnel once `kiln cursor` has been run in this
-# checkout, which leaves .kiln/cursor.json. These never fail the caller:
-# the server is up, or down, whatever Cursor makes of it.
-#
-#    kiln_cursor_follow URL   point Cursor at a new tunnel (URL ends /v1)
-#    kiln_cursor_unfollow     turn Cursor's override off again
-kiln_cursor_follow() {
-    [ -f .kiln/cursor.json ] && [ -n "${KILN_PY:-}" ] && [ -n "$1" ] || return 0
-    "$KILN_PY" scripts/cursor.py --follow "$1" || true
-}
-
-kiln_cursor_unfollow() {
-    [ -f .kiln/cursor.json ] && [ -n "${KILN_PY:-}" ] || return 0
-    "$KILN_PY" scripts/cursor.py --unfollow || true
+kiln_close_tunnel() {
+    local pid mine
+    mine="$(cat "$KILN_TUNNEL_PID" 2>/dev/null)" || return 1
+    for pid in $(kiln_tunnel_pids "$1"); do
+        if [ "$pid" = "$mine" ]; then
+            kill "$pid" 2>/dev/null
+            rm -f ./cloudflared.url "$KILN_TUNNEL_PID"
+            return 0
+        fi
+    done
+    return 1
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/clients.py, which kiln start runs once the server
+"""Tests for kiln/features/clients.py, which kiln start runs once the server
 answers, to start OpenCode and pi on the model it serves.
 
 What is worth pinning: only a config kiln was asked to manage is
@@ -21,17 +21,22 @@ import re
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
+from http_fixture import start_server
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import bench  # noqa: E402
-import clients  # noqa: E402
-import opencode  # noqa: E402
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
+from kiln.features import bench  # noqa: E402
+from kiln.core import plan, platform, server  # noqa: E402
+from kiln.features import clients  # noqa: E402
+from kiln.features import opencode  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 ALIAS = "qwen3.8-27b"
@@ -75,7 +80,7 @@ def fake_windows(root):
             if m else ""
     home = os.path.join(root, "Users", "me")
     os.makedirs(home, exist_ok=True)
-    return opencode.Side(
+    return platform.Side(
         "windows", home, lambda name: None, to_local,
         lambda p: ("\\\\wsl.localhost\\Ubuntu\\"
                    + p.replace("/", "\\").lstrip("\\")),
@@ -102,8 +107,7 @@ class Base(unittest.TestCase):
         with open(os.path.join(repo, "api_key.txt"), "w") as fh:
             fh.write(KEY)
 
-        self.srv = HTTPServer(("127.0.0.1", 0), FakeLlama)
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.srv = start_server(FakeLlama)
         self.addCleanup(self.srv.server_close)
         self.addCleanup(self.srv.shutdown)
 
@@ -111,17 +115,17 @@ class Base(unittest.TestCase):
         self.xdg = os.path.join(self.dir, "xdg")
         self.agent = os.path.join(self.dir, "agent")
         for p in (
-                mock.patch.object(opencode, "KEY_FILE",
+                mock.patch.object(server, "KEY_FILE",
                                   os.path.join(repo, "api_key.txt")),
-                mock.patch.object(opencode, "MODELS_DIR",
+                mock.patch.object(plan, "MODELS_DIR",
                                   os.path.join(repo, "models")),
-                mock.patch.object(opencode, "ROOT", repo),
-                mock.patch.object(opencode, "PORT",
+                mock.patch.object(platform, "ROOT", repo),
+                mock.patch.object(server, "PORT",
                                   self.srv.server_address[1]),
-                mock.patch.object(opencode, "environment", lambda: "linux"),
-                mock.patch.object(opencode, "planned_ctx",
+                mock.patch.object(platform, "environment", lambda: "linux"),
+                mock.patch.object(plan, "planned_ctx",
                                   lambda *a: PLANNED),
-                mock.patch.object(opencode.hardware, "detect_gpu",
+                mock.patch.object(plan.hardware, "detect_gpu",
                                   lambda: (32768, "GPU", "nvidia")),
                 mock.patch.dict(os.environ, {
                     "XDG_CONFIG_HOME": self.xdg,
@@ -168,7 +172,7 @@ class Following(Base):
                          OLD_OPENCODE["provider"]["other"])
         kiln = doc["provider"]["kiln"]
         self.assertEqual(kiln["options"]["baseURL"],
-                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+                         "http://127.0.0.1:%d/v1" % server.PORT)
         self.assertEqual(kiln["models"][ALIAS]["limit"]["context"], OPENED)
 
         doc = self.read(self.pi)
@@ -178,10 +182,18 @@ class Following(Base):
         self.assertEqual(self.read(self.settings), {
             "theme": "dark", "defaultProvider": "kiln", "defaultModel": ALIAS})
 
-        self.assertIn("kiln/%s, %dK context, is now the default in:"
+        self.assertIn("Updated the provider for kiln/%s, %dK context, in:"
                       % (ALIAS, OPENED // 1024), out)
         self.assertIn(self.oc, out)
         self.assertIn(self.pi, out)
+
+    def test_hidden_provider_is_updated_without_claiming_a_new_default(self):
+        self.put(self.oc, dict(OLD_OPENCODE, disabled_providers=["kiln"], model="other/big"))
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("will hide", out)
+        self.assertNotIn("is now the default", out)
+        self.assertEqual(self.read(self.oc)["model"], "other/big")
 
     def test_configs_kiln_never_wrote_are_left_alone(self):
         mine = {"model": "other/big", "provider": {"other": {}}}
@@ -231,7 +243,7 @@ class Following(Base):
 
         def boom(*a, **kw):
             raise RuntimeError("unexpected")
-        with mock.patch.object(opencode, "local_models", boom):
+        with mock.patch.object(plan, "local_models", boom):
             code, out = self.run_main()
         self.assertEqual(code, 0)
         self.assertIn("were not updated: unexpected", out)
@@ -241,8 +253,8 @@ class FromWsl(Base):
     def setUp(self):
         super().setUp()
         self.win = fake_windows(os.path.join(self.dir, "c"))
-        p = mock.patch.object(opencode, "sides",
-                              lambda: [opencode.here(), self.win])
+        p = mock.patch.object(platform, "sides",
+                              lambda: [platform.here(), self.win])
         p.start()
         self.addCleanup(p.stop)
         self.win_oc = os.path.join(self.win.home, ".config", "opencode",
@@ -257,7 +269,7 @@ class FromWsl(Base):
             self.put(path, doc)
         code, out = self.run_main()
         self.assertEqual(code, 0, out)
-        url = "http://127.0.0.1:%d/v1" % opencode.PORT
+        url = "http://127.0.0.1:%d/v1" % server.PORT
         kiln = self.read(self.win_oc)["provider"]["kiln"]
         self.assertEqual(kiln["options"]["baseURL"], url)
         self.assertTrue(kiln["options"]["apiKey"].startswith(
@@ -290,49 +302,64 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
             return fh.read()
 
+    # Through the ready hooks with no URL, which run before the tunnel
+    # (kiln/core/features.py); clients.main checks KILN_NO_CLIENTS.
     def test_unix_start_script(self):
         text = self.read("scripts", "unix", "start.sh")
         ready = text.index('echo "Server is ready."')
-        follow = text.index("kiln_clients_follow")
+        follow = text.index("kiln_hooks ready\n")
         self.assertLess(ready, follow)
-        self.assertLess(follow, text.index("KILN_NO_TUNNEL:-"))
+        self.assertLess(follow, text.index("Starting Cloudflare tunnel"))
 
     def test_windows_start(self):
         text = self.read("scripts", "windows", "start.bat")
-        call = text.index("call :clients_follow")
+        call = text.index("call :hooks ready\n")
         self.assertLess(text.index(":ready"), call)
-        self.assertLess(call, text.index("if defined KILN_NO_TUNNEL"))
-        self.assertIn('"%~dp0..\\clients.py"', text)
-        self.assertIn("if defined KILN_NO_CLIENTS exit /b 0", text)
+        # The public URL step follows the local hooks. Earlier checks
+        # decide whether a switch can keep the existing tunnel.
+        self.assertLess(call, text.index("if defined KILN_NO_TUNNEL ("))
+        self.assertIn('"%~dp0..\\..\\kiln\\__main__.py" hooks %*', text)
+
+    def test_the_ready_hook_is_clients_main(self):
+        from kiln.core import features
+        calls = []
+        with mock.patch.object(clients, "main", calls.append):
+            features.run_hook("ready", settings={"features": {}})
+        self.assertEqual(calls, [[]])
+        calls.clear()
+        # Off, or with client_config off, it does not run.
+        for off in ("clients", "client_config"):
+            with mock.patch.object(clients, "main", calls.append):
+                features.run_hook("ready", settings={"features": {off: False}})
+            self.assertEqual(calls, [], off)
 
     def test_the_benchmark_turns_it_off(self):
         self.assertEqual(bench.BENCH_ENV.get("KILN_NO_CLIENTS"), "1")
 
-    @unittest.skipIf(os.name == "nt", "lib_server.sh is the Unix half")
-    def test_lib_server_runs_it_unless_turned_off(self):
-        lib = os.path.join(ROOT, "scripts", "unix", "lib_server.sh")
+    @unittest.skipIf(os.name == "nt", "lib_features.sh is the Unix half")
+    def test_kiln_hooks_runs_python_and_never_fails(self):
+        lib = os.path.join(ROOT, "scripts", "unix", "lib_features.sh")
         with tempfile.TemporaryDirectory() as tmp:
             marker = os.path.join(tmp, "ran")
             fake = os.path.join(tmp, "py")
             with open(fake, "w") as fh:
-                fh.write('#!/bin/sh\necho "$1" > %s\nexit 3\n' % marker)
+                fh.write('#!/bin/sh\necho "$1 $2 $3" > %s\nexit 3\n' % marker)
             os.chmod(fake, 0o755)
-            script = ('. "$1"; KILN_PY="$2"; kiln_clients_follow; '
+            script = ('. "$1"; KILN_PY="$2"; kiln_hooks ready; '
                       'echo done')
-            env = dict(os.environ, KILN_NO_CLIENTS="1")
-            r = subprocess.run(["bash", "-c", script, "-", lib, fake],
-                               cwd=tmp, env=env, capture_output=True,
-                               text=True)
+            # Without Python, nothing.
+            r = subprocess.run(["bash", "-c", script, "-", lib, ""],
+                               cwd=tmp, capture_output=True, text=True)
             self.assertEqual(r.stdout.strip(), "done", r.stderr)
             self.assertFalse(os.path.exists(marker))
-            env.pop("KILN_NO_CLIENTS")
-            r = subprocess.run(["bash", "-c", script, "-", lib, fake],
-                               cwd=tmp, env=env, capture_output=True,
+            r = subprocess.run(["bash", "-c", "set -e; " + script, "-", lib,
+                                fake], cwd=tmp, capture_output=True,
                                text=True)
-            # A failure in it never fails the start.
+            # A failure in it never fails the start, even under set -e.
             self.assertEqual(r.stdout.strip(), "done", r.stderr)
             with open(marker) as fh:
-                self.assertEqual(fh.read().strip(), "scripts/clients.py")
+                self.assertEqual(fh.read().strip(),
+                                 "kiln/__main__.py hooks ready")
 
 
 if __name__ == "__main__":

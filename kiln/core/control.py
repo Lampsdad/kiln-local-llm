@@ -8,8 +8,10 @@ A FRONT DOOR, NOT A REWRITE
 Every action runs a kiln verb -- kiln.bat on Windows, kiln.sh elsewhere
 -- exactly as typing it would. The scripts stay the single source of
 truth for installing, downloading and launching. This file only reads
-state, through the same hardware.py and opencode.py the scripts use, and
-captures a verb's output while it runs.
+state, through the same hardware.py the scripts use, and captures a
+verb's output while it runs. What the features add -- the coding tools
+on the Clients line, the tunnel, their actions -- comes through the
+feature registry (features.py), so a feature that is off is not shown.
 
 Verbs run with stdin closed. Every prompt in the scripts falls back to
 its default on empty input: the recommended build and quant, and "no"
@@ -49,29 +51,21 @@ import tempfile
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
 # Importing hardware.py would otherwise leave __pycache__ in the checkout.
 sys.dont_write_bytecode = True
-import hardware  # noqa: E402  (the registry and the sizing arithmetic)
-import opencode  # noqa: E402  (what is on disk, and what answers on the port)
-import pi_agent  # noqa: E402  (whether pi is wired to kiln)
+# hardware: the registry and the sizing arithmetic. plan: what is on
+# disk. server: what answers on the port. features: what the features
+# that are on add to the board.
+from kiln.core import config  # noqa: E402
+from kiln.core import features  # noqa: E402
+from kiln.core import hardware  # noqa: E402
+from kiln.core import links  # noqa: E402
+from kiln.core import plan  # noqa: E402
+from kiln.core import server  # noqa: E402
+from kiln.core.paths import ENTRY, ROOT  # noqa: E402
 
 WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000
-
-# What the board checks on Windows, and the only place start.bat looks.
-CF_EXE_WINDOWS = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
-CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
-# Left by `kiln cursor`: Cursor is set up and follows the tunnel.
-CURSOR_RECORD = os.path.join(ROOT, ".kiln", "cursor.json")
-# What kiln cursor queues while Cursor is open (cursor.PENDING).
-CURSOR_PENDING = os.path.join(ROOT, ".kiln", "cursor-pending.json")
-# Why the last start got no tunnel, in words; each start clears it.
-TUNNEL_ERROR = os.path.join(ROOT, ".kiln", "tunnel-error")
-TUNNEL = re.compile(r"https://[-a-z0-9]+(?:\.[-a-z0-9]+)*\.trycloudflare\.com",
-                    re.I)
 
 # Hardware and binaries change only when someone installs something, so
 # probing them costs a few seconds once rather than on every poll. A
@@ -130,22 +124,22 @@ def llama_binary():
     return os.path.join(ROOT, "llama-bin", name)
 
 
-def _quiet():
+def quiet():
     """Popen arguments that stop a console window flashing up for each
     probe when the front end itself has none."""
     return {"creationflags": CREATE_NO_WINDOW} if WINDOWS else {}
 
 
-def _run(argv, timeout=20):
+def run(argv, timeout=20):
     try:
         return subprocess.run(argv, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True,
-                              errors="replace", timeout=timeout, **_quiet())
+                              errors="replace", timeout=timeout, **quiet())
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def _output(proc):
+def output(proc):
     return (proc.stdout or "") + (proc.stderr or "") if proc else ""
 
 
@@ -157,9 +151,9 @@ def kiln_facts():
     """The checkout's version, and the newer release if there is one.
     Run as its own process, as the board does, so its once-a-day cache
     and KILN_NO_UPDATE_CHECK behave exactly as they do there."""
-    proc = _run([sys.executable, os.path.join(HERE, "selfupdate.py"),
-                 "--notice"], timeout=30)
-    pairs = dict(line.split("=", 1) for line in _output(proc).splitlines()
+    proc = run([sys.executable, ENTRY, "selfupdate", "--notice"],
+               timeout=30)
+    pairs = dict(line.split("=", 1) for line in output(proc).splitlines()
                  if "=" in line)
     return {"version": pairs.get("KILN_VERSION", ""),
             "update": pairs.get("KILN_UPDATE", "")}
@@ -169,79 +163,63 @@ def llama_facts():
     exe = llama_binary()
     if not os.path.isfile(exe) or not (WINDOWS or os.access(exe, os.X_OK)):
         return {"installed": False, "build": "", "mtp": False}
-    # Newer builds print "version: 0.4.0-dev (build 10901, commit ...)",
-    # older ones "version: 9431 (94ca829b6)". Either way, never match a
-    # bare "build": the "built with Clang" line would answer -- see
-    # docs/NOTES.md.
-    out = _output(_run([exe, "--version"]))
-    m = re.search(r"\(build (\d+)", out) or re.search(r"version:\s*(\d+)", out)
+    build = hardware.llama_build(exe)
     # MTP speculative decoding merged in b9180. Probe for the flag, as
     # the scripts do, rather than comparing build numbers.
-    mtp = "draft-mtp" in _output(_run([exe, "--help"]))
-    return {"installed": True, "build": m.group(1) if m else "", "mtp": mtp}
-
-
-def cloudflared_installed(plat):
-    if plat == "windows":
-        return os.path.isfile(CF_EXE_WINDOWS)
-    return shutil.which("cloudflared") is not None
+    mtp = "draft-mtp" in output(run([exe, "--help"]))
+    return {"installed": True, "build": str(build or ""), "mtp": mtp}
 
 
 def slow_facts(plat):
     vram, gpu, vendor = hardware.detect_gpu()
     _, tier = hardware.tier_for(vram)
-    plan = hardware.recommend(vram) if vram else None
+    pick = hardware.recommend(vram) if vram else None
     rec = None
-    if plan:
-        fam = hardware.MODELS[plan["family"]]
-        total = (plan["quant_bytes"]
-                 + (fam["mtp_heads"][plan["mtp"]].bytes if plan["mtp"] else 0)
-                 + (fam["mmproj"][plan["mmproj"]].bytes
-                    if plan["mmproj"] else 0))
-        rec = {"family": plan["family"], "label": fam["label"],
-               "quant": plan["quant"], "ctx": plan["ctx"],
-               "mtp": plan["mtp"] or "", "vision": plan["mmproj"] or "",
+    if pick:
+        fam = hardware.MODELS[pick["family"]]
+        total = (pick["quant_bytes"]
+                 + (fam["mtp_heads"][pick["mtp"]].bytes if pick["mtp"] else 0)
+                 + (fam["mmproj"][pick["mmproj"]].bytes
+                    if pick["mmproj"] else 0))
+        rec = {"family": pick["family"], "label": fam["label"],
+               "quant": pick["quant"], "ctx": pick["ctx"],
+               "mtp": pick["mtp"] or "", "vision": pick["mmproj"] or "",
                "total_gb": round(total / 1e9, 1),
                "third_party": bool(fam.get("third_party")),
-               "below_min": bool(plan.get("below_min"))}
+               "below_min": bool(pick.get("below_min"))}
+    # What the features that are on read slowly: whether Cursor is on
+    # this machine, whether cloudflared is installed.
+    feats = features.slow_facts()
     return {
         "kiln": kiln_facts(),
         "llama": llama_facts(),
-        "cloudflared": cloudflared_installed(plat),
+        "cloudflared": bool((feats.get("tunnel") or {}).get("installed")),
         "machine": {"gpu": gpu, "vendor": vendor, "vram_mib": vram,
                     "tier": tier if vram else "",
                     "cores": hardware.detect_cores(),
                     "ram_mib": hardware.detect_ram_mib()},
         "recommend": rec,
-        "cursor_here": cursor_installed(),
+        "feature_facts": feats,
     }
 
 
-def cursor_installed():
-    """True when Cursor has run on this machine (from WSL: on Windows)."""
-    try:
-        import cursor  # noqa: PLC0415 -- only the board needs it
-        return bool(cursor.find_db())
-    except Exception:  # noqa: BLE001 -- unknown is "not here"
-        return False
-
-
 def _exists(name):
-    return os.path.isfile(os.path.join(opencode.MODELS_DIR, name))
+    return hardware.has_bytes(os.path.join(plan.MODELS_DIR, name))
 
 
 def removable(fam_id):
     """What `kiln rm` would delete for this family, or None when it has
     nothing on disk: the file names, their size together, whether any
-    is a hard link to a copy elsewhere (deleting it frees nothing), and
-    the shared files it would keep, as (name, family label)."""
-    names, kept = hardware.removable(fam_id, opencode.MODELS_DIR)
+    has another name (a hard link), whose space stays in use until that
+    name goes too (other_names finds them), and the shared files it
+    would keep, as (name, family label)."""
+    names, kept = hardware.removable(fam_id, plan.MODELS_DIR)
     if not names:
         return None
     size, linked = 0, False
     for name in names:
         try:
-            st = os.lstat(os.path.join(opencode.MODELS_DIR, name))
+            st = os.lstat(os.path.join(plan.MODELS_DIR, name))
         except OSError:
             continue
         size += st.st_size
@@ -250,47 +228,75 @@ def removable(fam_id):
             "kept": [(n, hardware.MODELS[f]["label"]) for n, f in kept]}
 
 
+def other_names(fam_id):
+    """The other names of the hard-linked files `kiln rm` would delete
+    for this family, for D in kiln tui to list before it asks
+    (links.plan). Slow: it may look through the disk for up to
+    links.LOOK_S, so it is never part of status()."""
+    names, _ = hardware.removable(fam_id, plan.MODELS_DIR)
+    return links.plan(names, plan.MODELS_DIR)
+
+
 def model_rows(vram, rec_family):
     """One row per family: what is on disk, the window it would open,
     and what `kiln get` would fetch for it on this card."""
     rows = []
     for fam_id, fam in hardware.MODELS.items():
-        files = opencode.on_disk(fam_id)
+        files = plan.on_disk(fam_id)
         options = []
         if files:
             _, head, projector = files
-            for quant in hardware.installed_quants(fam_id, opencode.MODELS_DIR):
-                path = os.path.join(opencode.MODELS_DIR, hardware.weights_file(fam, quant))
-                ctx = opencode.planned_ctx(fam_id, (path, head, projector), vram)
-                no_mtp = opencode.planned_ctx(fam_id, (path, "", projector), vram) if head else 0
-                options.append({"quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp})
-        primary = options[0] if options else {"quant": "", "ctx": 0, "ctx_no_mtp": 0}
+            for quant in hardware.installed_quants(fam_id, plan.MODELS_DIR):
+                path = os.path.join(plan.MODELS_DIR, hardware.weights_file(fam, quant))
+                # The window the next start opens, and the slots that
+                # share it (kiln slots): each past the first costs a
+                # little of the window. `room` is what kiln suggests.
+                ctx, slots = plan.planned_slots(fam_id, (path, head, projector), vram)
+                room = hardware.slots_for(
+                    plan.planned_ctx(fam_id, (path, head, projector), vram))
+                no_mtp = (plan.planned_slots(fam_id, (path, "", projector), vram)[0]
+                          if head else 0)
+                options.append({"quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp,
+                                "slots": slots, "slots_suggested": room})
+        primary = options[0] if options else {
+            "quant": "", "ctx": 0, "ctx_no_mtp": 0, "slots": 1,
+            "slots_suggested": 1}
         # What `kiln get <family>` would fetch: recommend() with the
         # family named, which falls back to a short window or a low-bit
         # quant (and flags it) before it gives up.
-        plan = hardware.recommend(vram, family=fam_id) if vram else None
+        pick = hardware.recommend(vram, family=fam_id) if vram else None
         get = None
-        if plan:
+        if pick:
             # The shared MTP head and projector are skipped when the
             # exact file is already there, as the download scripts do.
             extra = 0
-            if plan["mtp"]:
-                head = fam["mtp_heads"][plan["mtp"]]
+            if pick["mtp"]:
+                head = fam["mtp_heads"][pick["mtp"]]
                 extra += 0 if _exists(head.local) else head.bytes
-            if plan["mmproj"]:
-                proj = fam["mmproj"][plan["mmproj"]]
+            if pick["mmproj"]:
+                proj = fam["mmproj"][pick["mmproj"]]
                 extra += 0 if _exists(proj.local) else proj.bytes
-            get = {"quant": plan["quant"], "ctx": plan["ctx"],
-                   "gb": round((plan["quant_bytes"] + extra) / 1e9, 1),
-                   "below_min": bool(plan.get("below_min")),
-                   "below_quality": bool(plan.get("below_quality"))}
+            get = {"quant": pick["quant"], "ctx": pick["ctx"],
+                   "gb": round((pick["quant_bytes"] + extra) / 1e9, 1),
+                   "below_min": bool(pick.get("below_min")),
+                   "below_quality": bool(pick.get("below_quality"))}
         rows.append({
             "id": fam_id, "label": fam["label"], "alias": fam["alias"],
             "group": fam["group"],
+            # For ranked(): how well this card runs it, and the score
+            # it is ordered by (None for a family nobody has rated).
+            "fits": fits(get, vram, primary["ctx"]),
+            "progress_index": hardware.progress_index(fam_id),
+            # The score a list shows where the model has one.
+            "intelligence_index": hardware.intelligence_index(fam_id),
             "params": fam["params"], "uncensored": fam["uncensored"],
             "third_party": bool(fam.get("third_party")),
             "min_build": fam["min_build"],
             "mtp": fam["mtp"], "vision": fam["vision"],
+            # What its draft model is called: "MTP" and "MTP head", or
+            # for Muse Glimmer "DFlash" and "DFlash drafter".
+            "draft": hardware.draft_name(fam),
+            "draft_noun": hardware.draft_noun(fam),
             **primary, "quant_options": options,
             "has_mtp_head": bool(files and files[1]),
             "get": get, "recommended": fam_id == rec_family,
@@ -301,15 +307,45 @@ def model_rows(vram, rec_family):
     return rows
 
 
-def shared_files():
-    """An MTP head and a projector on disk, whichever family and
-    precision they are for."""
-    fams = list(hardware.MODELS.values())
-    mtp = next((h.local for f in fams for h in f["mtp_heads"].values()
-                if _exists(h.local)), "")
-    mm = next((p.local for f in fams for p in f["mmproj"].values()
-               if _exists(p.local)), "")
-    return {"mtp": mtp, "vision": mm}
+def fits(get, vram, window=0):
+    """How well this card runs a family: "yes"; "tight" when the best
+    it can do is a short window or a low-bit quant; "no"; or "unknown"
+    with no GPU read, when nothing can be said.
+
+    get is the card's best plan for the family, so it answers for a
+    quant on disk as well: no quant does better than it. window is the
+    one a quant on disk would open, for the family that has no plan
+    and still runs, which is tight at best."""
+    if not vram:
+        return "unknown"
+    if not get:
+        return "tight" if window else "no"
+    return ("tight" if get.get("below_min") or get.get("below_quality")
+            else "yes")
+
+
+FIT_ORDER = {"yes": 0, "unknown": 0, "tight": 1, "no": 2}
+
+
+def ranked(rows):
+    """Model rows as a list shows them: what this card runs first, and
+    of those the smartest at the top (hardware.PROGRESS_INDEX), so the
+    first row is the most capable model the machine can run. Then the
+    models it runs only with a short window or a low-bit quant, then
+    the ones that do not fit, each smartest first. A model nobody has
+    rated comes after the rated ones it sits among, and an abliterated
+    build right under the model it was made from."""
+    place = {r["id"]: i for i, r in enumerate(rows)}
+
+    def key(r):
+        score = r.get("progress_index")
+        # Its base's place, so that two models with one score do not
+        # part an abliterated build from the model above it.
+        base = place.get(hardware.RATED_AS.get(r["id"]), place[r["id"]])
+        return (FIT_ORDER[r.get("fits", "unknown")], score is None,
+                -(score or 0), base, bool(r.get("uncensored")),
+                place[r["id"]])
+    return sorted(rows, key=key)
 
 
 # kiln's own quick tunnel is the cloudflared forwarding to its port.
@@ -326,11 +362,11 @@ def _running(pattern, program):
     """True when a process whose command line matches pattern is program.
     pgrep -f matches the command line, a script's interpreter's too; ps
     names the program (the full path on macOS)."""
-    proc = _run(["pgrep", "-f", pattern])
+    proc = run(["pgrep", "-f", pattern])
     if proc is None or proc.returncode != 0:
         return False
     for pid in proc.stdout.split():
-        comm = _output(_run(["ps", "-o", "comm=", "-p", pid])).strip()
+        comm = output(run(["ps", "-o", "comm=", "-p", pid])).strip()
         if os.path.basename(comm) == program:
             return True
     return False
@@ -341,35 +377,20 @@ def processes(plat, port):
     if plat != "windows":
         return (_running(SERVER_ARGS % port, "llama-server"),
                 _running(TUNNEL_ARGS % port, "cloudflared"))
-    out = _output(_run(["tasklist", "/NH", "/FO", "CSV"])).lower()
+    out = output(run(["tasklist", "/NH", "/FO", "CSV"])).lower()
 
     def ours(exe, script):
         # The command line needs PowerShell, so only ask when some
         # program of that name is running at all.
         if exe not in out:
             return False
-        proc = _run(["powershell", "-NoProfile", "-ExecutionPolicy",
-                     "Bypass", "-File", os.path.join(HERE, "windows", script),
-                     "-Port", str(port)])
+        proc = run(["powershell", "-NoProfile", "-ExecutionPolicy",
+                    "Bypass", "-File",
+                    os.path.join(ROOT, "scripts", "windows", script),
+                    "-Port", str(port)])
         return proc is not None and proc.returncode == 0
     return (ours('"llama-server.exe"', "kiln_server.ps1"),
             ours('"cloudflared.exe"', "kiln_tunnel.ps1"))
-
-
-def tunnel_url():
-    """The newest quick-tunnel address any cloudflared log mentions."""
-    found, newest = "", -1.0
-    for name in CF_LOGS:
-        path = os.path.join(ROOT, name)
-        try:
-            mtime = os.path.getmtime(path)
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                hits = TUNNEL.findall(fh.read())
-        except OSError:
-            continue
-        if hits and mtime > newest:
-            found, newest = hits[-1], mtime
-    return found
 
 
 def roots(plat, port):
@@ -378,8 +399,8 @@ def roots(plat, port):
     On Windows a WSL or Docker port forward binds 127.0.0.1:<port>, which
     outranks llama-server's 0.0.0.0:<port> -- a container publishing
     8080 is enough. 127.0.0.1 then reaches that program, not the model,
-    while the machine's own name still reaches llama-server. opencode.py
-    falls back the same way."""
+    while the machine's own name still reaches llama-server.
+    server.choose_url falls back the same way."""
     out = ["http://127.0.0.1:%d" % port]
     if plat == "windows":
         out.append("http://%s:%d" % (socket.gethostname(), port))
@@ -391,8 +412,8 @@ def roots(plat, port):
 # Invalid API Key" for every keyless probe, which from the TUI's poll
 # was one warning every 3 s in server.log. Once a server has identified
 # itself this way, later probes send the key first. Any probe that finds
-# nothing there forgets the address, so whatever takes the port next is
-# asked without the key again.
+# nothing there, or another program, forgets the address, so whatever
+# takes the port next is asked without the key again.
 _KEYED = set()
 
 
@@ -402,20 +423,31 @@ def llama_health(root, key):
     0 for nothing, or for some other program. The key is sent only when a
     llama-server asks for it, which is after it has identified itself."""
     sent = key if key and root in _KEYED else ""
-    status, body = opencode._get(root + "/health", sent)
-    doc = opencode._json(body)
-    if status == 401 and opencode._auth_error(doc):
+    status, body, named = server.fetch(root + "/health", sent)
+    doc = server.parse_json(body)
+    refused = status == 401 and server.auth_error(doc)
+    if named or refused:
+        # server.probe then sends /v1/models the key first, rather than
+        # asking /health again or drawing a logged 401 there.
+        server.trust(root + "/v1")
+    if refused:
         _KEYED.add(root)
         if not sent:
-            status, body = opencode._get(root + "/health", key)
-            doc = opencode._json(body)
+            status, body = server.get(root + "/health", key)
+            doc = server.parse_json(body)
     if not isinstance(doc, dict):
         _KEYED.discard(root)
+        server.forget(root + "/v1")
         return 0
     if status == 200 and doc.get("status") == "ok":
         return 200
     if status == 503 and isinstance(doc.get("error"), dict):
         return 503
+    if not server.auth_error(doc):
+        # Another program. A refusal of the key itself is still
+        # llama-server, and asking it bare would draw a 401 every poll.
+        _KEYED.discard(root)
+        server.forget(root + "/v1")
     return 0
 
 
@@ -425,14 +457,14 @@ def _locate(plat, port, key):
     and the Cloudflare tunnel, which forwards to localhost, would reach
     that program."""
     candidates = roots(plat, port)
-    if not opencode.listening(port):
+    if not server.listening(port):
         # kiln's server binds 0.0.0.0, which includes 127.0.0.1, so it is
         # not running. Asking anyway took Windows 16 s: 2 s to refuse on
         # 127.0.0.1, and 2 s for each address the machine's name has.
         # Nothing answered anywhere, so every address forgets the key.
         for root in candidates:
             _KEYED.discard(root)
-            opencode.forget(root + "/v1")
+            server.forget(root + "/v1")
         return candidates[0], 0, False
     status = llama_health(candidates[0], key)
     if status:
@@ -440,7 +472,7 @@ def _locate(plat, port, key):
         # anyway sent it a keyless /health every poll, which a guarded one
         # logs as an invalid key.
         return candidates[0], status, False
-    in_the_way = opencode._get(candidates[0] + "/health", "")[0] != 0
+    in_the_way = server.get(candidates[0] + "/health", "")[0] != 0
     for root in candidates[1:]:
         status = llama_health(root, key)
         if status:
@@ -455,10 +487,13 @@ def locate(plat, port, key):
 
 
 def server_facts(plat, port, key):
-    """stopped, loading, ready, or foreign -- something else answers."""
+    """stopped, loading, ready, or foreign -- something else answers.
+    Ready, it also says the alias served, its quant ("" when its
+    weights file does not say), its window and whether it sees images."""
     llama_up, cf_up = processes(plat, port)
     root, status, in_the_way = _locate(plat, port, key)
-    info = opencode.probe(root + "/v1", key) if status == 200 else None
+    info = (server.probe(root + "/v1", key, asked=True)
+            if status == 200 else None)
     if status == 200:
         state = "ready" if info is not None else "foreign"
     else:
@@ -468,24 +503,32 @@ def server_facts(plat, port, key):
         # the way once it is (by machine name, on Windows).
         root = roots(plat, port)[-1]
     out = {"state": state, "port": port, "local_url": root + "/v1",
-           "alias": "", "ctx": 0, "vision": False, "auth": True,
-           "tunnel": "", "shadowed": in_the_way}
+           "alias": "", "quant": "", "ctx": 0, "vision": False,
+           "slots": 1, "slots_suggested": 1, "auth": True, "tunnel": "",
+           "shadowed": in_the_way, "managed": llama_up}
     if info:
         out.update(auth=info.get("auth", True),
                    alias=info.get("alias", ""), ctx=info.get("ctx", 0),
-                   vision=info.get("vision", False))
-    # Only meaningful while both halves are up: a log outlives the
-    # tunnel it describes.
-    if state in ("ready", "loading") and cf_up:
-        url = tunnel_url()
-        out["tunnel"] = url + "/v1" if url else ""
-    out["tunnel_error"] = ""
-    if state == "ready" and not out["tunnel"]:
-        try:
-            with open(TUNNEL_ERROR, encoding="utf-8", errors="replace") as fh:
-                out["tunnel_error"] = fh.read().strip()
-        except OSError:
-            pass
+                   vision=info.get("vision", False),
+                   # How many conversations it runs at once, in the one
+                   # window (kiln slots).
+                   slots=info.get("slots", 1))
+        # What that window has room for, where one slot opened it.
+        out["slots_suggested"] = hardware.slots_for(out["ctx"])
+        # From the server's own weights file, so it is what serves now,
+        # whatever kiln would start; "" when that cannot be told.
+        out["quant"] = hardware.served_quant(out["alias"],
+                                             info.get("model_file", ""))
+    # The tunnel feature's address and why there is none, while it is on.
+    rows = features.board_rows({"state": state, "running": cf_up},
+                               clients=False)
+    tunnel = rows.get("tunnel") or {}
+    out["tunnel"] = tunnel.get("url", "")
+    out["tunnel_error"] = tunnel.get("error", "")
+    # The judge feature's row: None while it is off.
+    out["judge"] = rows.get("judge")
+    # The optimizer's last choice of window, and why: None while it is off.
+    out["optimize"] = rows.get("optimize")
     return out
 
 
@@ -496,19 +539,24 @@ def too_old(llama, m):
     return bool(build and build < m.get("min_build", 0))
 
 
-def first_on_disk(models):
-    # In the order start.bat and lib_variants.sh pick from when no
-    # variant is named: stock before abliterated, big before small.
+def first_on_disk(models, default=""):
+    # What start.bat and lib_variants.sh run when no variant is named:
+    # the user's default (kiln default) when it is on disk, else stock
+    # before abliterated, big before small. hardware.default_pick is
+    # the rule for all of them.
     have = {m["id"] for m in models if m["quant"]}
-    return next((f for f in hardware.DISK_ORDER if f in have), "")
+    return hardware.default_pick(have.__contains__, default)
 
 
 def next_step(plat, llama, models, state, rec, clients=None,
-              tunnel_error="", serving_alias=""):
+              tunnel_error="", serving_alias="", tunnel=True, default=""):
     """The board's "Next:" line: the first unmet dependency, so following
     it repeatedly walks an empty checkout to a served model, and then to
     each coding tool on this machine wired up to it. clients is
-    client_facts(), read once the server is ready."""
+    client_facts(), read once the server is ready. tunnel is False when
+    the tunnel is turned off: a tool that can only be reached through
+    one is then not offered. default is the user's default model
+    (config.default_model): the one to start, when it is on disk."""
     if not llama["installed"]:
         return {"action": "setup", "label": "Install",
                 "text": "Install llama.cpp"
@@ -526,95 +574,54 @@ def next_step(plat, llama, models, state, rec, clients=None,
                 "label": "Download",
                 "text": "Download the weights this GPU is sized for"}
     if state == "stopped":
-        first = first_on_disk(models)
-        label = next((m.get("label") for m in models if m["id"] == first),
-                     "") or "a model"
+        first = first_on_disk(models, default)
+        selected = next(m for m in models if m["id"] == first)
+        label = selected.get("label") or "a model"
         return {"action": "start", "variant": first,
                 "label": "Start", "text": "Start %s" % label}
     if state != "ready":
         return None
-    # Cursor half set up comes first: the user is in the middle of it,
-    # and "nothing to do" would be wrong until Cursor has been quit.
-    cur = clients.get("cursor") or {}
-    if tunnel_error and (cur.get("here") or cur.get("wired")):
-        # No tunnel verb: a start of the model being served asks again.
-        serving = next((m["id"] for m in models
-                        if m.get("alias") and m.get("alias") == serving_alias),
-                       first_on_disk(models))
-        return {"action": "start", "variant": serving, "label": "Retry",
-                "text": "No tunnel for Cursor (Cloudflare refused one). "
-                        "Restart the model to try again"}
-    if cur.get("waiting"):
-        return {"action": "cursor", "label": "Cursor",
-                "text": "Finish connecting Cursor: quit it, then open it "
-                        "again"}
+    clients = clients or {}
+    # A client set up halfway comes first: the user is in the middle of
+    # it, and "nothing to do" would be wrong until it is finished.
+    for c in clients.values():
+        if (tunnel_error and c.get("needs_tunnel")
+                and (c.get("here") or c.get("wired"))):
+            # No tunnel verb: a start of the model being served asks again.
+            serving = next((m["id"] for m in models
+                            if m.get("alias")
+                            and m.get("alias") == serving_alias),
+                           first_on_disk(models, default))
+            return {"action": "start", "variant": serving, "label": "Retry",
+                    "text": "No tunnel for %s (Cloudflare refused one). "
+                            "Restart the model to try again" % c["label"]}
+    for cid, c in clients.items():
+        if c.get("waiting"):
+            return {"action": cid, "label": c["label"],
+                    "text": "Finish connecting %s: quit it, then open it "
+                            "again" % c["label"]}
     # The coding tools on this machine that kiln is not wired into yet,
-    # in the order a local-first user reaches for them. One at a time:
-    # each n wires one, and the line moves on to the next.
-    for cid in CLIENT_ORDER:
-        c = clients.get(cid)
-        if c and c["here"] and not c["wired"]:
+    # in the order the registry lists them (features.TABLE), which is the
+    # order a local-first user reaches for them. One at a time: each n
+    # wires one, and the line moves on to the next.
+    for cid, c in clients.items():
+        if c["here"] and not c["wired"] and (
+                tunnel or not c.get("needs_tunnel")):
             return {"action": cid, "label": c["label"],
                     "text": "Connect %s (found on this machine)"
                             % c["label"]}
     return None
 
 
-CLIENT_ORDER = ("opencode", "pi", "cursor")
-
-
-def cursor_waiting():
-    """True while a connect is queued for Cursor to close: kiln cursor or
-    kiln start found it open, and Cursor writes its settings back when it
-    quits, so the change waits for that."""
-    try:
-        with open(CURSOR_PENDING, encoding="utf-8") as fh:
-            return json.load(fh).get("op") == "connect"
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def _read_or_empty(load, path):
-    """A config, or {} when it is missing or unreadable. The status poll
-    only reports; kiln opencode and kiln pi say what is wrong."""
-    try:
-        return load(path)[0]
-    except Exception:  # noqa: BLE001 -- a broken file is not wired
-        return {}
-
-
-def client_facts(cursor_here=False):
-    """The coding tools kiln can wire up from here: whether each is on
-    this machine, whether kiln is wired into it, and the model it starts
-    on. Two small files and a PATH lookup each, so cheap enough for the
-    status poll. Whether Cursor is here is a slow fact: from WSL, finding
+def client_facts(slow=None):
+    """The coding tools kiln can wire up from here, from each client
+    feature that is on, in the registry's order: whether each is on this
+    machine, whether kiln is wired into it, the model it starts on, and
+    its key in the TUI. A few small files and a PATH lookup each, so
+    cheap enough for the status poll. slow is slow_facts()'s
+    feature_facts: whether Cursor is here is one, since from WSL finding
     it runs cmd.exe."""
-    oc_path = opencode.config_path(None)
-    oc = _read_or_empty(opencode.load_config, oc_path)
-    pi_path = pi_agent.config_path(None)
-    pi = _read_or_empty(pi_agent.load_config, pi_path)
-    pi_set = _read_or_empty(pi_agent.load_settings,
-                            pi_agent.settings_path(pi_path))
-    pi_on = ("%s/%s" % (pi_set.get("defaultProvider"),
-                        pi_set.get("defaultModel"))
-             if pi_set.get("defaultProvider") and pi_set.get("defaultModel")
-             else "")
-    return {
-        "opencode": {"label": "OpenCode",
-                     "here": bool(shutil.which("opencode"))
-                     or os.path.isfile(oc_path),
-                     "wired": opencode.PROVIDER_ID in (oc.get("provider")
-                                                       or {}),
-                     "starts_on": oc.get("model") or ""},
-        "pi": {"label": "pi",
-               "here": bool(shutil.which("pi"))
-               or os.path.isdir(pi_agent.agent_dir()),
-               "wired": pi_agent.PROVIDER_ID in (pi.get("providers") or {}),
-               "starts_on": pi_on},
-        "cursor": {"label": "Cursor", "here": bool(cursor_here),
-                   "wired": os.path.exists(CURSOR_RECORD), "starts_on": "",
-                   "waiting": cursor_waiting()},
-    }
+    return features.board_rows(slow=slow, clients=True)
 
 
 # ---------------------------------------------------------------
@@ -641,18 +648,19 @@ def build_args(req):
 
     if variant and variant not in hardware.MODELS:
         raise ValueError("unknown variant")
-    if (no_mtp or local) and action != "start":
+    if (no_mtp or local) and action not in ("start", "switch"):
         raise ValueError("no_mtp and local are start options")
     if action == "rm" and not variant:
         raise ValueError("rm needs a variant")
 
-    if action not in ACTIONS:
+    table = actions()
+    if action not in table:
         raise ValueError("unknown action")
-    args = list(ACTIONS[action][0])
-    if action == "start":
+    args = list(table[action][0])
+    if action in ("start", "switch"):
         # Always named: with none, Windows opens an interactive picker.
         if not variant:
-            raise ValueError("start needs a variant")
+            raise ValueError("%s needs a variant" % action)
         args += [variant] + (["--no-mtp"] if no_mtp else [])
         env = {"KILN_NO_TUNNEL": "1"} if local else {}
         quant = req.get("quant")
@@ -663,15 +671,27 @@ def build_args(req):
         return args, env
     if action == "rm":
         # The front end has asked already; the verb would wait for a
-        # yes that a closed stdin cannot give.
-        return args + [variant, "--yes"], {}
+        # yes that a closed stdin cannot give. The other names it
+        # listed go in the environment, never on the command line:
+        # kiln rm deletes each only while it is still one of the
+        # model's files.
+        # An empty list says the front end looked and found none.
+        if "links" not in req:
+            return args + [variant, "--yes"], {}
+        names = req["links"]
+        if not (isinstance(names, list) and len(names) <= 256 and all(
+                isinstance(p, str) and os.path.isabs(p) and "\0" not in p
+                for p in names)):
+            raise ValueError("links must be a list of full paths")
+        return args + [variant, "--yes"], {"KILN_RM_LINKS": json.dumps(names)}
     if variant and action != "get":
         raise ValueError("%s takes no variant" % action)
     return args + ([variant] if variant else []), {}
 
 
 # action: (kiln arguments, job title). Only get, start and rm take a
-# variant, which the title names where it says %s.
+# variant, which the title names where it says %s. The core's own; each
+# feature that is on adds its tui_actions (actions()).
 ACTIONS = {
     "setup": (["setup"], "Install llama.cpp"),
     "update": (["update"], "Upgrade llama.cpp"),
@@ -680,14 +700,27 @@ ACTIONS = {
     "rm": (["rm"], "Delete %s"),
     "stop": (["stop"], "Stop the server"),
     "key-rotate": (["key", "rotate"], "Rotate the API key"),
-    "opencode": (["opencode"], "Set up OpenCode"),
-    "pi": (["pi"], "Set up pi"),
-    # Never waits: with Cursor open, the change is made once it closes.
-    "cursor": (["cursor", "--no-wait"], "Set up Cursor"),
-    "self-update": (["self-update"], "Update kiln"),
-    "self-update-check": (["self-update", "--check"],
-                          "Check for a kiln update"),
+    # kiln tui's j and w. Core, not the features' own tui_actions: a
+    # feature that is off has none, and these are how it comes on.
+    "judge-on": (["enable", "judge"], "Turn the judge on"),
+    "judge-off": (["disable", "judge"], "Turn the judge off"),
+    "optimize-on": (["enable", "optimize"], "Turn the window optimizer on"),
+    "optimize-off": (["disable", "optimize"],
+                     "Turn the window optimizer off"),
 }
+
+
+# Jobs that go on when the front end quits: each leaves a server that
+# should keep serving, and stopping one halfway would leave none.
+OUTLIVE_THE_APP = ("start", "switch")
+
+
+def actions():
+    """Every action a front end may run now: the core's, and those of
+    the features that are on."""
+    out = dict(features.tui_actions())
+    out.update(ACTIONS)
+    return out
 
 
 def title_for(req):
@@ -697,7 +730,7 @@ def title_for(req):
              else "the recommended build")
     if req.get("no_mtp"):
         label += " without MTP"
-    title = ACTIONS[action][1]
+    title = actions()[action][1]
     return title % label if "%s" in title else title
 
 
@@ -843,7 +876,7 @@ class Job:
         self.cancelled = True
         if WINDOWS:
             # /T: cmd.exe is only the top of the tree.
-            _run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)])
+            run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)])
         else:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
@@ -893,6 +926,11 @@ class Control:
         self._slow = None
         self._slow_at = 0.0
         self._slow_gen = 0
+        self._had_gpu = False
+        # The server's state as status() last read it, for blocking():
+        # None before the first read, "" once a job may have changed it.
+        self._state = None
+        self._state_gen = 0
         self._slow_lock = threading.Lock()
         # Not on Unix: a removal never fails there, so nothing is left
         # behind, and a sweep could take a log another kiln tui is writing.
@@ -907,9 +945,11 @@ class Control:
 
     def slow(self):
         with self._slow_lock:
-            if self._slow is None or time.time() - self._slow_at > SLOW_TTL:
+            if (self._slow is None or time.time() - self._slow_at > SLOW_TTL
+                    or self._gpu_is_back()):
                 gen = self._slow_gen
                 self._slow = slow_facts(self.plat)
+                self._had_gpu = self._had_gpu or self._sees_gpu()
                 # Invalidated while this read ran -- a llama.cpp upgrade
                 # finishing mid-read -- so what it read may predate the
                 # change. Read again next time instead of keeping it for
@@ -917,46 +957,93 @@ class Control:
                 self._slow_at = time.time() if gen == self._slow_gen else 0.0
             return self._slow
 
+    def _sees_gpu(self):
+        return bool(self._slow.get("machine", {}).get("vram_mib"))
+
+    def _gpu_is_back(self):
+        """The read being kept found no GPU, on a machine that has one,
+        and it answers now. nvidia-smi can fail once, as while a driver
+        is being updated, and "no GPU" was then kept for SLOW_TTL. Only
+        the GPU is asked for again, not all that slow_facts reads."""
+        if self._sees_gpu() or not (self._had_gpu
+                                    or shutil.which("nvidia-smi")):
+            return False
+        return bool(hardware.detect_gpu()[0])
+
     def server(self):
-        return server_facts(self.plat, self.port, opencode.read_key())
+        return server_facts(self.plat, self.port, server.read_key())
 
     def status(self):
         slow = self.slow()
         rec = slow["recommend"]
         models = model_rows(slow["machine"]["vram_mib"],
                             rec["family"] if rec else "")
-        key = opencode.read_key()
-        server = server_facts(self.plat, self.port, key)
-        busy = self.blocking(server["state"])
-        clients = client_facts(slow.get("cursor_here"))
+        default = config.default_model()
+        key = server.read_key()
+        gen = self._state_gen
+        srv = server_facts(self.plat, self.port, key)
+        # Not when a job began meanwhile: this may be from before it.
+        if gen == self._state_gen:
+            self._state = srv["state"]
+        busy = self.blocking(srv["state"])
+        clients = client_facts(slow.get("feature_facts"))
         out = dict(slow)
         out.update({
             "clients": clients,
             "platform": self.plat,
             "disk_free_gb": round(hardware.detect_free_disk_mib(ROOT) / 1024),
             "models": models,
-            "shared": shared_files(),
-            "server": server,
+            "server": srv,
             "key": {"present": bool(key),
                     "masked": key[:6] + "\u2026" + key[-4:] if key else ""},
             "next": next_step(self.plat, slow["llama"], models,
-                              server["state"], rec, clients,
-                              server.get("tunnel_error", ""),
-                              server.get("alias", "")),
-            "start_default": first_on_disk(models),
+                              srv["state"], rec, clients,
+                              srv.get("tunnel_error", ""),
+                              srv.get("alias", ""),
+                              features.is_on("tunnel"), default),
+            # What a start with no model named runs, and the model the
+            # user made their default ("" for none, or for one this
+            # kiln does not know). They differ while the default is not
+            # on disk.
+            "start_default": first_on_disk(models, default),
+            "default_model": default if default in hardware.MODELS else "",
+            # The most slots a start opens: kiln slots, or two while
+            # the judge runs. Each model row says how many its own
+            # window has room for. slots_saved is kiln slots itself.
+            "slots": hardware.slots_wanted(),
+            "slots_saved": config.slots(),
             "busy": busy.summary() if busy else None,
+            # Which features are on (features.py): the TUI hides the
+            # rows and keys of those that are off.
+            "switches": features.state(),
+            "hidden_keys": sorted(features.hidden_keys()),
         })
         return out
+
+    def set_default(self, variant):
+        """Make variant the model a start with none named runs, or with
+        "" go back to kiln's own order (`kiln default`). Written at
+        once, with no job: it is one small file."""
+        if variant and variant not in hardware.MODELS:
+            raise ValueError("unknown variant %r" % variant)
+        config.set_default_model(variant)
+
+    def other_names(self, fam_id):
+        return other_names(fam_id)
 
     def blocking(self, state=None):
         """The job that stops another from starting, or None. A start
         job stops counting once its server answers: on macOS and Linux
         the start script stays in the foreground for as long as the
-        server runs, and that is not "busy"."""
+        server runs, and that is not "busy". Without a state given, it
+        is the one status() last read: asking the server takes seconds
+        while it loads, and a key pressed in kiln tui waits for this."""
         for job in reversed(list(self.jobs.values())):
             if not job.running:
                 continue
             if job.action == "start":
+                if state is None:
+                    state = self._state
                 if state is None:
                     state = self.server()["state"]
                 if state == "ready":
@@ -984,6 +1071,10 @@ class Control:
             for old in [j for j in self.jobs.values() if not j.running][
                     :-KEEP_JOBS]:
                 del self.jobs[old.id]
+            if action in ("start", "stop", "switch"):
+                self._state_gen += 1
+                if self._state is not None:
+                    self._state = ""
         job.start(self.command(args), self.invalidate, env)
         return job
 
@@ -1001,7 +1092,7 @@ class Control:
         Returns the titles of what was cancelled."""
         gone = []
         for job in list(self.jobs.values()):
-            if job.running and job.action != "start":
+            if job.running and job.action not in OUTLIVE_THE_APP:
                 job.cancel()
                 gone.append(job.title)
         # Nothing reads a job's log once the front end has gone, and a

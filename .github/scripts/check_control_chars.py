@@ -6,6 +6,7 @@ escape introduced by an edit fails at runtime rather than at parse
 time. This caught a corrupted api_key.txt path once already.
 """
 import io
+import os
 import subprocess
 import sys
 
@@ -16,6 +17,8 @@ def main():
     files = subprocess.check_output(
         ["git", "ls-files", "*.sh", "*.bat", "*.ps1"]
     ).decode().split()
+    # One deleted but not committed yet is still listed.
+    files = [f for f in files if os.path.isfile(f)]
 
     bad = []
     for path in files:

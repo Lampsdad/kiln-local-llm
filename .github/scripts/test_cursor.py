@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/cursor.py, behind `kiln cursor`, which points
+"""Tests for kiln/features/cursor.py, behind `kiln cursor`, which points
 Cursor at kiln's tunnel and keeps it there as the tunnel changes.
 
 What is worth pinning down is what it gives back. Your own base URL and
@@ -24,10 +24,10 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import cursor  # noqa: E402
-import opencode  # noqa: E402
+from kiln.core import features, platform, server  # noqa: E402
+from kiln.features import cursor  # noqa: E402
 
 TUNNEL = "https://first-quick-tunnel.trycloudflare.com/v1"
 NEXT = "https://second-quick-tunnel.trycloudflare.com/v1"
@@ -70,7 +70,7 @@ class Sandbox(unittest.TestCase):
             p = mock.patch.object(cursor, target, value)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(opencode, "read_key", lambda: self.key)
+        p = mock.patch.object(server, "read_key", lambda: self.key)
         p.start()
         self.addCleanup(p.stop)
         p = mock.patch.object(cursor.subprocess, "Popen",
@@ -128,6 +128,25 @@ class Connecting(Sandbox):
         self.assertEqual(data["aiSettings"]["modelOverrideEnabled"],
                          ["my-own-model"])
         self.assertFalse(os.path.exists(cursor.RECORD))
+
+    def test_turning_the_feature_off_gives_them_back_too(self):
+        # kiln disable cursor: kiln cursor --off is refused afterwards,
+        # so this is the last chance to put Cursor's settings back.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            cursor.on_disable()
+            # Never set up here: nothing to undo, and nothing to say.
+            self.assertEqual(out.getvalue(), "")
+            self.kiln_cursor()
+            self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+            # Its own record says which Cursor: no search for one.
+            with mock.patch.object(cursor, "find_db",
+                                   side_effect=AssertionError("searched")):
+                cursor.on_disable()
+        self.assertIn("Cursor has its own settings back", out.getvalue())
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+        self.assertFalse(os.path.exists(cursor.RECORD))
+        self.assertIs(features.get("cursor").off, cursor.on_disable)
 
     def test_a_fresh_profile_goes_back_to_off(self):
         self.write({})
@@ -214,6 +233,143 @@ class Connecting(Sandbox):
         with open(cursor.BACKUP) as fh:
             self.assertEqual(json.load(fh)["openAIBaseUrl"],
                              MINE["openAIBaseUrl"])
+
+
+class TheSwitches(Sandbox):
+    """Each model in Cursor's picker has an on/off switch. kiln turns on
+    the ones it serves, and `kiln cursor --off` gives back the ones it
+    flipped, unless you have flipped them since."""
+
+    def switches(self, model):
+        ai = self.read()["aiSettings"]
+        return (model in ai.get("userAddedModels", []),
+                model in ai.get("modelOverrideEnabled", []),
+                model in ai.get("modelOverrideDisabled", []))
+
+    def test_off_gives_back_everything_as_it_was(self):
+        # The whole settings, so a field nobody thought to compare is
+        # compared too: the switch kiln turned on went unchecked once.
+        self.kiln_cursor()
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_a_model_you_listed_and_switched_off_is_off_again(self):
+        data = json.loads(json.dumps(MINE))
+        data["aiSettings"]["userAddedModels"].append("qwen3.8-27b")
+        self.write(data)
+        self.kiln_cursor()
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), data)
+
+    def test_a_model_you_had_on_stays_on(self):
+        data = json.loads(json.dumps(MINE))
+        data["aiSettings"]["userAddedModels"].append("qwen3.8-9b")
+        data["aiSettings"]["modelOverrideEnabled"].append("qwen3.8-9b")
+        self.write(data)
+        self.kiln_cursor()
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), data)
+
+    def test_new_tunnels_and_stops_keep_your_switches_on_record(self):
+        # Each later connect finds kiln's switches there. Recording
+        # those would lose yours.
+        for steps in ((("--follow", NEXT),),
+                      (("--unfollow",), ("--follow", NEXT)),
+                      (("--unfollow",), ("--follow", NEXT),
+                       ("--follow", TUNNEL), ("--unfollow",))):
+            with self.subTest(steps=steps):
+                self.write(json.loads(json.dumps(MINE)))
+                self.kiln_cursor()
+                for argv in steps:
+                    self.run_cli(*argv)
+                self.kiln_cursor("--off")
+                self.assertEqual(self.read(), MINE)
+                self.assertFalse(os.path.exists(cursor.RECORD))
+
+    def test_twice_over(self):
+        for _ in range(2):
+            self.kiln_cursor()
+            self.kiln_cursor("--off")
+            self.assertEqual(self.read(), MINE)
+
+    def test_a_switch_you_flip_meanwhile_is_left_alone(self):
+        self.kiln_cursor()
+        data = self.read()
+        ai = data["aiSettings"]
+        # You turn off the 9B kiln turned on, and keep the 27B on.
+        ai["modelOverrideEnabled"].remove("qwen3.8-9b")
+        ai["modelOverrideDisabled"].append("qwen3.8-9b")
+        self.write(data)
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.switches("qwen3.8-9b"), (True, False, True))
+        self.kiln_cursor("--off")
+        ai = self.read()["aiSettings"]
+        self.assertEqual(ai["modelOverrideDisabled"].count("qwen3.8-9b"), 1)
+        self.assertNotIn("qwen3.8-9b", ai["modelOverrideEnabled"])
+        # The 27B was still as kiln left it, so it goes back off.
+        self.assertEqual(ai["modelOverrideDisabled"].count("qwen3.8-27b"), 1)
+        self.assertNotIn("qwen3.8-27b", ai["modelOverrideEnabled"])
+
+    def test_a_switch_you_turn_back_off_is_not_doubled(self):
+        self.kiln_cursor()
+        data = self.read()
+        data["aiSettings"]["modelOverrideEnabled"].remove("qwen3.8-27b")
+        data["aiSettings"]["modelOverrideDisabled"].append("qwen3.8-27b")
+        self.write(data)
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_off_while_cursor_is_open_gives_them_back_once_it_closes(self):
+        self.kiln_cursor()
+        self.open = True
+        self.kiln_cursor("--off", "--no-wait")
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
+        self.open = False
+        cursor.apply_pending()
+        self.assertEqual(self.read(), MINE)
+
+    def test_a_model_gone_from_the_list_is_added_again(self):
+        # Cursor's settings were reset, or the model deleted from the list.
+        self.kiln_cursor()
+        self.write(json.loads(json.dumps(MINE)))
+        self.write({"aiSettings": {}})
+        self.kiln_cursor()
+        for model in MODELS:
+            self.assertEqual(self.switches(model), (True, True, False))
+        self.kiln_cursor("--off")
+        self.assertEqual([self.switches(m) for m in MODELS],
+                         [(False, False, False)] * 2)
+        # Switched off and off the list: the switch still counts.
+        self.kiln_cursor()
+        data = self.read()
+        ai = data["aiSettings"]
+        ai["userAddedModels"].remove("qwen3.8-9b")
+        ai["modelOverrideEnabled"].remove("qwen3.8-9b")
+        ai["modelOverrideDisabled"].append("qwen3.8-9b")
+        self.write(data)
+        self.kiln_cursor()
+        self.assertEqual(self.switches("qwen3.8-9b"), (False, False, True))
+
+    def test_a_record_from_before_the_switches_were_kept(self):
+        # kiln 1.4.1 wrote no switches: what it added still goes.
+        self.kiln_cursor()
+        with open(cursor.RECORD) as fh:
+            rec = json.load(fh)
+        del rec["toggles"]
+        cursor.save_record(rec)
+        self.kiln_cursor("--off")
+        ai = self.read()["aiSettings"]
+        self.assertEqual(ai["userAddedModels"], ["my-own-model"])
+        self.assertEqual(ai["modelOverrideEnabled"], ["my-own-model"])
+
+    def test_a_stop_leaves_the_switches_on(self):
+        # Only --off gives them back; a stop keeps the models ready for
+        # the next start.
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        self.assertEqual(self.switches("qwen3.8-27b"), (True, True, False))
 
 
 class Following(Sandbox):
@@ -325,8 +481,30 @@ class TheChat(Sandbox):
 
     def test_a_cursor_that_never_set_its_chat_up_is_left_so(self):
         self.write(json.loads(json.dumps(MINE)))
-        self.kiln_cursor()
+        _, out = self.kiln_cursor()
         self.assertNotIn("modelConfig", self.read()["aiSettings"])
+        self.assertNotIn("chat starts on", out)
+        self.assertIn("pick %s in its model menu" % MODELS[0], out)
+
+    def test_a_served_model_you_switched_off_is_said_to_be(self):
+        self.kiln_cursor()
+        self.run_cli("--unfollow")
+        data = self.read()
+        ai = data["aiSettings"]
+        ai["modelOverrideEnabled"].remove(MODELS[0])
+        ai["modelOverrideDisabled"].append(MODELS[0])
+        self.write(data)
+        # Cursor closed, then open: the same words before and after.
+        for self.open in (False, True):
+            for argv in (("--follow", NEXT),
+                         ("--db", self.db, "--no-wait")):
+                code, out = self.run_cli(*argv)
+                flat = " ".join(out.split())
+                self.assertEqual(code, 0, out)
+                self.assertIn("%s is switched off" % MODELS[0], flat)
+                self.assertNotIn("chat starts on", flat)
+                self.assertNotIn("tunnel and " + MODELS[0], flat)
+        self.assertEqual(self.chat(), CHAT)
 
     def test_status_names_the_chat_model(self):
         self.kiln_cursor()
@@ -369,6 +547,45 @@ class WhileCursorIsOpen(Sandbox):
         cursor.apply_pending()
         self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
 
+    def test_a_change_made_at_once_replaces_the_one_waiting(self):
+        self.kiln_cursor()
+        self.open = True
+        self.run_cli("--follow", NEXT)
+        # Its waiter died, or has yet to look: Cursor closes, then stop.
+        self.open = False
+        self.run_cli("--unfollow")
+        self.assertFalse(os.path.exists(cursor.PENDING))
+        self.assertFalse(cursor.waiting())
+        cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+
+    def test_a_waiter_that_already_read_its_change_drops_it(self):
+        self.kiln_cursor()
+        self.open = True
+        self.run_cli("--follow", NEXT)
+        self.open = False
+        real, stopped = cursor.edit, []
+
+        def stop_first(db, fn):
+            if not stopped:
+                stopped.append(1)
+                self.run_cli("--unfollow")
+            return real(db, fn)
+        with mock.patch.object(cursor, "edit", stop_first):
+            cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+
+    def test_an_off_that_waited_too_long_does_not_undo_a_connect(self):
+        self.kiln_cursor()
+        self.open = True
+        self.kiln_cursor("--off", "--no-wait")
+        queued = cursor.util.read_json(cursor.PENDING)
+        self.open = False
+        self.kiln_cursor()
+        self.assertIsNone(cursor.perform(queued, queued=True))
+        self.assertTrue(cursor.load_record())
+        self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+
     def test_kiln_cursor_waits_for_you_to_quit_it(self):
         states = iter([True, True, True, False])
         with mock.patch.object(cursor, "cursor_running",
@@ -389,6 +606,20 @@ class WhileCursorIsOpen(Sandbox):
         self.open = False
         cursor.apply_pending()
         self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+
+    def test_turning_the_feature_off_waits_too(self):
+        self.kiln_cursor()
+        self.open = True
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cursor.on_disable()
+        self.assertIn("the moment it closes", out.getvalue())
+        self.assertEqual(self.read()["openAIBaseUrl"], TUNNEL)
+        self.open = False
+        # What the waiter runs, which is no feature verb: it still works.
+        cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], MINE["openAIBaseUrl"])
+        self.assertFalse(os.path.exists(cursor.RECORD))
 
     def test_off_while_open_waits_too(self):
         self.kiln_cursor()
@@ -446,14 +677,14 @@ class FindingCursor(unittest.TestCase):
             db = cursor._db_under(tmp)
             os.makedirs(os.path.dirname(db))
             open(db, "w").close()
-            with mock.patch.object(opencode, "environment", lambda: "wsl"), \
+            with mock.patch.object(platform, "environment", lambda: "wsl"), \
                     mock.patch.object(cursor, "windows_appdata", lambda: tmp):
                 self.assertEqual(cursor.find_db(), db)
 
     def test_a_windows_user_name_outside_ascii(self):
         # cmd.exe's plain output is in the console's code page, where
         # the accented e of this name is a byte UTF-8 cannot read; the
-        # environment opencode reads as UTF-16 keeps it.
+        # environment platform reads as UTF-16 keeps it.
         asked = []
 
         def wslpath(flag, path):
@@ -464,9 +695,9 @@ class FindingCursor(unittest.TestCase):
             raise AssertionError("ran %r itself" % (a,))
 
         win = "C:\\Users\\Jos\u00e9\\AppData\\Roaming"
-        with mock.patch.object(opencode, "windows_environ",
+        with mock.patch.object(platform, "windows_environ",
                                lambda: {"APPDATA": win}), \
-                mock.patch.object(opencode, "wslpath", wslpath), \
+                mock.patch.object(platform, "wslpath", wslpath), \
                 mock.patch.object(cursor.subprocess, "run", no_shell):
             self.assertEqual(cursor.windows_appdata(),
                              "/mnt/c/Users/Jos\u00e9/AppData/Roaming")
@@ -476,9 +707,9 @@ class FindingCursor(unittest.TestCase):
         for env, converted in (({}, "/mnt/c/x"),
                                ({"APPDATA": "C:\\x"}, "")):
             with self.subTest(env=env), \
-                    mock.patch.object(opencode, "windows_environ",
+                    mock.patch.object(platform, "windows_environ",
                                       lambda env=env: env), \
-                    mock.patch.object(opencode, "wslpath",
+                    mock.patch.object(platform, "wslpath",
                                       lambda flag, p, c=converted: c):
                 self.assertEqual(cursor.windows_appdata(), "")
 
@@ -498,7 +729,7 @@ class FindingCursor(unittest.TestCase):
                 os.makedirs(os.path.dirname(db), exist_ok=True)
                 open(db, "w").close()
                 with self.subTest(env), \
-                        mock.patch.object(opencode, "environment",
+                        mock.patch.object(platform, "environment",
                                           lambda env=env: env), \
                         mock.patch.object(cursor.os.path, "expanduser",
                                           lambda p: p.replace("~", home, 1)), \
@@ -511,7 +742,7 @@ class FindingCursor(unittest.TestCase):
             self.assertEqual(cursor.local_path("/mnt/c/Users/me/x.vscdb"),
                              "C:\\Users\\me\\x.vscdb")
         if os.name != "nt":
-            with mock.patch.object(opencode, "environment", lambda: "wsl"):
+            with mock.patch.object(platform, "environment", lambda: "wsl"):
                 self.assertEqual(cursor.local_path("C:\\Users\\me\\x.vscdb"),
                                  "/mnt/c/Users/me/x.vscdb")
                 self.assertEqual(cursor.local_path("/home/me/x.vscdb"),
@@ -558,46 +789,57 @@ class Wiring(unittest.TestCase):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
             return fh.read()
 
+    # Through the hooks (kiln/core/features.py): ready with the tunnel's
+    # URL follows, stop unfollows.
     def test_unix_start_and_stop(self):
         text = self.read("scripts", "unix", "start.sh")
-        self.assertIn("kiln_cursor_follow", text)
-        self.assertIn("kiln_cursor_unfollow", text)
-        self.assertIn("kiln_cursor_unfollow", self.read("kiln.sh"))
-        self.assertIn('scripts/cursor.py" "$@"', self.read("kiln.sh"))
+        self.assertIn('kiln_hooks ready "$TUNNEL_URL/v1"', text)
+        self.assertIn('kiln_hooks ready "$(cat ./cloudflared.url)"', text)
+        self.assertIn("kiln_hooks stop", text)
+        self.assertIn("kiln_hooks stop", self.read("kiln.sh"))
+        self.assertIn("kiln_hooks stop",
+                      self.read("scripts", "unix", "lib_server.sh"))
+        self.assertIn('kiln/__main__.py" cursor "$@"', self.read("kiln.sh"))
 
     def test_windows_start_and_stop(self):
         start = self.read("scripts", "windows", "start.bat")
-        self.assertIn("call :cursor_follow", start)
-        self.assertIn("call :cursor_unfollow", start)
+        self.assertIn('call :hooks ready "%TUNNEL_URL%/v1"', start)
+        self.assertIn("call :hooks stop", start)
         kiln = self.read("scripts", "windows", "kiln.bat")
         self.assertIn('goto :cmd_cursor', kiln)
-        self.assertIn('cursor.py" --unfollow', kiln)
+        self.assertIn('kiln\\__main__.py" hooks stop', kiln)
 
-    def test_the_tunnel_service_goes_through_cursor_py(self):
+    def test_the_hooks_are_follow_and_unfollow(self):
+        calls = []
+        with mock.patch.object(cursor, "main", calls.append):
+            features.run_hook("ready", "https://x/v1",
+                              settings={"features": {}})
+            features.run_hook("stop", settings={"features": {}})
+            # Turned off, kiln leaves Cursor alone.
+            features.run_hook("stop", settings={"features": {"cursor": False}})
+        self.assertEqual(calls, [["--follow", "https://x/v1"], ["--unfollow"]])
+
+    def test_the_tunnel_service_goes_through_the_hooks(self):
+        # The hooks are where a switch is honoured: with Cursor turned
+        # off they leave it alone, as they do for kiln start.
         text = self.read("scripts", "unix", "cursor_tunnel.sh")
-        self.assertIn("scripts/cursor.py", text)
-        self.assertNotIn("cursor_sync", text)
+        self.assertIn('kiln_hooks ready "${url}/v1"', text)
+        self.assertIn("kiln_hooks stop", text)
+        self.assertNotIn("--follow", text)
 
-    @unittest.skipIf(os.name == "nt", "lib_tunnel.sh is the Unix half")
-    def test_follow_runs_nothing_without_kiln_cursor(self):
-        lib = os.path.join(ROOT, "scripts", "unix", "lib_tunnel.sh")
-        with tempfile.TemporaryDirectory() as tmp:
-            marker = os.path.join(tmp, "ran")
-            fake = os.path.join(tmp, "py")
-            with open(fake, "w") as fh:
-                fh.write("#!/bin/sh\ntouch %s\n" % marker)
-            os.chmod(fake, 0o755)
-            script = ('. "$1"; KILN_PY="$2"; kiln_cursor_follow https://x/v1; '
-                      'kiln_cursor_unfollow; echo done')
-            r = subprocess.run(["bash", "-c", script, "-", lib, fake],
-                               cwd=tmp, capture_output=True, text=True)
-            self.assertEqual(r.stdout.strip(), "done", r.stderr)
-            self.assertFalse(os.path.exists(marker))
-            os.makedirs(os.path.join(tmp, ".kiln"))
-            open(os.path.join(tmp, ".kiln", "cursor.json"), "w").close()
-            subprocess.run(["bash", "-c", script, "-", lib, fake], cwd=tmp,
-                           capture_output=True, text=True)
-            self.assertTrue(os.path.exists(marker))
+    def test_follow_does_nothing_without_kiln_cursor(self):
+        # The hooks run on every start and stop; until kiln cursor has
+        # been run here there is no record, and Cursor is not touched.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(cursor, "RECORD",
+                                  os.path.join(tmp, "cursor.json")), \
+                mock.patch.object(cursor, "apply",
+                                  side_effect=AssertionError("applied")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cursor.main(["--follow", "https://x/v1"]), 0)
+                self.assertEqual(cursor.main(["--unfollow"]), 0)
+            self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":

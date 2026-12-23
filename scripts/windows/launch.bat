@@ -16,6 +16,7 @@ cd /d "%~dp0..\.."
 ::                          gemma-12b, gemma-e4b)
 ::    launch.bat inkling-mini  Inkling 2 Mini (and inkling-mini-ablit,
 ::                          its abliterated build)
+::    launch.bat glimmer-30b  Muse Glimmer 1.5 30B
 ::
 ::  All builds use the same port, and start.bat kills any running
 ::  server before starting -- so this switches between them rather
@@ -26,10 +27,11 @@ cd /d "%~dp0..\.."
 ::  the distills have neither. Each Gemma 4 build has its own.
 ::  The two Inkling 2 Mini builds share a projector and have no MTP
 ::  head. The two Qwen4 builds share Qwen4's own MTP heads and
-::  projector.
+::  projector. Muse Glimmer has a DFlash drafter in place of an MTP
+::  head, and a projector.
 ::
 ::  Variant definitions live in lib_variants.bat, which reads them
-::  from scripts\hardware.py.
+::  from kiln\core\hardware.py.
 :: ============================================================
 
 set "PICK=%~1"
@@ -41,20 +43,14 @@ if defined PICK goto :resolve
 set "REC_FAMILY="
 set "TIER_LABEL="
 call "%~dp0lib_python.bat"
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\hardware.py" --recommend 2^>nul`) do set "%%A=%%B"
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --recommend 2^>nul`) do set "%%A=%%B"
 
-call :probe qwen4-35b HAVE_Q4
-call :probe qwen4-35b-ablit HAVE_Q4A
-call :probe base  HAVE_BASE
-call :probe ablit HAVE_ABL
-call :probe 9b    HAVE_9B
-call :probe 4b    HAVE_4B
-call :probe gemma-31b HAVE_G31
-call :probe gemma-26b HAVE_G26
-call :probe gemma-12b HAVE_G12
-call :probe gemma-e4b HAVE_GE4
-call :probe inkling-mini HAVE_INK
-call :probe inkling-mini-ablit HAVE_INKA
+:: The quant of each model on disk, as HAVE_<id>. Without Python only the
+:: two 27B builds have a name to look for.
+for /f "delims==" %%V in ('set HAVE_ 2^>nul') do set "%%V="
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" board quants 2^>nul`) do set "%%A=%%B"
+if not defined PY_EXE call :probe base HAVE_base
+if not defined PY_EXE call :probe ablit HAVE_ablit
 
 :: The MTP head and the vision projector serve both 27B variants,
 :: so whichever you fetch first pays for them and the second is
@@ -63,18 +59,22 @@ call :probe inkling-mini-ablit HAVE_INKA
 set "SHARED= + ~4 GB shared MTP/vision"
 if exist "models\mtp-Qwen3.8-27B-*.gguf" if exist "models\mmproj-*.gguf" set "SHARED="
 
-if defined HAVE_Q4   (set "S1=installed: !HAVE_Q4!")   else (set "S1=not downloaded, ~36-52 GB")
-if defined HAVE_Q4A  (set "S2=installed: !HAVE_Q4A!")  else (set "S2=not downloaded, ~39-62 GB")
-if defined HAVE_BASE (set "S3=installed: !HAVE_BASE!") else (set "S3=not downloaded, ~20 GB!SHARED!")
-if defined HAVE_ABL  (set "S4=installed: !HAVE_ABL!")  else (set "S4=not downloaded, ~21 GB!SHARED!")
-if defined HAVE_9B   (set "S5=installed: !HAVE_9B!")   else (set "S5=not downloaded, ~6-10 GB")
-if defined HAVE_4B   (set "S6=installed: !HAVE_4B!")   else (set "S6=not downloaded, ~3-5 GB")
-if defined HAVE_G31  (set "S7=installed: !HAVE_G31!")  else (set "S7=not downloaded, ~11-35 GB")
-if defined HAVE_G26  (set "S8=installed: !HAVE_G26!")  else (set "S8=not downloaded, ~10-28 GB")
-if defined HAVE_G12  (set "S9=installed: !HAVE_G12!")  else (set "S9=not downloaded, ~4-14 GB")
-if defined HAVE_GE4  (set "S10=installed: !HAVE_GE4!") else (set "S10=not downloaded, ~4-9 GB")
-if defined HAVE_INK  (set "S11=installed: !HAVE_INK!") else (set "S11=not downloaded, ~18-29 GB")
-if defined HAVE_INKA (set "S12=installed: !HAVE_INKA!") else (set "S12=not downloaded, ~18-29 GB")
+set "N=0"
+for %%S in ("36-52 GB" "39-62 GB" "20 GB!SHARED!" "21 GB!SHARED!" "6-10 GB" "3-5 GB" "11-35 GB" "10-28 GB" "4-14 GB" "4-9 GB" "18-29 GB" "18-29 GB" "16-19 GB") do (
+    set /a N+=1
+    set "S!N!=not downloaded, ~%%~S"
+)
+:: Menu order: the Nth name is choice N.
+set "N=0"
+set "HAVE_ANY="
+for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit glimmer-30b) do (
+    set /a N+=1
+    set "ID!N!=%%P"
+    if defined HAVE_%%P (
+        set "S!N!=installed: !HAVE_%%P!"
+        set "HAVE_ANY=1"
+    )
+)
 
 set "M1= " & set "M2= " & set "M3= " & set "M4= " & set "M5= " & set "M6= "
 if "%REC_FAMILY%"=="qwen4-35b" set "M1=*"
@@ -167,29 +167,41 @@ echo        mrfakename's ablation of the same ggml-org quants, with
 echo        refusals removed and no safety evaluation
 echo        Cursor model name: inkling-2-mini-abliterated
 echo.
+echo     Muse Glimmer 1.5 -- Meta's open model, new on 2026-12-18.
+echo     Also never picked on its own; it has vision and a DFlash
+echo     drafter in place of an MTP head, and needs llama.cpp b13489
+echo     or newer.
+echo.
+echo   [13] Muse Glimmer 1.5 30B
+echo        %S13%
+echo        dense, trained for 4 bits; 24 GB and up
+echo        Cursor model name: muse-glimmer-1.5-30b
+echo.
 echo    [Q] quit
 echo.
 if defined REC_FAMILY echo    * = fits this machine best
 echo.
 
-if not defined HAVE_BASE if not defined HAVE_ABL if not defined HAVE_9B if not defined HAVE_4B if not defined HAVE_G31 if not defined HAVE_G26 if not defined HAVE_G12 if not defined HAVE_GE4 if not defined HAVE_INK if not defined HAVE_INKA if not defined HAVE_Q4 if not defined HAVE_Q4A (
+if not defined HAVE_ANY (
     echo  Nothing downloaded yet -- picking one will fetch it.
     echo.
 )
 
 set "SEL="
-set /p SEL="Enter choice [1-12, Q] (default=recommended): "
+:: The user's own default (kiln default), where one is saved, is what
+:: Enter picks. With none, the prompt and the pick are as they were.
+set "DEFAULT_MODEL="
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" tools default windows --kv 2^>nul`) do if "%%A"=="DEFAULT_MODEL" set "DEFAULT_MODEL=%%B"
+set "ENTER=recommended"
+if defined DEFAULT_MODEL set "ENTER=%DEFAULT_MODEL%, your default"
+set /p SEL="Enter choice [1-13, Q] (default=%ENTER%): "
 if not defined SEL (
-    set "PICK=%REC_FAMILY%"
+    set "PICK=%DEFAULT_MODEL%"
+    if not defined PICK set "PICK=%REC_FAMILY%"
     if not defined PICK set "PICK=base"
 )
 if /I "!SEL!"=="Q" exit /b 0
-:: Menu order: the Nth name is choice N.
-set "N=0"
-for %%P in (qwen4-35b qwen4-35b-ablit base ablit 9b 4b gemma-31b gemma-26b gemma-12b gemma-e4b inkling-mini inkling-mini-ablit) do (
-    set /a N+=1
-    if "!SEL!"=="!N!" set "PICK=%%P"
-)
+for /L %%N in (1,1,13) do if "!SEL!"=="%%N" set "PICK=!ID%%N!"
 if not defined PICK (
     echo.
     echo  Not a choice. Try again.
@@ -240,17 +252,25 @@ exit /b %errorlevel%
 :: order start.bat picks, so the menu reports the quant that would
 :: actually load.
 ::
-:: Uses a nested call rather than reading V_* directly: this is
-:: called for every variant while the caller may already hold a
-:: different one, so it must not clobber V_PREFIX in place.
+:: Uses a nested call rather than reading V_* directly: the caller may
+:: already hold another variant, so it must not clobber V_PREFIX in
+:: place.
 :probe
 setlocal
 call "%~dp0lib_variants.bat" "%~1" >nul 2>&1
 set "FOUND="
 for %%Q in (%V_QUANTS%) do (
     if not defined FOUND (
-        if exist "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" set "FOUND=%%Q"
+        if exist "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" call :has_bytes "models\%V_PREFIX%-%%Q%V_SPLIT%.gguf" && set "FOUND=%%Q"
     )
 )
 endlocal & set "%~2=%FOUND%"
 exit /b 0
+
+:: :has_bytes <file>  errorlevel 0 when it is not empty. cmd gives a
+:: symlink's own size, 0, so one counts as not empty.
+:has_bytes
+if not "%~z1"=="0" exit /b 0
+set "ATTR=%~a1"
+if not "%ATTR:l=%"=="%ATTR%" exit /b 0
+exit /b 1

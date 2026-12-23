@@ -1,0 +1,32 @@
+name: Community speed report
+description: Add the speeds kiln's benchmark measured on your machine to the table kiln hardware and kiln tui show. Run kiln share; it fills this in.
+title: "Community report: "
+labels: [hardware, community-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `kiln share` (`./kiln.sh share`) makes this report from what
+        kiln's benchmark measured (`b` in `kiln tui`) and gives a link
+        that opens this form with it filled in.
+        It holds your GPU's name and memory, the platform, the kiln and
+        llama.cpp versions, the speeds and windows per model, the date,
+        and a random id for your machine. No file paths, host or user
+        names, keys or addresses. You may delete a setup you would rather
+        not share; please do not change the numbers. A maintainer adds the
+        report to the table with a script that checks it.
+
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: What kiln share printed with --json, or the contents of kiln-community-report.json.
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Optional. Other programs on the GPU while it measured, a laptop's power limit, an undervolt.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/pi_agent.py, the `kiln pi` backend.
+"""Tests for kiln/features/pi_agent.py, the `kiln pi` backend.
 
 pi rejects all of models.json when any part breaks its schema, so a bad
 kiln block would take the user's other providers down too. Everything
@@ -25,17 +25,21 @@ import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest import mock
+
+from http_fixture import start_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import opencode  # noqa: E402
-import pi_agent  # noqa: E402
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
+from kiln.core import plan, platform, server  # noqa: E402
+from kiln.features import client_config, pi_agent  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 
@@ -127,8 +131,7 @@ def free_port():
 
 @contextlib.contextmanager
 def serve(handler):
-    srv = HTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv = start_server(handler)
     try:
         yield "http://127.0.0.1:%d/v1" % srv.server_address[1]
     finally:
@@ -177,21 +180,32 @@ class Base(unittest.TestCase):
             fh.write(KEY)
         self.cfg = os.path.join(self.dir, "agent", "models.json")
 
-        self.saved = {n: getattr(opencode, n) for n in
-                      ("KEY_FILE", "MODELS_DIR", "ROOT", "PORT", "environment")}
-        self.saved_gpu = opencode.hardware.detect_gpu
-        opencode.KEY_FILE = self.key_file
-        opencode.MODELS_DIR = self.models
-        opencode.ROOT = os.path.join(self.dir, "repo")
-        opencode.PORT = free_port()
-        opencode.environment = lambda: "linux"
-        opencode.hardware.detect_gpu = lambda: (0, "", "unknown")
+        self.saved = [(m, n, getattr(m, n)) for m, n in
+                      ((server, "KEY_FILE"), (plan, "MODELS_DIR"),
+                       (platform, "ROOT"), (server, "PORT"),
+                       (platform, "environment"))]
+        self.saved_gpu = plan.hardware.detect_gpu
+        server.KEY_FILE = self.key_file
+        plan.MODELS_DIR = self.models
+        platform.ROOT = os.path.join(self.dir, "repo")
+        # A closed port on Windows otherwise costs two seconds per
+        # request. These probes only ever address local test fixtures.
+        timeout = mock.patch.object(server, "PROBE_TIMEOUT", 0.3)
+        timeout.start()
+        self.addCleanup(timeout.stop)
+        server.PORT = free_port()
+        platform.environment = lambda: "linux"
+        plan.hardware.detect_gpu = lambda: (0, "", "unknown")
 
     def tearDown(self):
-        for n, v in self.saved.items():
-            setattr(opencode, n, v)
-        opencode.hardware.detect_gpu = self.saved_gpu
+        for m, n, v in self.saved:
+            setattr(m, n, v)
+        plan.hardware.detect_gpu = self.saved_gpu
         self.tmp.cleanup()
+
+    def model_file(self, name):
+        with open(os.path.join(self.models, name), "w") as fh:
+            fh.write("x")   # an empty file does not count as a model
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -229,9 +243,9 @@ class SchemaTest(Base):
         self.assertTrue(violations(SCHEMA, {}))
 
     def test_written_file_is_valid(self):
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
-        open(os.path.join(self.models, "mmproj-F16.gguf"), "w").close()
-        open(os.path.join(self.models, "Qwen3.8-9B-Q4_K_M.gguf"), "w").close()
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
+        self.model_file("mmproj-F16.gguf")
+        self.model_file("Qwen3.8-9B-Q4_K_M.gguf")
         self.assertEqual(self.run_cli()[0], 0)
         doc = json.loads(self.read_cfg())
         self.assertEqual(violations(SCHEMA, doc), [])
@@ -246,11 +260,8 @@ class SchemaTest(Base):
         # Inkling's template ignores Qwen's enable_thinking, so pi's
         # /thinking did nothing for it (a simulated user found "off"
         # still thought at medium). Its entry sends reasoning_effort.
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"),
-             "w").close()
-        open(os.path.join(self.models,
-                          "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
-             "w").close()
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
+        self.model_file("Inkling-2-Mini-abliterated-IQ4_NL.gguf")
         self.assertEqual(self.run_cli()[0], 0)
         doc = json.loads(self.read_cfg())
         self.assertEqual(violations(SCHEMA, doc), [])
@@ -262,6 +273,23 @@ class SchemaTest(Base):
         qwen = models["qwen3.8-27b"]
         self.assertNotIn("compat", qwen)
         self.assertEqual(qwen["thinkingLevelMap"], pi_agent.THINKING_LEVELS)
+
+    def test_muse_glimmer_gets_only_the_levels_its_template_takes(self):
+        # Its template reads reasoning_effort as low, medium, high or
+        # xhigh and nothing else: llama-server answers 400 to minimal and
+        # max, and no level turns thinking off (it ignores enable_thinking,
+        # and "none" still thinks).
+        self.model_file("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+        self.assertEqual(self.run_cli()[0], 0)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(violations(SCHEMA, doc), [])
+        models = {m["id"]: m for m in doc["providers"]["kiln"]["models"]}
+        glim = models["muse-glimmer-1.5-30b"]
+        self.assertEqual(glim["compat"], pi_agent.EFFORT_COMPAT)
+        self.assertEqual(glim["thinkingLevelMap"],
+                         {"off": None, "minimal": None, "low": "low",
+                          "medium": "medium", "high": "high",
+                          "xhigh": "xhigh", "max": None})
 
 
 class WriteTest(Base):
@@ -384,7 +412,7 @@ class KeyCommandTest(Base):
         os.makedirs(os.path.dirname(odd))
         with open(odd, "w") as fh:
             fh.write(KEY)
-        opencode.KEY_FILE = odd
+        server.KEY_FILE = odd
         cmd = pi_agent.key_command()
         self.assertTrue(cmd.startswith("!"))
         out = subprocess.run(["sh", "-c", cmd[1:]], capture_output=True,
@@ -450,7 +478,7 @@ class RefuseTest(Base):
         os.makedirs(os.path.dirname(odd))
         with open(odd, "w") as fh:
             fh.write(KEY)
-        opencode.KEY_FILE = odd
+        server.KEY_FILE = odd
         self.assertIn("cannot quote", self.assert_refused())
 
     def test_url_without_scheme(self):
@@ -519,6 +547,51 @@ class DefaultTest(Base):
             "defaultModel": "qwen3.8-27b"})
         self.assertIn("starts on this", out)
 
+    def test_remove_gives_back_the_default_kiln_displaced(self):
+        record = client_config.displaced_path(self.settings)
+        for mine in ({"defaultProvider": "anthropic", "theme": "dark",
+                      "defaultModel": "claude"},
+                     {"theme": "dark"}, {"defaultModel": "claude"}):
+            with self.subTest(mine):
+                self.write_cfg(json.dumps(mine), self.settings)
+                with serve(FakeLlama) as url:
+                    # The second finds kiln's default there.
+                    for _ in range(2):
+                        self.run_cli("--url", url)
+                self.assertEqual(json.loads(self.read_settings())[
+                    "defaultProvider"], "kiln")
+                if os.name != "nt":
+                    self.assertEqual(os.stat(record).st_mode & 0o777, 0o600)
+                code, out, _ = self.run_cli("--remove")
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(self.read_settings()), mine)
+                self.assertEqual("pi starts on anthropic/claude again" in out,
+                                 "defaultProvider" in mine)
+                self.assertFalse(os.path.exists(record))
+
+    def test_a_default_picked_after_connecting_stays(self):
+        self.write_cfg('{"defaultProvider": "a", "defaultModel": "b"}',
+                       self.settings)
+        with serve(FakeLlama) as url:
+            self.run_cli("--url", url)
+        self.write_cfg('{"defaultProvider": "c", "defaultModel": "d"}',
+                       self.settings)
+        self.run_cli("--remove")
+        self.assertEqual(json.loads(self.read_settings()),
+                         {"defaultProvider": "c", "defaultModel": "d"})
+
+    def test_a_damaged_record_is_kept(self):
+        with serve(FakeLlama) as url:
+            self.run_cli("--url", url)
+        record = client_config.displaced_path(self.settings)
+        with open(record, "w") as fh:
+            fh.write("{")
+        code, out, _ = self.run_cli("--remove")
+        self.assertEqual(code, 0)
+        self.assertIn("is damaged", out)
+        self.assertEqual(json.loads(self.read_settings()), {})
+        self.assertTrue(os.path.exists(record))
+
     def test_with_no_server_there_is_no_default_to_set(self):
         self.assertEqual(self.run_cli()[0], 0)
         self.assertFalse(os.path.exists(self.settings))
@@ -549,7 +622,7 @@ def fake_windows(root, env=None):
             if m else ""
     home = os.path.join(root, "Users", "me")
     os.makedirs(home, exist_ok=True)
-    return opencode.Side(
+    return platform.Side(
         "windows", home, lambda name: (env or {}).get(name), to_local,
         lambda p: ("C:\\Users\\me" if p == home else
                    "\\\\wsl.localhost\\Ubuntu\\"
@@ -566,8 +639,8 @@ class BothSidesTest(Base):
         self.here_dir = os.path.join(self.dir, "wsl-agent")
         for p in (mock.patch.dict(os.environ,
                                   {"PI_CODING_AGENT_DIR": self.here_dir}),
-                  mock.patch.object(opencode, "sides",
-                                    lambda: [opencode.here(), self.win])):
+                  mock.patch.object(platform, "sides",
+                                    lambda: [platform.here(), self.win])):
             p.start()
             self.addCleanup(p.stop)
         self.win_cfg = os.path.join(self.win.home, ".pi", "agent",
@@ -592,7 +665,7 @@ class BothSidesTest(Base):
         with open(self.win_cfg, encoding="utf-8") as fh:
             block = json.load(fh)["providers"]["kiln"]
         self.assertEqual(block["baseUrl"],
-                         "http://127.0.0.1:%d/v1" % opencode.PORT)
+                         "http://127.0.0.1:%d/v1" % server.PORT)
         self.assertTrue(block["apiKey"].startswith(
             "!cat '//wsl.localhost/Ubuntu/"), block["apiKey"])
         self.assertIn("pi (Windows)", out)
@@ -653,12 +726,12 @@ class WindowsShellFromWslTest(Base):
 class ModelTest(Base):
     def setUp(self):
         super().setUp()
-        open(os.path.join(self.models, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
-        self.saved_plan = opencode.planned_ctx
-        opencode.planned_ctx = lambda *a: 114688
+        self.model_file("Qwen3.8-27B-UD-Q5_K_XL.gguf")
+        self.saved_plan = plan.planned_ctx
+        plan.planned_ctx = lambda *a: 114688
 
     def tearDown(self):
-        opencode.planned_ctx = self.saved_plan
+        plan.planned_ctx = self.saved_plan
         super().tearDown()
 
     def entry(self, alias="qwen3.8-27b"):

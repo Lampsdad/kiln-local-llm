@@ -6,6 +6,7 @@ llama-bin/
 
 # Runtime logs
 *.log
+*.log.1
 
 # Claude Code project settings
 .claude/
@@ -34,3 +35,6 @@ kiln-benchmark.json.tmp
 
 # Python bytecode, from running the scripts directly
 __pycache__/
+
+# kiln share: the report it prepared, for the user to post
+kiln-community-report.json

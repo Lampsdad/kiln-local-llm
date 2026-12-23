@@ -222,6 +222,44 @@ class Install(Sandbox):
         self.assertIn("already populated", r.stdout)
         self.assertEqual(self.requests(), [])
 
+    def test_it_unpacks_beside_llama_bin_and_leaves_nothing(self):
+        # In $TMPDIR, most often another file system, the last mv was a
+        # copy that a full disk or Ctrl+C could cut short.
+        self.write_stub("mv", '#!/bin/sh\necho "$1" >> "$FIXTURES/moved"\n'
+                              'exec %s "$@"\n' % shutil.which("mv"))
+        # One a killed setup left, and one whose setup still runs.
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        for pid in (dead.pid, os.getpid()):
+            os.mkdir(os.path.join(self.root, "llama-bin-build.%d" % pid))
+        self.assertEqual(self.install("vulkan").returncode, 0)
+        with open(os.path.join(self.fix, "moved")) as fh:
+            self.assertRegex(fh.read().split()[-1], r"^llama-bin-build\.\d+/out$")
+        self.assertEqual(sorted(os.listdir(self.root)),
+                         ["llama-bin", "llama-bin-build.%d" % os.getpid()])
+
+    def test_the_staging_folder_is_ignored_by_git(self):
+        r = subprocess.run(["git", "check-ignore", "-q", "llama-bin-build.123/"], cwd=ROOT)
+        self.assertEqual(r.returncode, 0)
+
+    def test_a_stop_halfway_puts_the_old_build_back(self):
+        # Stopped just after llama-bin/ was moved aside, before the new one
+        # is in its place.
+        os.makedirs(self.bin())
+        with open(self.bin("llama-server"), "w") as fh:
+            fh.write("#!/bin/sh\necho 'version: 11000 (old)'\n")
+        os.chmod(self.bin("llama-server"), 0o755)
+        for sig in ("INT", "TERM", "HUP"):
+            with self.subTest(sig):
+                self.write_stub("mv", '#!/bin/sh\n%s "$@" || exit\n'
+                                '[ "$1" != llama-bin ] || kill -%s $PPID\n'
+                                % (shutil.which("mv"), sig))
+                r = self.update("vulkan")
+                self.assertEqual(r.returncode, 130, r.stdout + r.stderr)
+                self.assertEqual(os.listdir(self.root), ["llama-bin"])
+                with open(self.bin("llama-server")) as fh:
+                    self.assertIn("11000", fh.read())
+
     def test_linux_still_gets_ubuntu_builds(self):
         r = self.install("vulkan")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -614,8 +652,11 @@ class UpdateFromAnyDirectory(UpdateSandbox):
     def setUp(self):
         super().setUp()
         shutil.copy2(os.path.join(ROOT, "kiln.sh"), self.root)
-        shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(self.root, "scripts"),
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        # kiln/ too: update.sh reads the installed build through
+        # kiln/__main__.py, and without it every update would reinstall.
+        for tree in ("scripts", "kiln"):
+            shutil.copytree(os.path.join(ROOT, tree), os.path.join(self.root, tree),
+                            ignore=shutil.ignore_patterns("__pycache__"))
         self.elsewhere = os.path.join(os.path.dirname(self.root), "elsewhere")
         os.makedirs(self.elsewhere)
         self.link = os.path.join(os.path.dirname(self.root), "bin", "kiln")
@@ -668,7 +709,7 @@ class SetupUsesIt(unittest.TestCase):
 
     def test_no_message_still_says_to_move_llama_bin_by_hand(self):
         # Typed outside the checkout, a relative mv finds no llama-bin.
-        for parts in (("kiln.sh",), ("scripts", "download.py"),
+        for parts in (("kiln.sh",), ("kiln", "core", "download.py"),
                       ("scripts", "unix", "lib_select.sh")):
             with self.subTest(parts=parts):
                 with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:

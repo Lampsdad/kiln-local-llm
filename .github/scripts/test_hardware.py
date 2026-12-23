@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/hardware.py, the model registry and the sizing
+"""Tests for kiln/core/hardware.py, the model registry and the sizing
 arithmetic every launch goes through.
 
 What is worth pinning down is what the scripts trust it for: that two
@@ -17,19 +17,20 @@ import contextlib
 import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 # hardware.py picks the backend at import, from nvidia-smi on PATH, and
 # the CI runners have none. Pin it, so every machine tests the same
 # numbers; OffCuda below tests the other side.
 os.environ["KILN_BACKEND"] = "cuda"
-import hardware  # noqa: E402
+from kiln.core import features, hardware  # noqa: E402
 
 M = hardware.MODELS
 CARD_32 = 32607
@@ -39,7 +40,19 @@ CARD_12 = 12288
 GEMMA = [f for f in M if M[f]["group"] == "gemma"]
 INKLING = ["inkling-mini", "inkling-mini-ablit"]
 QWEN4 = ["qwen4-35b", "qwen4-35b-ablit"]
+GLIMMER = ["glimmer-30b"]
 OPT_IN = [f for f in M if M[f]["group"] not in ("qwen", "qwen4")]
+
+
+# Read once: a test that patches sys.platform (hardware.sys is sys)
+# must not make sized() write out every byte on Windows.
+WINDOWS = sys.platform == "win32"
+
+
+def put(folder, name):
+    """A model file that is there. One byte: an empty one is not."""
+    with open(os.path.join(folder, name), "wb") as fh:
+        fh.write(b"x")
 
 
 def sized(path, size):
@@ -48,7 +61,7 @@ def sized(path, size):
     file by writing out every zero: minutes for a 33 GB model on a CI
     runner. So on Windows, mark the file sparse and write its last byte."""
     with open(path, "wb") as fh:
-        if size and sys.platform == "win32":
+        if size and WINDOWS:
             import ctypes
             import msvcrt
             from ctypes import wintypes
@@ -62,6 +75,17 @@ def sized(path, size):
                 fh.write(b"\0")
                 return
         fh.truncate(size)
+
+
+def setUpModule():
+    # No test here reads this checkout's own settings: --pick-on-disk
+    # follows a default model saved in them (DefaultModel has its own).
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    patch = mock.patch.object(hardware.config, "PATH",
+                              os.path.join(tmp.name, "config.json"))
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
 
 
 def output(argv):
@@ -110,6 +134,31 @@ class Files(unittest.TestCase):
                     self.assertEqual(hardware.family_of(name), fid, name)
                     self.assertEqual(hardware.quant_of(fam, name), q, name)
 
+    def test_the_quant_that_serves_comes_from_its_file(self):
+        # What kiln tui's dashboard title shows (control.server_facts):
+        # every quant of every model, by the name llama-server was given.
+        for fid, fam in M.items():
+            for q, _ in fam["quants"]:
+                name = hardware.weights_file(fam, q)
+                self.assertEqual(hardware.served_quant(fam["alias"], name),
+                                 q, name)
+        q4 = M["qwen4-35b"]
+        self.assertEqual(hardware.served_quant(
+            q4["alias"], "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"), "Q4_K")
+        # Anything else is "", and the title shows the model alone.
+        for alias, name in (
+                # the abliterated file under the stock alias, whose
+                # prefix it starts with
+                (q4["alias"], "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
+                (M["qwen4-35b-ablit"]["alias"], "Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf"),
+                (q4["alias"], "Qwen4-35B-A3B-IQ1_S.gguf"),      # not kiln's
+                (q4["alias"], "Qwen4-35B-A3B-Q4_K.bin"),
+                (q4["alias"], "none"),          # a router: no one model
+                (q4["alias"], ""), (q4["alias"], None),
+                ("someone-elses", "Qwen4-35B-A3B-Q8_0-00001-of-00003.gguf"),
+                ("", "")):
+            self.assertEqual(hardware.served_quant(alias, name), "", name)
+
 
 class Split(unittest.TestCase):
     """A quant published in parts: llama-server is given part 1 and
@@ -123,7 +172,7 @@ class Split(unittest.TestCase):
         for i, name in enumerate(names):
             if parts is not None and i + 1 not in parts:
                 continue
-            sized(os.path.join(tmp, name), sizes[i] if sizes else 0)
+            sized(os.path.join(tmp, name), sizes[i] if sizes else 1)
         return os.path.join(tmp, names[0])
 
     def test_part_one_is_loaded_and_downloaded_last(self):
@@ -214,6 +263,54 @@ class Registry(unittest.TestCase):
         for order in hardware.SIBLINGS.values():
             self.assertTrue(set(order) <= set(M))
 
+    def test_every_family_has_a_score_or_is_said_to_have_none(self):
+        # In exactly one of the three, so a new family is not listed
+        # by a score nobody gave it, nor left out without a word.
+        scored, same, none = (set(hardware.PROGRESS_INDEX),
+                              set(hardware.RATED_AS), set(hardware.UNRATED))
+        self.assertEqual(sorted(list(scored) + list(same) + list(none)),
+                         sorted(M))
+        for fid, fam in M.items():
+            self.assertEqual(fid in same, fam["uncensored"], fid)
+            self.assertEqual(hardware.progress_index(fid) is None,
+                             fid in none, fid)
+
+    def test_the_0_to_100_index_is_shown_and_the_other_orders_the_list(self):
+        # A model scored from 0 to 100 has the score the list is
+        # ordered by as well, or it would be shown but sorted as if
+        # nobody had rated it. And the two agree on the order, so the
+        # numbers a list shows never run against the order they are in.
+        shown, order = hardware.INTELLIGENCE_INDEX, hardware.PROGRESS_INDEX
+        self.assertTrue(set(shown) <= set(order))
+        self.assertEqual((shown["glimmer-30b"], shown["qwen4-35b"],
+                          shown["inkling-mini"]), (31, 24, 19))
+        for fid, score in shown.items():
+            self.assertTrue(0 <= score <= 100, fid)
+        self.assertEqual(sorted(shown, key=shown.get),
+                         sorted(shown, key=order.get))
+        # No score of its own on either: the model it was made from.
+        self.assertEqual(hardware.intelligence_index("qwen4-35b-ablit"), 24)
+        self.assertEqual(hardware.intelligence_index("inkling-mini-ablit"),
+                         19)
+        self.assertIsNone(hardware.intelligence_index("base"))
+        self.assertIsNone(hardware.intelligence_index("9b"))
+
+    def test_an_abliterated_build_is_scored_as_the_model_it_came_from(self):
+        for fid, base in hardware.RATED_AS.items():
+            self.assertFalse(M[base]["uncensored"], base)
+            self.assertEqual(M[fid]["group"], M[base]["group"], fid)
+            self.assertEqual(hardware.progress_index(fid),
+                             hardware.PROGRESS_INDEX[base])
+
+    def test_a_score_changes_nothing_a_start_script_reads(self):
+        # It orders a list. What a family launches with and what a card
+        # is told to download do not read it.
+        said = "".join(keys(["--variant", "glimmer-30b"]))
+        self.assertNotIn("INTELLIGENCE", said)
+        self.assertNotIn("PROGRESS", said)
+        self.assertEqual(hardware.recommend(32607)["family"], "qwen4-35b")
+        self.assertEqual(hardware.recommend(24564)["family"], "base")
+
     def test_qwen_launches_as_before(self):
         for fid in ("base", "ablit", "9b", "4b"):
             v = keys(["--variant", fid])
@@ -241,13 +338,27 @@ class Registry(unittest.TestCase):
         self.assertEqual(keys(["--variant", "qwen4-35b"])["V_SPEC_N"], "2")
         self.assertEqual(keys(["--variant", "qwen4-35b-ablit"])["V_SPEC_N"], "3")
 
+    def test_only_muse_glimmer_drafts_with_something_other_than_mtp(self):
+        # Its draft model is a DFlash-2 drafter: its own --spec-type, in
+        # blocks of 16, and its own name in what the start scripts print.
+        v = keys(["--variant", "glimmer-30b"])
+        self.assertEqual((v["V_SPEC_TYPE"], v["V_DRAFT_NAME"], v["V_SPEC_N"]),
+                         ("draft-dflash2", "DFlash", "15"))
+        self.assertEqual(hardware.draft_noun(M["glimmer-30b"]), "DFlash drafter")
+        for fid in M:
+            if fid not in GLIMMER:
+                v = keys(["--variant", fid])
+                self.assertEqual((v["V_SPEC_TYPE"], v["V_DRAFT_NAME"]),
+                                 ("draft-mtp", "MTP"), fid)
+                self.assertEqual(hardware.draft_noun(M[fid]), "MTP head")
+
     def test_only_a_growing_compute_buffer_pins_a_ubatch(self):
         # Everything else launches at the start script's own ubatch, which
-        # its sizing (COMPUTE_BUF_MIB) already assumes. Inkling and Qwen4
-        # have a compute buffer that grows with context, sized for one
-        # ubatch, so they launch at that one.
+        # its sizing (COMPUTE_BUF_MIB) already assumes. Inkling, Qwen4 and
+        # Muse Glimmer have a compute buffer that grows with context,
+        # sized for one ubatch, so they launch at that one.
         pinned = [f for f in M if keys(["--variant", f])["V_UBATCH"]]
-        self.assertEqual(sorted(pinned), sorted(INKLING + QWEN4))
+        self.assertEqual(sorted(pinned), sorted(INKLING + QWEN4 + GLIMMER))
         for fid in M:
             if fid not in pinned:
                 self.assertEqual(hardware.ctx_bytes(M[fid]), M[fid]["kv_bytes"])
@@ -257,7 +368,8 @@ class Registry(unittest.TestCase):
 
 class OptIn(unittest.TestCase):
     def test_opt_in_lines_are_never_picked_for_you(self):
-        self.assertTrue(set(GEMMA) | set(INKLING) <= set(OPT_IN))
+        self.assertTrue(set(GEMMA) | set(INKLING) | set(GLIMMER)
+                        <= set(OPT_IN))
         self.assertFalse(set(QWEN4) & set(OPT_IN))
         for vram in range(6000, 98000, 1024):
             plan = hardware.recommend(vram)
@@ -307,23 +419,66 @@ class OptIn(unittest.TestCase):
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "gemma-4-E4B-it-Q8_0.gguf"), "w").close()
+            put(tmp, "gemma-4-E4B-it-Q8_0.gguf")
             self.assertEqual(pick(), "gemma-e4b")
-            open(os.path.join(tmp, "gemma-4-12b-it-IQ4_XS.gguf"), "w").close()
+            put(tmp, "gemma-4-12b-it-IQ4_XS.gguf")
             self.assertEqual(pick(), "gemma-12b")
-            open(os.path.join(tmp, "Qwen3.8-9B-Q8_0.gguf"), "w").close()
+            put(tmp, "Qwen3.8-9B-Q8_0.gguf")
             self.assertEqual(pick(), "9b")
+
+    def test_an_empty_file_is_not_a_model_on_disk(self):
+        # What a failed download or a full disk leaves. A better quant
+        # that is empty once hid the good one, and kiln start named it.
+        fam = M["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp:
+            def empty(name):
+                open(os.path.join(tmp, name), "wb").close()
+
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            empty("Qwen3.8-9B-Q8_0.gguf")
+            self.assertEqual(hardware.on_disk("9b", tmp), "")
+            self.assertEqual(pick(), "")
+            put(tmp, "Qwen3.8-9B-Q5_K_M.gguf")
+            self.assertEqual(hardware.on_disk("9b", tmp), "Q5_K_M")
+            self.assertEqual(pick(), "9b")
+            # kiln rm still finds the empty one.
+            self.assertEqual(hardware.removable("9b", tmp)[0],
+                             ["Qwen3.8-9B-Q8_0.gguf", "Qwen3.8-9B-Q5_K_M.gguf"])
+            # One empty part, and a quant in parts is not whole.
+            names = hardware.weights_files(fam, "Q4_K")
+            for name in names:
+                put(tmp, name)
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "Q4_K")
+            empty(names[0])
+            self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "")
 
     def test_disk_pick_runs_inkling_only_when_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
             # Its projector is not weights.
-            open(os.path.join(tmp, "mmproj-Inkling-2-Mini-BF16.gguf"), "w").close()
+            put(tmp, "mmproj-Inkling-2-Mini-BF16.gguf")
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
+            put(tmp, "Inkling-2-Mini-IQ4_NL.gguf")
             self.assertEqual(pick(), "inkling-mini")
-            open(os.path.join(tmp, "Qwen3.8-4B-Q8_0.gguf"), "w").close()
+            put(tmp, "Qwen3.8-4B-Q8_0.gguf")
+            self.assertEqual(pick(), "4b")
+
+    def test_disk_pick_runs_muse_glimmer_only_when_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def pick():
+                return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
+            # Its drafter and its projector are not weights.
+            for extra in ("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+                          "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"):
+                put(tmp, extra)
+            self.assertEqual(pick(), "")
+            put(tmp, "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+            self.assertEqual(pick(), "glimmer-30b")
+            self.assertEqual(hardware.family_of(
+                "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"), "glimmer-30b")
+            put(tmp, "Qwen3.8-4B-Q8_0.gguf")
             self.assertEqual(pick(), "4b")
 
     def test_disk_pick_runs_qwen4_first(self):
@@ -333,14 +488,14 @@ class OptIn(unittest.TestCase):
             # Its head and projector are not weights.
             for extra in ("mtp-Qwen4-35B-A3B-Q8_0.gguf",
                           "mmproj-Qwen4-35B-A3B-Q8_0.gguf"):
-                open(os.path.join(tmp, extra), "w").close()
+                put(tmp, extra)
             self.assertEqual(pick(), "")
-            open(os.path.join(tmp, "Inkling-2-Mini-IQ4_NL.gguf"), "w").close()
-            open(os.path.join(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf"), "w").close()
+            put(tmp, "Inkling-2-Mini-IQ4_NL.gguf")
+            put(tmp, "Qwen3.8-27B-UD-Q5_K_XL.gguf")
             self.assertEqual(pick(), "base")
             # Qwen4 heads every list, so it runs ahead of the others.
             for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
-                open(os.path.join(tmp, name), "w").close()
+                put(tmp, name)
             self.assertEqual(pick(), "qwen4-35b")
 
     def test_qwen4_heads_the_registry(self):
@@ -353,12 +508,11 @@ class OptIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
-            open(os.path.join(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf"),
-                 "w").close()
+            put(tmp, "Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf")
             self.assertEqual(hardware.on_disk("qwen4-35b", tmp), "")
             self.assertEqual(pick(), "qwen4-35b-ablit")
             for name in hardware.weights_files(M["qwen4-35b"], "Q4_K"):
-                open(os.path.join(tmp, name), "w").close()
+                put(tmp, name)
             self.assertEqual(pick(), "qwen4-35b")
 
     def test_disk_pick_takes_stock_inkling_over_abliterated(self):
@@ -367,12 +521,45 @@ class OptIn(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             def pick():
                 return keys(["--pick-on-disk", "--models-dir", tmp])["VARIANT"]
-            open(os.path.join(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf"),
-                 "w").close()
+            put(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf")
             self.assertEqual(hardware.on_disk("inkling-mini", tmp), "")
             self.assertEqual(pick(), "inkling-mini-ablit")
-            open(os.path.join(tmp, "Inkling-2-Mini-Q8_0.gguf"), "w").close()
+            put(tmp, "Inkling-2-Mini-Q8_0.gguf")
             self.assertEqual(pick(), "inkling-mini")
+
+
+class MinCtx(unittest.TestCase):
+    """KILN_MIN_CTX is read on import, so a value it could not read
+    raised there and took every feature that sizes along."""
+
+    def test_what_it_takes(self):
+        for text, want in ((None, 98304), ("", 98304), ("  ", 98304),
+                           ("98304", 98304), ("0", 0), (" 32768 ", 32768),
+                           ("96K", 98304), ("128k", 131072), ("64 K", 65536)):
+            with self.subTest(text=text), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(hardware.min_ctx(text), want)
+                self.assertEqual(err.getvalue(), "")
+
+    def test_anything_else_is_said_once_and_not_used(self):
+        for text in ("lots", "-5", "1e5", "96KB", "9.5K", "K"):
+            with self.subTest(text=text), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(hardware.min_ctx(text), 98304)
+                self.assertEqual(err.getvalue().count("KILN_MIN_CTX=" + text), 1)
+
+    def test_the_import_survives_it(self):
+        code = ("import sys; sys.dont_write_bytecode = True; "
+                "sys.path.insert(0, sys.argv[1]); "
+                "from kiln.core import hardware; print(hardware.MIN_CTX)")
+        for text, want in (("", "98304"), ("lots", "98304"), ("64K", "65536")):
+            with self.subTest(text=text):
+                r = subprocess.run([sys.executable, "-c", code, ROOT],
+                                   env=dict(os.environ, KILN_MIN_CTX=text),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   universal_newlines=True, timeout=60)
+                self.assertEqual(r.stdout.strip(), want, r.stderr)
+                self.assertEqual(r.stderr.count("KILN_MIN_CTX"), text == "lots")
 
 
 class InklingAbliterated(unittest.TestCase):
@@ -433,8 +620,7 @@ class InklingAbliterated(unittest.TestCase):
     def test_sized_as_itself_on_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "Inkling-2-Mini-abliterated-IQ4_NL.gguf")
-            with open(path, "wb") as fh:
-                fh.truncate(17627940768)
+            sized(path, 17627940768)
             rec = keys(["--size-model", path, "--vram", str(CARD_32)])
             self.assertEqual(rec["FAMILY"], "inkling-mini-ablit")
             self.assertEqual(rec["REC_FAMILY"], "inkling-mini-ablit")
@@ -446,6 +632,80 @@ class InklingAbliterated(unittest.TestCase):
             self.assertEqual(rec["REC_FAMILY"], "inkling-mini-ablit")
             self.assertEqual(rec["REC_SAME"], "1")
 
+
+
+class DefaultModel(unittest.TestCase):
+    """What a start with no model named runs: the user's own default
+    (kiln default) when it is on disk, else as before."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.models = os.path.join(tmp.name, "models")
+        os.makedirs(self.models)
+        self.config = os.path.join(tmp.name, ".kiln", "config.json")
+        patch = mock.patch.object(hardware.config, "PATH", self.config)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for fid, quant in (("base", "UD-Q5_K_XL"), ("qwen4-35b", "Q4_K"),
+                           ("9b", "Q8_0")):
+            self.put(fid, quant)
+
+    def files(self, fid, quant):
+        return [os.path.join(self.models, n)
+                for n in hardware.weights_files(M[fid], quant)]
+
+    def put(self, fid, quant):
+        for path in self.files(fid, quant):
+            put(self.models, os.path.basename(path))
+
+    def pick(self):
+        return keys(["--pick-on-disk", "--models-dir", self.models])["VARIANT"]
+
+    def test_with_no_default_the_order_is_kilns_own(self):
+        self.assertEqual(self.pick(), "qwen4-35b")
+        self.assertFalse(os.path.exists(self.config))
+
+    def test_the_default_is_what_starts(self):
+        hardware.config.set_default_model("9b")
+        self.assertEqual(self.pick(), "9b")
+        hardware.config.set_default_model("")
+        self.assertEqual(self.pick(), "qwen4-35b")
+
+    def test_a_default_that_is_not_on_disk_is_passed_over(self):
+        # Set before its download, and again after kiln rm took it.
+        hardware.config.set_default_model("gemma-12b")
+        self.assertEqual(self.pick(), "qwen4-35b")
+        self.put("gemma-12b", "Q8_0")
+        self.assertEqual(self.pick(), "gemma-12b")
+        for path in self.files("gemma-12b", "Q8_0"):
+            os.remove(path)
+        self.assertEqual(self.pick(), "qwen4-35b")
+        self.assertEqual(hardware.config.default_model(), "gemma-12b")
+
+    def test_a_name_this_kiln_does_not_know_is_passed_over(self):
+        # A newer kiln's model, or a typo made by hand in the file.
+        for name in ("some-future-model", "", "BASE"):
+            with self.subTest(name=name):
+                os.makedirs(os.path.dirname(self.config), exist_ok=True)
+                with open(self.config, "w") as fh:
+                    fh.write('{"default_model": "%s"}' % name)
+                self.assertEqual(self.pick(), "qwen4-35b")
+
+    def test_nothing_on_disk_is_still_nothing(self):
+        hardware.config.set_default_model("base")
+        empty = os.path.join(os.path.dirname(self.models), "none")
+        os.makedirs(empty)
+        self.assertEqual(
+            keys(["--pick-on-disk", "--models-dir", empty])["VARIANT"], "")
+
+    def test_the_rule_itself(self):
+        have = {"ablit", "9b"}.__contains__
+        self.assertEqual(hardware.default_pick(have), "ablit")
+        self.assertEqual(hardware.default_pick(have, "9b"), "9b")
+        self.assertEqual(hardware.default_pick(have, "base"), "ablit")
+        self.assertEqual(hardware.default_pick(have, "nope"), "ablit")
+        self.assertEqual(hardware.default_pick(lambda f: False, "9b"), "")
 
 
 class Removable(unittest.TestCase):
@@ -567,6 +827,66 @@ class Sizing(unittest.TestCase):
                          "mmproj-Inkling-2-Mini-BF16.gguf "
                          "mmproj-Inkling-2-Mini-Q8_0.gguf")
 
+    def test_glimmer_per_card(self):
+        # docs/models.md's "if you ask for Muse Glimmer 1.5" table. 32 GB:
+        # the 960K docs/NOTES.md says loaded on the 5090 at 28,706 MiB.
+        # Every card that runs it keeps the drafter and the projector.
+        fam = M["glimmer-30b"]
+        self.assertEqual(hardware.ctx_bytes(fam), 7072 + 1024 * 3)
+        want = {CARD_24: 274432, CARD_32: 983040, 49140: 1048576}
+        for vram, ctx in want.items():
+            plan = hardware.plan_for(vram, "glimmer-30b")
+            self.assertEqual((plan["quant"], plan["mtp"], plan["mmproj"],
+                              plan["ctx"]), ("Q4_K", "q4_k", "q4_1", ctx), vram)
+            self.assertFalse(plan.get("below_min"), vram)
+        self.assertIsNone(hardware.recommend(CARD_16, family="glimmer-30b"))
+
+    def test_a_projector_of_any_precision_outranks_none(self):
+        # Muse Glimmer's one projector is q4_1. Scored as no projector,
+        # it was dropped on a 32 GB card for 40K more context.
+        with_it = hardware.plan_for(CARD_32, "glimmer-30b")
+        self.assertEqual(with_it["mmproj"], "q4_1")
+        # The Qwen ones keep their order: f16 over q8_0 over none.
+        self.assertEqual(hardware.plan_for(CARD_32, "base")["mmproj"], "f16")
+
+    def test_glimmer_weights_leave_the_embeddings_in_ram(self):
+        # token_embd: 202,048 x 6,656 at Q4_K, 4.5 bits a weight.
+        fam = M["glimmer-30b"]
+        table = 202048 * 6656 * 9 // 16
+        (quant, nbytes), = fam["quants"]
+        self.assertEqual(fam["host_bytes"][quant], table)
+        self.assertEqual(hardware.gpu_mib(fam, quant, nbytes),
+                         hardware.mib(nbytes - table))
+
+    def test_glimmer_launches_with_its_own_flags(self):
+        v = keys(["--variant", "glimmer-30b"])
+        self.assertEqual(v["V_SAMPLING"],
+                         "--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0")
+        self.assertEqual(v["V_REASONING"], "")
+        self.assertEqual(v["V_EFFORT"], "")     # the template's own, xhigh
+        self.assertEqual(v["V_MIN_BUILD"], "13489")
+        self.assertEqual(v["V_UBATCH"], "1024")
+        self.assertEqual(v["V_MTP"], "1")
+        self.assertEqual(v["V_MTP_FILES"],
+                         "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+        self.assertEqual(v["V_MMPROJ_FILES"],
+                         "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf")
+        self.assertEqual(v["V_QUANTS"], "Q4_K")
+        self.assertEqual(v["V_ALIAS"], "muse-glimmer-1.5-30b")
+        self.assertEqual(hardware.weights_file(M["glimmer-30b"], "Q4_K"),
+                         "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
+
+    def test_glimmer_table_names_its_drafter(self):
+        out = output(["--table", "glimmer"])
+        self.assertIn("**Muse Glimmer 1.5 30B** (with DFlash q4_k + vision "
+                      "q4_1)", out)
+        self.assertIn("| Card | Model | Quant | DFlash | Vision | Context |", out)
+        self.assertIn("| 32 GB | Muse Glimmer 1.5 30B | `Q4_K` | q4_k | q4_1 "
+                      "| 960K |", out)
+        # The others keep their column.
+        self.assertIn("| Card | Model | Quant | MTP | Vision | Context |",
+                      output(["--table", "qwen4"]))
+
     def test_qwen4_per_card(self):
         # docs/models.md's "if you ask for Qwen4-35B-A3B" table. 32 GB: the
         # 228K docs/NOTES.md says loaded on the 5090 at 28,273 MiB.
@@ -604,7 +924,7 @@ class Sizing(unittest.TestCase):
             fam = M["qwen4-35b"]
             names = sorted(hardware.weights_files(fam, "Q4_K"))
             for name in names:
-                open(os.path.join(tmp, name), "w").close()
+                put(tmp, name)
             path = os.path.join(tmp, names[1])
             sized(path, dict(fam["quants"])["Q4_K"])
             ctx = int(keys(["--size-model", os.path.join(tmp, names[0]),
@@ -649,16 +969,28 @@ class Sizing(unittest.TestCase):
         # rather than a refusal.
         p = self.plan(CARD_16, "base")
         self.assertIsNotNone(p)
-        self.assertTrue(p["forced"])
         self.assertGreater(p["ctx"], 0)
         self.assertTrue(p.get("below_min") or p.get("below_quality"))
         self.assertLess(p["quant_bytes"], self.plan(CARD_32, "base")["quant_bytes"])
+
+    def test_a_named_quant_below_the_floor_keeps_its_head_and_vision(self):
+        # The floor is for kiln's own pick. A named quant under it was
+        # never scored, so it got the roomiest plan: no head, no vision.
+        p = hardware.recommend(CARD_24, "base", "UD-Q3_K_XL")
+        self.assertTrue(p["mtp"])
+        self.assertTrue(p["mmproj"])
+        self.assertGreaterEqual(p["ctx"], hardware.MIN_CTX)
+        self.assertTrue(p["below_quality"])
+        self.assertNotIn("below_min", p)
+        # Under the bar whatever is left out: still the roomiest.
+        p = hardware.recommend(CARD_16, "base", "UD-IQ3_S")
+        self.assertEqual((p["mtp"], p["mmproj"]), (None, None))
+        self.assertTrue(p["below_min"])
 
     def test_pinned_family_at_32_gb_is_unchanged(self):
         p = self.plan(CARD_32, "base")
         self.assertEqual((p["quant"], p["mtp"], p["mmproj"], p["ctx"]),
                          ("UD-Q5_K_XL", "q8_0", "f16", 114688))
-        self.assertTrue(p["forced"])
         self.assertNotIn("below_min", p)
         self.assertNotIn("below_quality", p)
 
@@ -708,6 +1040,257 @@ class Sizing(unittest.TestCase):
                 self.assertEqual("below_min" in p, p["ctx"] < hardware.MIN_CTX, where)
                 self.assertEqual("below_quality" in p,
                                  names.index(p["quant"]) > floor, where)
+
+
+class Slots(unittest.TestCase):
+    """kiln slots: what kiln suggests for a window, what a client is
+    told of one that is shared, the RAM for the conversations that
+    wait, and the rows the start scripts read all of it from."""
+    K = 1024
+
+    def test_a_window_is_shared_once_the_main_one_keeps_its_minimum(self):
+        k = self.K
+        self.assertEqual((hardware.MIN_CTX, hardware.SLOT_CTX,
+                          hardware.SLOTS_SUGGESTED), (96 * k, 32 * k, 4))
+        for ctx, want in ((0, 1), (16 * k, 1), (96 * k, 1), (112 * k, 1),
+                          (128 * k, 2), (159 * k, 2), (160 * k, 3),
+                          (191 * k, 3), (192 * k, 4), (256 * k, 4),
+                          (1024 * k, 4)):
+            with self.subTest(ctx=ctx):
+                self.assertEqual(hardware.slots_for(ctx), want)
+
+    def test_a_client_is_told_the_window_less_the_others_share(self):
+        k = self.K
+        for ctx, slots, want in ((228 * k, 1, 228 * k), (228 * k, 2, 196 * k),
+                                 (220 * k, 4, 124 * k), (960 * k, 4, 864 * k),
+                                 # Too small to share: never under half.
+                                 (64 * k, 4, 32 * k), (112 * k, 2, 80 * k),
+                                 (0, 4, 0), (0, 1, 0)):
+            with self.subTest(ctx=ctx, slots=slots):
+                self.assertEqual(hardware.session_ctx(ctx, slots), want)
+
+    def test_what_kiln_suggests_leaves_the_main_one_its_minimum(self):
+        for ctx in range(hardware.MIN_CTX, 1100 * self.K, 4096):
+            told = hardware.session_ctx(ctx, hardware.slots_for(ctx))
+            self.assertGreaterEqual(told, hardware.MIN_CTX, ctx)
+
+    def test_the_slots_table_in_the_docs_is_what_kiln_suggests(self):
+        # docs/reference.md, "Agents and subagents": for each model and
+        # card, the window kiln plans and the slots it suggests for it.
+        # docs/NOTES.md has the same rows with the quant.
+        docs = {}
+        for name in ("reference.md", "NOTES.md"):
+            with open(os.path.join(ROOT, "docs", name),
+                      encoding="utf-8") as fh:
+                docs[name] = fh.read()
+        for fam_id, fam in hardware.MODELS.items():
+            plain, quants = [], []
+            for vram, _ in hardware.TABLE_CARDS:
+                plan = hardware.recommend(vram, fam_id)
+                if not plan or not plan.get("ctx"):
+                    plain.append("-")
+                    quants.append("-")
+                    continue
+                k, n = plan["ctx"] // 1024, hardware.slots_for(plan["ctx"])
+                plain.append("%dK \u00b7 **%d**" % (k, n))
+                quants.append("%dK `%s` **%d**" % (k, plan["quant"], n))
+            with self.subTest(family=fam_id):
+                self.assertIn("| %s | %s |" % (fam["label"],
+                                               " | ".join(plain)),
+                              docs["reference.md"])
+                self.assertIn("| %s | %s |" % (fam["label"],
+                                               " | ".join(quants)),
+                              docs["NOTES.md"])
+
+    def test_the_ram_cache_is_half_of_ram_less_some_and_capped(self):
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(hardware.sys, "platform", "linux"):
+            os.environ.pop("KILN_CACHE_RAM", None)
+            for ram, want in ((0, 0), (16384, 0), (24576, 0), (32768, 12288),
+                              (49152, 20480), (65536, 24576),
+                              (262144, 24576)):
+                with self.subTest(ram=ram):
+                    self.assertEqual(hardware.cache_ram_mib(ram), want)
+            # Read from the machine when none is given.
+            with mock.patch.object(hardware, "detect_ram_mib",
+                                   lambda: 32768):
+                self.assertEqual(hardware.cache_ram_mib(), 12288)
+            # The weights may live in the same memory: on a Mac, and
+            # where kiln sized no window for a card.
+            self.assertEqual(hardware.cache_ram_mib(65536, on_card=False), 0)
+            with mock.patch.object(hardware.sys, "platform", "darwin"):
+                self.assertEqual(hardware.cache_ram_mib(65536), 0)
+
+    def test_kiln_cache_ram_sets_it_outright(self):
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(hardware.sys, "platform", "darwin"):
+            for text, want in (("24576", 24576), (" 4096 ", 4096),
+                               ("49152", 49152), ("0", 0), ("-5", 0)):
+                os.environ["KILN_CACHE_RAM"] = text
+                self.assertEqual(hardware.cache_ram_mib(65536), want, text)
+                self.assertEqual(
+                    hardware.cache_ram_mib(65536, on_card=False), want)
+        with mock.patch.dict(os.environ, {"KILN_CACHE_RAM": "lots"}), \
+                mock.patch.object(hardware.sys, "platform", "linux"):
+            self.assertEqual(hardware.cache_ram_mib(65536), 24576)
+
+    def size(self, tmp, **env):
+        """--size-model's rows for Qwen4 Q4_K on a 32 GB card."""
+        fam = M["qwen4-35b"]
+        names = sorted(hardware.weights_files(fam, "Q4_K"))
+        for name in names[1:]:
+            sized(os.path.join(tmp, name), 0)
+        path = os.path.join(tmp, names[0])
+        sized(path, dict(fam["quants"])["Q4_K"])
+        with mock.patch.dict(os.environ, env):
+            return keys(["--size-model", path, "--vram", str(CARD_32)])
+
+    def test_one_slot_is_the_whole_window_and_says_what_would_share(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got = self.size(tmp, KILN_CACHE_RAM="24576", KILN_SLOTS="")
+        ctx = int(got["CTX"])
+        self.assertEqual(hardware.slots_for(ctx), 4)
+        self.assertEqual((got["SLOTS"], got["SLOTS_SUGGESTED"],
+                          got["SESSION_CTX"], got["CACHE_RAM"]),
+                         ("1", "4", str(ctx), "24576"))
+
+    def test_more_slots_cost_a_little_window_and_tell_a_client_less(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            one = self.size(tmp, KILN_CACHE_RAM="0", KILN_SLOTS="1")
+            four = self.size(tmp, KILN_CACHE_RAM="0", KILN_SLOTS="4")
+        whole, ctx = int(one["CTX"]), int(four["CTX"])
+        fam = M["qwen4-35b"]
+        self.assertEqual(ctx, hardware.fam_context(
+            fam, CARD_32 - 3 * hardware.SLOT_MIB, int(four["WEIGHTS_MIB"])))
+        self.assertLess(ctx, whole)
+        self.assertGreater(ctx, whole - 32 * self.K)
+        self.assertEqual((four["SLOTS"], four["SLOTS_SUGGESTED"]), ("4", "4"))
+        self.assertEqual(int(four["SESSION_CTX"]),
+                         ctx - 3 * hardware.SLOT_CTX)
+        # No --cache-ram: the row is there and empty, so start.bat's
+        # `set` clears the variable.
+        self.assertEqual((one["CACHE_RAM"], four["CACHE_RAM"]), ("", ""))
+
+    def test_no_window_sized_for_a_card_leaves_the_ram_cache_alone(self):
+        # Weights that do not fit: no window, and llama.cpp may keep
+        # some of the model in system RAM.
+        fam = M["qwen4-35b"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ), \
+                mock.patch.object(hardware.sys, "platform", "linux"), \
+                mock.patch.object(hardware, "detect_ram_mib", lambda: 65536):
+            os.environ.pop("KILN_CACHE_RAM", None)
+            os.environ.pop("KILN_SLOTS", None)
+            names = sorted(hardware.weights_files(fam, "Q4_K"))
+            for name in names[1:]:
+                sized(os.path.join(tmp, name), 0)
+            path = os.path.join(tmp, names[0])
+            sized(path, dict(fam["quants"])["Q4_K"])
+            got = keys(["--size-model", path, "--vram", str(CARD_32)])
+            self.assertEqual(got["CACHE_RAM"], "24576")
+            got = keys(["--size-model", path, "--vram", str(CARD_16)])
+            self.assertEqual((got["CTX"], got["CACHE_RAM"]), ("0", ""))
+
+    def test_a_saved_setting_is_what_a_start_reads(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")):
+            hardware.config.set_slots(2)
+            got = self.size(tmp, KILN_SLOTS="")
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"]), ("2", "2"))
+            got = self.size(tmp, KILN_SLOTS="3")
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"]), ("3", "3"))
+
+    def test_a_start_opens_no_more_slots_than_its_window_has_room_for(self):
+        k = self.K
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("KILN_SLOTS", None)
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+            hardware.config.set_slots(4)
+            for whole, want in ((0, 1), (112 * k, 1), (152 * k, 2),
+                                (176 * k, 3), (228 * k, 4), (1024 * k, 4)):
+                with self.subTest(whole=whole):
+                    self.assertEqual(hardware.slots_open(whole), want)
+            hardware.config.set_slots(2)
+            self.assertEqual(hardware.slots_open(1024 * k), 2)
+            # For one start, as it is: more than there is room for too.
+            os.environ["KILN_SLOTS"] = "4"
+            self.assertEqual(hardware.slots_open(112 * k), 4)
+            os.environ["KILN_SLOTS"] = "1"
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+
+    def test_a_small_window_keeps_one_slot_and_says_what_was_set(self):
+        # The 27B's 112K window on a 32 GB card has no room to share.
+        fam = M["base"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_CACHE_RAM": "0"}):
+            os.environ.pop("KILN_SLOTS", None)
+            hardware.config.set_slots(4)
+            path = os.path.join(tmp, hardware.weights_file(fam, "UD-Q5_K_XL"))
+            sized(path, dict(fam["quants"])["UD-Q5_K_XL"])
+            head = os.path.join(tmp, "head.gguf")
+            sized(head, fam["mtp_heads"]["q8_0"].bytes)
+            eyes = os.path.join(tmp, "eyes.gguf")
+            sized(eyes, fam["mmproj"]["f16"].bytes)
+            argv = ["--size-model", path, "--mtp", head, "--mmproj", eyes,
+                    "--vram", str(CARD_32)]
+            got = keys(argv)
+            ctx = int(got["CTX"])
+            self.assertEqual(ctx, 114688)
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"],
+                              got["SLOTS_SUGGESTED"], got["SESSION_CTX"]),
+                             ("1", "4", "1", str(ctx)))
+            os.environ["KILN_SLOTS"] = "4"
+            got = keys(argv)
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"],
+                              got["SLOTS_SUGGESTED"]), ("4", "4", "1"))
+            self.assertLess(int(got["CTX"]), ctx)
+
+    def test_the_judge_opens_a_second_slot_where_the_window_has_room(self):
+        k = self.K
+        fam = M["base"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(hardware.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_CACHE_RAM": "0"}):
+            os.environ.pop("KILN_SLOTS", None)
+            features.set_on("judge", True)
+            self.assertEqual(hardware.slots_wanted(), 2)
+            for whole, want in ((112 * k, 1), (128 * k, 2), (1024 * k, 2)):
+                with self.subTest(whole=whole):
+                    self.assertEqual(hardware.slots_open(whole), want)
+            # Qwen4 on a 32 GB card: two, and a client is told the
+            # window less the second slot's share.
+            got = self.size(tmp)
+            self.assertEqual((got["SLOTS"], got["SLOTS_SET"]), ("2", "2"))
+            self.assertEqual(int(got["SESSION_CTX"]),
+                             int(got["CTX"]) - hardware.SLOT_CTX)
+            # The 27B's 112K window has no room: one, and two set.
+            path = os.path.join(tmp, hardware.weights_file(fam, "UD-Q5_K_XL"))
+            sized(path, dict(fam["quants"])["UD-Q5_K_XL"])
+            head = os.path.join(tmp, "head.gguf")
+            sized(head, fam["mtp_heads"]["q8_0"].bytes)
+            eyes = os.path.join(tmp, "eyes.gguf")
+            sized(eyes, fam["mmproj"]["f16"].bytes)
+            got = keys(["--size-model", path, "--mtp", head, "--mmproj",
+                        eyes, "--vram", str(CARD_32)])
+            self.assertEqual((got["CTX"], got["SLOTS"], got["SLOTS_SET"],
+                              got["SESSION_CTX"]),
+                             (str(112 * k), "1", "2", str(112 * k)))
+            # More saved is kept, and one start's KILN_SLOTS wins.
+            hardware.config.set_slots(4)
+            self.assertEqual(hardware.slots_open(1024 * k), 4)
+            os.environ["KILN_SLOTS"] = "1"
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
+            features.set_on("judge", False)
+            os.environ.pop("KILN_SLOTS")
+            hardware.config.set_slots(1)
+            self.assertEqual(hardware.slots_open(1024 * k), 1)
 
 
 class Quants(unittest.TestCase):
@@ -944,15 +1527,14 @@ class Build(unittest.TestCase):
         self.assertEqual(hardware.llama_build("/no/such/llama-server"), 0)
 
     def test_get_stops_before_downloading_what_the_build_cannot_run(self):
-        import download
+        from kiln.core import download
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "llama-bin"))
             name = "llama-server.exe" if os.name == "nt" else "llama-server"
             answers = {"--variant": {"V_MIN_BUILD": "13005"},
                        "--build": {"BUILD": "12973"}}
             updates = []
-            # ROOT, not HW: llama-bin/ is found from the checkout's root,
-            # and kiln update is stubbed so the real one never runs.
+            # kiln update is stubbed so the real one never runs.
             with mock.patch.object(download, "ROOT", tmp), \
                     mock.patch.object(download, "kv",
                                       lambda *a: dict(answers[a[0]])), \
@@ -981,8 +1563,8 @@ class Report(unittest.TestCase):
     own wording: kiln.sh skips an empty GPU name and says "off" where
     kiln.bat leaves the value empty."""
 
-    def report(self, style, vram, color=False):
-        args = mock.Mock(report=style, color=color, vram=0, family=None,
+    def report(self, style, vram, color=False, family=None):
+        args = mock.Mock(report=style, color=color, vram=0, family=family,
                          quant=None)
         out = io.StringIO()
         with mock.patch.object(hardware, "detect_gpu", return_value=(vram, "", "")), \
@@ -1008,6 +1590,13 @@ class Report(unittest.TestCase):
         self.assertIn("  GPU         \n", out)
         self.assertIn("  MTP head    \n", out)
         self.assertIn(" kiln get   downloads exactly this\n", out)
+
+    def test_a_drafter_that_is_no_mtp_head_has_its_own_row(self):
+        out = self.report("unix", CARD_32, family="glimmer-30b")
+        self.assertIn("  model       Muse Glimmer 1.5 30B\n", out)
+        self.assertIn("  drafter     q4_k\n", out)
+        self.assertNotIn("MTP head", out)
+        self.assertIn("  MTP head    q8_0\n", self.report("unix", CARD_32))
 
     def test_no_gpu_and_colour(self):
         self.assertIn("  no fit      no-gpu\n", self.report("unix", 0))
@@ -1132,6 +1721,62 @@ class Bandwidth(unittest.TestCase):
                     mock.patch.object(hardware, "_run", lambda argv: cores + "\n"):
                 self.assertEqual(
                     hardware.memory_bandwidth("Apple M4 Max (unified memory)"), gbs)
+
+
+class GpuNow(unittest.TestCase):
+    """The dashboard's GPU line: one nvidia-smi query, read field by
+    field. nvidia-smi itself is never run here."""
+
+    def test_every_field_a_card_reports(self):
+        self.assertEqual(hardware.parse_gpu_now("97, 29400, 32607, 412.35, 64\n"),
+                         {"util": 97.0, "used_mib": 29400.0,
+                          "total_mib": 32607.0, "watts": 412.35, "temp": 64.0})
+
+    def test_a_field_the_card_does_not_report_is_left_out(self):
+        got = hardware.parse_gpu_now("12, 900, 8192, [N/A], [Not Supported]\n")
+        self.assertEqual(got, {"util": 12.0, "used_mib": 900.0,
+                               "total_mib": 8192.0})
+
+    def test_with_two_cards_the_one_kiln_sizes_for(self):
+        # detect_gpu budgets the card with the most memory.
+        got = hardware.parse_gpu_now("5, 100, 12288, 30, 40\n"
+                                     "90, 20000, 24576, 300, 70\n")
+        self.assertEqual(got["total_mib"], 24576.0)
+        self.assertEqual(hardware.parse_gpu_now("garbage\n\n"), {})
+
+    def test_no_nvidia_smi_means_nothing_to_ask(self):
+        with mock.patch.object(hardware.shutil, "which", return_value=None), \
+                mock.patch.object(hardware.subprocess, "run") as run:
+            self.assertIsNone(hardware.gpu_now())
+        run.assert_not_called()
+
+    def test_a_query_that_fails_or_hangs_is_an_empty_answer(self):
+        import subprocess
+        with mock.patch.object(hardware.shutil, "which",
+                               return_value="/x/nvidia-smi"):
+            with mock.patch.object(hardware.subprocess, "run", side_effect=
+                                   subprocess.TimeoutExpired("nvidia-smi", 2)):
+                self.assertEqual(hardware.gpu_now(), {})
+            failed = mock.Mock(returncode=9, stdout="")
+            with mock.patch.object(hardware.subprocess, "run",
+                                   return_value=failed):
+                self.assertEqual(hardware.gpu_now(), {})
+
+    def test_one_query_with_a_short_timeout_and_no_window(self):
+        done = mock.Mock(returncode=0, stdout="50, 1000, 32607, 100, 50\n")
+        with mock.patch.object(hardware.shutil, "which",
+                               return_value="/x/nvidia-smi"), \
+                mock.patch.object(hardware.subprocess, "run",
+                                  return_value=done) as run:
+            self.assertEqual(hardware.gpu_now()["util"], 50.0)
+        argv = run.call_args[0][0]
+        self.assertEqual(argv[0], "/x/nvidia-smi")
+        self.assertIn("--query-gpu=utilization.gpu,memory.used,memory.total,"
+                      "power.draw,temperature.gpu", argv)
+        kw = run.call_args[1]
+        self.assertEqual(kw["timeout"], 2)
+        self.assertEqual(kw["creationflags"],
+                         0x08000000 if os.name == "nt" else 0)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/bench.py, the benchmark behind kiln tui.
+"""Tests for kiln/features/bench.py, the benchmark behind kiln tui.
 
 The run itself is what is worth pinning down: every setup is started
 through `kiln start` with the tunnel switched off, the previous server
@@ -18,14 +18,20 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import bench  # noqa: E402
-import control  # noqa: E402
-import opencode  # noqa: E402
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
+from kiln.features import bench  # noqa: E402
+from kiln.core import control  # noqa: E402
+# As core_server: the tests below call their fake llama-server `server`.
+from kiln.core import server as core_server  # noqa: E402
 
 
 def model(fam, quant="UD-Q5_K_XL", head=True, ctx=114688, ctx_no_mtp=204800):
@@ -85,9 +91,13 @@ class Setups(unittest.TestCase):
         bench.load = lambda: None
         self.assertFalse(bench.runs_uncensored(st))
         self.assertTrue(bench.runs_uncensored(st, "ablit"))
-        # A setup started from the benchmark counts as the one you run.
+        # The one you run is your default model, which is what kiln
+        # start would pick. A setup once taken from the benchmark for
+        # another model says nothing on its own.
         bench.load = lambda: {"chosen": {"variant": "ablit"}}
-        self.assertTrue(bench.runs_uncensored(st))
+        self.assertFalse(bench.runs_uncensored(st))
+        self.assertTrue(bench.runs_uncensored(dict(st,
+                                                   start_default="ablit")))
 
         found = bench.setups(st)
         self.assertEqual([s.id for s in bench.default_setups(found, False)],
@@ -157,7 +167,9 @@ class Lines(unittest.TestCase):
         self.assertEqual(bench.runs_line(st), "qwen")
         self.assertEqual(bench.runs_line(st, "gemma-26b"), "gemma")
         bench.load = lambda: {"chosen": {"variant": "gemma-31b"}}
-        self.assertEqual(bench.runs_line(st), "gemma")
+        self.assertEqual(bench.runs_line(st), "qwen")
+        self.assertEqual(bench.runs_line(dict(st, start_default="gemma-31b")),
+                         "gemma")
         self.assertEqual(bench.runs_line(st, "inkling-mini"), "inkling")
 
     def test_pick_stays_on_your_line(self):
@@ -313,13 +325,37 @@ class Parsing(unittest.TestCase):
                                   vram_used_mib=30720),
                            result("ablit", None, 0, "kiln start failed")]}
         text = bench.report(doc)
-        # No limit (an unknown card) and no quality (no reference): dashes.
+        # No limit (an unknown card) and no fidelity (no reference): dashes.
         self.assertIn("| L Q, MTP | 112K | 40 s | 3100 | 85.2 | - | 72% | - | - | "
                       "30.0 GB |", text)
         self.assertIn("failed: kiln start failed", text)
-        self.assertNotIn("Quality:", text)
+        self.assertNotIn("Reference:", text)
+        self.assertNotIn("fidelity", text)
         self.assertNotIn("Limit:", text)
         self.assertIn("Pick: L Q, MTP", text)
+        self.assertIn(" | MTP accept | ", text)
+
+    def test_a_result_names_its_own_draft_model(self):
+        # Muse Glimmer drafts with DFlash, not an MTP head; the family
+        # says which, so the results already saved need no new field.
+        glim = result("glimmer-30b", 170.0, 983040, variant="glimmer-30b",
+                      accept_pct=60.0)
+        slow = result("glimmer-30b-nomtp", 85.0, 1048576,
+                      variant="glimmer-30b")
+        self.assertEqual(bench.setup_title(glim), "L Q, DFlash")
+        self.assertEqual(bench.setup_title(slow), "L Q, no DFlash")
+        self.assertEqual(bench.setup_title(result("base-nomtp", 1.0, 1)),
+                         "L Q, no MTP")
+        self.assertEqual(bench.accept_header([glim, slow]), "DFlash accept")
+        self.assertEqual(bench.accept_header([glim, result("base", 1.0, 1)]),
+                         "Draft accept")
+        self.assertEqual(bench.accept_header([]), "MTP accept")
+        self.assertEqual(bench.accept_header([{"id": "old"}]), "MTP accept")
+        text = bench.report({"depth": "quick", "machine": {},
+                             "results": [glim, slow]})
+        self.assertIn(" | DFlash accept | ", text)
+        self.assertIn("| L Q, DFlash | 960K |", text)
+        self.assertIn("| L Q, no DFlash | 1024K |", text)
 
 
 class Files(unittest.TestCase):
@@ -434,7 +470,7 @@ class FakeServer:
         return {"auth": True, "alias": "x",
                 "ctx": 204800 if no_mtp else 114688}
 
-    # What the quality step's questions get: the same two tokens at every
+    # What the fidelity step's questions get: the same two tokens at every
     # position, the likelier one first. None: a llama-server too old to
     # report them by id.
     probs = [{"id": 1, "logprob": -0.1}, {"id": 2, "logprob": -2.4}]
@@ -477,28 +513,41 @@ class FakeControl(control.Control):
         self.command = lambda a, code=code: [
             sys.executable, "-c", "import sys; print(%r); sys.exit(%d)"
             % (self.says, code)]
-        return control.Control.spawn(self, action, title, args, env)
+        job = control.Control.spawn(self, action, title, args, env)
+        # The fake server advances on polls, independent of the child.
+        # Have its output ready before the first poll, even on a busy VM.
+        if action == "start":
+            job.wait(timeout=10)
+        return job
 
 
 class Run(unittest.TestCase):
     def setUp(self):
+        # Keep real subprocesses, deadlines and log reads. Only shorten
+        # polling sleeps in these two modules while running fake jobs.
+        clock = mock.Mock(wraps=time)
+        clock.sleep = lambda delay: time.sleep(min(delay, 0.01))
+        for module in (bench, control):
+            patch = mock.patch.object(module, "time", clock)
+            patch.start()
+            self.addCleanup(patch.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.saved = (bench.RESULTS_FILE, bench.machine, bench._post,
-                      bench.vram_used_mib, control.locate, opencode.probe)
+                      bench.vram_used_mib, control.locate, core_server.probe)
         bench.RESULTS_FILE = os.path.join(self.tmp.name, "b.json")
         bench.machine = lambda: {"gpu": "test"}
         bench.vram_used_mib = lambda: 30000
 
     def tearDown(self):
         (bench.RESULTS_FILE, bench.machine, bench._post, bench.vram_used_mib,
-         control.locate, opencode.probe) = self.saved
+         control.locate, core_server.probe) = self.saved
         self.tmp.cleanup()
 
     def run_bench(self, server, setups, depth="quick", cancel_after=None,
-                  says="kiln says hi", quality=False):
+                  says="kiln says hi", fidelity=False):
         bench._post = server.post
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server, says=says)
         events = []
 
@@ -508,7 +557,7 @@ class Run(unittest.TestCase):
                     [e for e in events if e[0] == "result"]) == cancel_after:
                 runner.cancel()
 
-        runner = bench.Runner(ctl, setups, depth, emit, quality=quality)
+        runner = bench.Runner(ctl, setups, depth, emit, fidelity=fidelity)
         doc = runner.run()
         return ctl, events, doc
 
@@ -524,8 +573,10 @@ class Run(unittest.TestCase):
                          [["start", "base"], ["start", "base", "--no-mtp"],
                           ["start", "9b"]])
         for c, setup in zip(starts, self.setups()):
+            # One slot, whatever kiln slots says: the figures compare.
             self.assertEqual(c[2], {"QUANT": setup.quant, "KILN_NO_TUNNEL": "1",
-                                    "KILN_NO_CLIENTS": "1"})
+                                    "KILN_NO_CLIENTS": "1", "KILN_SLOTS": "1",
+                                    "KILN_NO_OPTIMIZE": "1", "KILN_BENCHMARK": "1"})
         # A stop before every start, and one at the end.
         actions = [c[0] for c in ctl.calls]
         self.assertEqual(actions, ["stop", "start"] * 3 + ["stop"])
@@ -575,11 +626,11 @@ class Run(unittest.TestCase):
     def test_the_key_stays_out_of_a_failed_setups_log(self):
         # start.bat prints the key, and the failing setup's last lines are
         # saved to disk and can be copied from the benchmark screen.
-        saved = opencode.KEY_FILE
-        self.addCleanup(setattr, opencode, "KEY_FILE", saved)
-        opencode.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
+        saved = core_server.KEY_FILE
+        self.addCleanup(setattr, core_server, "KEY_FILE", saved)
+        core_server.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
         secret = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-        with open(opencode.KEY_FILE, "w") as fh:
+        with open(core_server.KEY_FILE, "w") as fh:
             fh.write(secret)
         server = FakeServer(fail={"base"})
         _, _, doc = self.run_bench(server, self.setups()[:1],
@@ -625,7 +676,7 @@ class Run(unittest.TestCase):
 
         bench._post = dies_under_cancel
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
         runner = bench.Runner(ctl, self.setups(), "quick")
         self.assertIsNone(runner.run())
@@ -633,15 +684,15 @@ class Run(unittest.TestCase):
         self.assertEqual(ctl.calls[-1][0], "stop")
 
     def test_the_key_is_read_after_the_first_start_makes_it(self):
-        saved = opencode.KEY_FILE
-        self.addCleanup(setattr, opencode, "KEY_FILE", saved)
-        opencode.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
+        saved = core_server.KEY_FILE
+        self.addCleanup(setattr, core_server, "KEY_FILE", saved)
+        core_server.KEY_FILE = os.path.join(self.tmp.name, "api_key.txt")
         server = FakeServer()
         started, post = server.started, server.post
 
         def makes_the_key(args, env):
-            if not os.path.exists(opencode.KEY_FILE):
-                with open(opencode.KEY_FILE, "w") as fh:
+            if not os.path.exists(core_server.KEY_FILE):
+                with open(core_server.KEY_FILE, "w") as fh:
                     fh.write("k3y")
             started(args, env)
 
@@ -660,7 +711,7 @@ class Run(unittest.TestCase):
         server = FakeServer()
         bench._post = server.post
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
 
         def gone(kind, *a):
@@ -685,7 +736,7 @@ class Run(unittest.TestCase):
 
         bench._post = interrupted
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
         ctl.status = lambda: status([model("base")])
         real = control.Control
@@ -719,6 +770,34 @@ class Run(unittest.TestCase):
         self.assertFalse(os.path.exists(bench.RESULTS_FILE))
         self.assertEqual(ctl.calls[-1][0], "stop")
 
+    def test_the_command_line_flag_is_fidelity(self):
+        # `bench --fidelity` turns the check on. There is no --quality:
+        # `kiln quality` is the separate KL-divergence check.
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def runner(ctl, chosen, depth, emit, fidelity=False):
+            seen.append(fidelity)
+            raise Stop
+        self.addCleanup(setattr, bench, "Runner", bench.Runner)
+        bench.Runner = runner
+        ctl = FakeControl(FakeServer())
+        ctl.status = lambda: status([model("base")])
+        real = control.Control
+        self.addCleanup(setattr, control, "Control", real)
+        control.Control = type("Patched", (real,), {"__new__": lambda c: ctl})
+        for argv, on in ((["base"], False), (["--fidelity", "base"], True)):
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaises(Stop):
+                bench.main(argv)
+            self.assertEqual(seen.pop(), on)
+        with contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as refused:
+            bench.main(["--quality", "base"])
+        self.assertEqual(refused.exception.code, 2)
+
     def test_the_command_line_says_the_file_was_not_written(self):
         saved = bench.write
         self.addCleanup(setattr, bench, "write", saved)
@@ -726,7 +805,7 @@ class Run(unittest.TestCase):
         server = FakeServer()
         bench._post = server.post
         control.locate = server.locate
-        opencode.probe = server.probe
+        core_server.probe = server.probe
         ctl = FakeControl(server)
         ctl.status = lambda: status([model("base")])
         real = control.Control
@@ -740,7 +819,7 @@ class Run(unittest.TestCase):
         self.assertIn("Permission denied", out.getvalue())
         self.assertNotIn("Saved to", out.getvalue())
 
-    # ---- quality and the speed limit --------------------------
+    # ---- fidelity and the speed limit -------------------------
 
     def with_reference(self, top=((1, -0.1), (2, -2.4))):
         """base scored against a four-position reference whose full model
@@ -759,7 +838,7 @@ class Run(unittest.TestCase):
     def test_a_line_with_a_reference_is_scored_after_its_speed(self):
         self.with_reference()
         server = FakeServer()
-        ctl, events, doc = self.run_bench(server, self.setups(), quality=True)
+        ctl, events, doc = self.run_bench(server, self.setups(), fidelity=True)
         by_id = {r["id"]: r for r in doc["results"]}
         self.assertEqual(by_id["base"]["fidelity"], {"top1": 100.0, "kld": 0.0, "n": 4,
                                                     "reference": "the full test model", "recorded": None})
@@ -770,13 +849,13 @@ class Run(unittest.TestCase):
         self.assertEqual([len(b["prompt"]) for b in asked[:4]], [10, 20, 30, 40])
         self.assertTrue(all(b["cache_prompt"] is False for b in asked))
         steps = [e[1] for e in events if e[0] == "step"]
-        self.assertIn("Quality: comparing with the reference (0/4)", steps)
+        self.assertIn("Fidelity: comparing with the reference (0/4)", steps)
         # Kept for Estimated speed, with the speed.
         self.assertEqual(bench.speeds(doc)["base"]["fidelity"]["top1"], 100.0)
 
     def test_a_model_that_differs_from_the_full_one_scores_lower(self):
         self.with_reference(top=((2, -0.2), (1, -1.8)))
-        doc = self.run_bench(FakeServer(), self.setups()[:1], quality=True)[2]
+        doc = self.run_bench(FakeServer(), self.setups()[:1], fidelity=True)[2]
         f = doc["results"][0]["fidelity"]
         self.assertEqual(f["top1"], 0.0)
         self.assertGreater(f["kld"], 0.5)
@@ -785,19 +864,19 @@ class Run(unittest.TestCase):
         self.with_reference()
         server = FakeServer()
         server.probs = None
-        doc = self.run_bench(server, self.setups()[:1], quality=True)[2]
+        doc = self.run_bench(server, self.setups()[:1], fidelity=True)[2]
         r = doc["results"][0]
         self.assertNotIn("error", r)
         self.assertEqual(r["gen_tps"], 85.0)
         self.assertNotIn("fidelity", r)
         self.assertIn("does not report token probabilities", r["fidelity_error"])
 
-    def test_the_report_says_what_quality_and_the_limit_are_against(self):
+    def test_the_report_says_what_fidelity_and_the_limit_are_against(self):
         self.with_reference()
         saved = bench.speed_limit
         self.addCleanup(setattr, bench, "speed_limit", saved)
         bench.speed_limit = lambda v, q, gpu: 170
-        doc = self.run_bench(FakeServer(), self.setups()[:2], quality=True)[2]
+        doc = self.run_bench(FakeServer(), self.setups()[:2], fidelity=True)[2]
         text = bench.report(doc)
         self.assertIn("| Of bandwidth estimate |", text)
         self.assertIn("| Agreement |", text)
@@ -806,7 +885,7 @@ class Run(unittest.TestCase):
         self.assertIn("Reference: the full test model", text)
         self.assertIn("Bandwidth estimate", text)
 
-    def test_default_run_skips_quality_requests(self):
+    def test_default_run_skips_fidelity_requests(self):
         self.with_reference()
         server = FakeServer()
         self.run_bench(server, self.setups()[:1])
@@ -815,14 +894,14 @@ class Run(unittest.TestCase):
     def test_previous_quant_and_window_available_after_rebenchmarking(self):
         self.with_reference()
         setups = self.setups()[:1]
-        first = self.run_bench(FakeServer(), setups, quality=True)[2]["results"][0]
+        first = self.run_bench(FakeServer(), setups, fidelity=True)[2]["results"][0]
         setups[0].quant = "another-quant"
-        doc = self.run_bench(FakeServer(), setups, quality=True)[2]
-        self.assertIn(first["quant"], bench.previous_quality(doc, doc["results"])[0])
+        doc = self.run_bench(FakeServer(), setups, fidelity=True)[2]
+        self.assertIn(first["quant"], bench.previous_fidelity(doc, doc["results"])[0])
         self.assertIn(bench.kctx(first["ctx"]), bench.report(doc))
         self.assertEqual(len(doc["quality_history"]), 2)
         speed_only = self.run_bench(FakeServer(), setups)[2]
-        self.assertEqual(len(bench.previous_quality(speed_only, speed_only["results"])), 2)
+        self.assertEqual(len(bench.previous_fidelity(speed_only, speed_only["results"])), 2)
         bench.machine = lambda: {"gpu": "other"}
         other = self.run_bench(FakeServer(), setups)[2]
         self.assertFalse(other["quality_history"])

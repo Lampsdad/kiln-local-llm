@@ -5,8 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing: run `kiln status` (Windows) and paste the board
-        below. It answers most of the questions here on its own.
+        Run `kiln doctor` (`./kiln.sh doctor` on macOS/Linux) and
+        paste the report below. Use `--no-inference` to skip the
+        two local test requests.
 
   - type: textarea
     id: what-happened
@@ -43,7 +44,7 @@ body:
     id: kiln-version
     attributes:
       label: kiln version
-      description: The first row of the status board (`kiln status`, or `./kiln.sh` on macOS/Linux).
+      description: The first row of the status board (`kiln status`, or `./kiln.sh status` on macOS/Linux).
       placeholder: v1.1.0
 
   - type: input
@@ -68,6 +69,7 @@ body:
         - Gemma 4 (name the size in the description)
         - Inkling 2 Mini (inkling-2-mini)
         - Inkling 2 Mini abliterated (inkling-2-mini-abliterated)
+        - Muse Glimmer 1.5 30B (muse-glimmer-1.5-30b)
         - Another build (name it in the description)
     validations:
       required: true
@@ -83,8 +85,8 @@ body:
   - type: textarea
     id: status
     attributes:
-      label: Output of `kiln status`
-      description: Windows only. Skip on macOS/Linux.
+      label: Output of `kiln doctor`
+      description: 'Review the hardware and model details before sharing. On an older release, use `kiln status`.'
       render: text
 
   - type: textarea

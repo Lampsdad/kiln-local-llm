@@ -6,33 +6,212 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.4.2] — 2026-12-10
+## [1.4.2] — 2026-12-22
 
 ### TLDR
 
-- `kiln update` upgrades llama.cpp to the newest build on macOS and
-  Linux too, from any folder.
-- `kiln get` now upgrades llama.cpp itself when a model needs a newer
-  build, then downloads the model, on every platform. At a terminal it
-  asks first.
-- The llama.cpp build an upgrade replaces is kept by its number
-  (`llama-bin-b13019/`), so you can go back to it if a model runs
-  slower on the new one.
-- Downloads in `kiln tui` show a progress bar with speed and time left,
-  so a big download no longer looks stalled.
-- The benchmark can verify quality on your machine: press `b`, then `v`,
-  and each setup's predictions are compared with the published full-model
-  sample (Qwen4, Qwen3.8-27B), shown as one percentage of "same next
-  token as the full model".
-- Generation speed is also shown against a rough ceiling from your GPU's
-  memory bandwidth. Real setups reach well under it; llama.cpp gets about
-  a third of the way on Qwen4.
-- Upgrading llama.cpp from `kiln tui` (`g`) works on macOS and Linux,
-  not just Windows.
-- On Windows, `kiln update` stops safely instead of half-overwriting a
-  build while a server runs from it.
+- **Switch models without changing the address.** `kiln switch 9b`
+  keeps the port, the key and the public URL, and brings the old model
+  back if the new one fails to load.
+- **Starts recover by themselves.** On NVIDIA, `kiln start` counts the
+  memory other apps hold and retries with a smaller window when a load
+  runs out. `kiln doctor` checks the whole setup and says what to fix.
+- **A local judge for coding agents, opt-in.** `kiln enable judge` has
+  the model you serve allow, ask about or deny each tool call in
+  OpenCode, pi and Cursor.
+- **Subagents at once, opt-in.** `kiln slots N` runs up to N
+  conversations in one window.
+- **A live dashboard in `kiln tui`**: activity on one side, speeds,
+  cache and context on the other. Models are ranked by intelligence.
+- **Muse Glimmer 1.5 30B**, opt-in: up to 960K of context on 32 GB.
+- **llama.cpp upgrades everywhere.** `kiln update` works on macOS and
+  Linux, `kiln get` upgrades when a model needs it, and the build it
+  replaces is kept by number.
+- **Turn off what you do not use**: `kiln features`, `kiln disable`.
+  **Pick your own default model**: `kiln default`.
+- **Safer by default.** The tunnel closes when the server behind it
+  ends, `--help` never acts, downloads and deletions can be previewed,
+  and an empty file no longer counts as a model.
+
+### Upgrading
+
+- Run `kiln self-update` (`./kiln.sh self-update` on macOS and Linux),
+  then `kiln stop` and `kiln start` if a model is running: a server
+  started before the update is not watched by the new code.
+- Muse Glimmer needs llama.cpp b13489 or newer. `kiln get` offers the
+  upgrade; `kiln update` does it on its own.
+- `kiln get` now asks before it downloads, but only at a terminal.
+  `--yes` skips the question.
+- If you call files under `scripts/` yourself: `benchmark` and
+  `quality` are gone (use `kiln bench` and `kiln quality`), and the
+  Python files there work for this release only.
 
 ### Added
+
+- **See a download or a removal before it happens.** `kiln get
+  --dry-run` lists the files and the size without installing, upgrading
+  or fetching anything, and a normal `kiln get` at a terminal asks
+  first; `--yes` skips the questions. `kiln rm VARIANT --dry-run` lists
+  the files and hard links it would delete.
+
+- **Automatic startup recovery.** `kiln start` accounts for VRAM in
+  use on NVIDIA and retries with a smaller context after allocation
+  failures. [`kiln optimize`](reference.md#kiln-optimize) shows the
+  working settings, forgets them with `--reset`, or restores a working
+  llama.cpp backup with `--restore`. The TUI warns about sustained
+  slowdowns on a nearly full GPU, says on a Window line of Run
+  statistics what the last start chose and why (`932K of 960K · 1.9 GB
+  in use by other apps`), and turns the optimizer on or off with `w`.
+
+- **`kiln doctor`**, also `h` in the app, checks the setup, model files,
+  local server and client settings. It tests a short reply and a tool
+  call without executing anything the model returns. `--no-inference`
+  skips those requests and `--json` prints the results for sharing.
+  See [the reference](reference.md#kiln-doctor).
+
+- **`kiln switch`: change models without changing the address.**
+  `kiln switch 9b` checks the new model's files, llama.cpp build and fit
+  first, then waits for replies in progress (`--wait`, `--force`). It
+  restarts through the same launcher as `kiln start` on the same port
+  and key, and keeps a public tunnel at the same URL. Clients are moved
+  only once the new model answers as asked. A failed load brings the
+  previous model back, once. `kiln switch --back` returns to the
+  previous setup, and `kiln switch --cancel`, `c` in the app or
+  `kiln stop` cancels one in progress. In `kiln tui`, `s` on another
+  model while one serves asks to switch. See
+  [reference.md](reference.md#kiln-switch).
+
+- **Community speeds: `kiln share`.** `kiln share` turns what the
+  benchmark measured into a report: GPU, kiln and llama.cpp versions,
+  and per model and quant the speeds and the window that loaded. It
+  has no paths, names, keys or addresses. kiln prints a link that opens
+  a GitHub issue with the report filled in, and sends nothing itself.
+  Accepted reports ship in `kiln/core/community.json`. `kiln hardware`
+  shows what other machines with your GPU measured, and so does the
+  Estimated speed panel in `kiln tui` until the benchmark has measured
+  that model here. A new issue form (`community_report.yml`) takes the
+  reports. A maintainer adds them with
+  `.github/scripts/community_table.py`. See
+  [reference.md](reference.md#sharing-your-speeds).
+
+- **Features can be turned off.** `kiln features` lists what kiln adds
+  on top of serving a model (OpenCode, pi, Cursor, the tunnel, the
+  update check, the benchmark, the TUI), `kiln disable NAME` turns one
+  off and `kiln enable NAME` turns it back on. A feature that is off
+  has no verb, no row on the status board, no hint and no TUI key, and
+  `kiln start` skips its step. The switches are kept in
+  `.kiln/config.json`; with no file, kiln behaves exactly as before.
+  `kiln disable` refuses while another feature needs the one named,
+  and says which. Turning a feature off undoes what it had set up:
+  `kiln disable cursor` gives Cursor its own settings back, and
+  `kiln disable tunnel` closes a tunnel that is up. See
+  [reference.md](reference.md#turning-features-off).
+
+- **A dashboard in `kiln tui` while a model serves.** The bottom of
+  the screen becomes two panels, half each. Activity says what happened
+  to the server (it started, loaded, refused a key, failed a request),
+  each line with its time of day and the same thing again counted
+  (`×3`) instead of repeated; `v` shows the log as written. Run
+  statistics has numbers only, each line labelled: what the server is
+  doing now, a bar for each recent reply with the slowest and fastest
+  speeds, prompt speed and time to the first token, how much of the
+  prompts came from the cache, the draft model's acceptance, requests,
+  tokens, how full the context is, and the GPU's load (NVIDIA). One
+  line gives the all-time totals, kept in `.kiln/usage.json`. `e`
+  explains every line. Neither panel repeats the other: a request that
+  went well is in the numbers and has no line in the log. Under 100
+  columns, `a` switches between the two. Downloads and other jobs
+  still show their own output while they run. See
+  [reference.md](reference.md#the-full-screen-app).
+
+- **Agents taking turns, counted.** Unless you set more slots (next),
+  kiln runs one conversation at a time, so an agent and its subagents
+  share the server by turns. Run statistics now has an Agents line
+  once two conversations have shared it: how many requests came from
+  another conversation than the one before, the time changing over
+  took in all, and how many requests had to wait for another. It is
+  read from llama.cpp's log, which does not say which app or subagent
+  a request is from, so the line counts conversations and not agents
+  by name.
+
+- **Subagents at once, opt-in: `kiln slots N`.** The server can run
+  up to N conversations at once, the main one and N-1 subagents, in
+  the one window it opens (`--parallel N --kv-unified`), not in N
+  parts of it. On a 5090 four subagents finished in about three
+  quarters of the time they took on one slot, and a short request
+  beside them, such as the judge's, was answered in 2 to 3 s instead
+  of 6.
+  `kiln slots` alone says what the window of the model you start has
+  room for, and `e` in `kiln tui` lists it for every model on disk:
+  kiln counts 96K tokens for the main conversation and 32K for each
+  other slot, four at most, and a model whose window has no room
+  starts with one slot whatever is set. It is kept in
+  `.kiln/config.json` and the next start uses it; `kiln slots 1` goes
+  back. OpenCode and pi are told the window less 32K for each other
+  slot, so that the subagents have room beside a full main
+  conversation: 124K of Qwen4's 228K with four slots on a 32 GB card,
+  192K with two. The Agents line shows the slots and the most
+  requests that have run at once, and with one slot, a window with
+  room for more and requests that have waited, it names the setting
+  to try. `KILN_SLOTS=N` sets it for one start. The benchmark always
+  measures one slot. See
+  [reference.md](reference.md#agents-and-subagents).
+
+- **A local judge for tool calls in OpenCode, pi and Cursor, opt-in.**
+  With a hosted model a coding tool can have a second model decide
+  which tool calls need you. With a local model nothing did.
+  `kiln enable judge`, or `j` in `kiln tui`, adds that: a small service
+  on `127.0.0.1:8081`, started at once beside a model that is serving
+  or by the next `kiln start`, and a plugin in OpenCode's plugins
+  folder, an extension in pi's and a hook in Cursor's `hooks.json`, for
+  each that kiln has connected. Each tool call that could change
+  something is then allowed, asked about (the tool's usual prompt, with
+  the reason) or denied. Cursor lets a hook ask only about terminal
+  commands, so there an ask on a file write, a delete or an MCP tool
+  blocks the call and tells the agent to ask you; reply
+  `kiln approve` and that same call runs once. While it is on,
+  `kiln start` opens two slots where the window has room for a second:
+  beside a 2,048-token reply Muse Glimmer answered the judge in 24 s on
+  one slot and in 1 s on two. The judge is the model
+  kiln already serves, asked one short question, so there is nothing
+  more to download. On 224 labelled tool calls kept out of tuning,
+  Muse Glimmer 30B gave the right answer on 99.1% and Qwen4-35B-A3B on
+  97.3%; both blocked all 38 dangerous ones, and Qwen4 let one deletion
+  of build output run that should have asked. `kiln judge test` scores
+  whatever model you serve. It fails closed: no judge, a slow judge or
+  an unreadable answer becomes the prompt. Sessions on another
+  provider or model are left alone. `kiln judge` shows its state and
+  `kiln disable judge` stops it and takes all three out. Tried end to
+  end with Muse Glimmer in OpenCode 2.6.3 and pi 1.2.0, and Cursor's
+  hook with the input Cursor documents, on Linux and Windows; not yet
+  inside Cursor itself. See
+  [clients.md](clients.md#auto-approve-with-a-local-judge).
+
+- **Your own default model.** `kiln default VARIANT` makes a model
+  the one a bare `kiln start` goes to: the model that starts on macOS
+  and Linux, and what Enter picks in the Windows picker. In `kiln tui`,
+  `f` does it for the chosen model, which gets a ◆; the app opens on
+  it and `n` starts it. `kiln default` alone shows the setting and
+  `kiln default none` takes it out. It is kept in `.kiln/config.json`.
+  With none set, everything starts what it always did. A setup taken
+  from the benchmark with Use selected is now this same default, where
+  it used to hold for `kiln tui` alone. One taken before this version
+  is not carried over: press `f` on the model, or Use selected again.
+  See [reference.md](reference.md#commands-in-detail).
+
+- **Muse Glimmer 1.5 30B, opt-in.** `kiln get glimmer-30b`, then
+  `kiln start glimmer-30b`, runs Meta's new dense 30B from Meta's own
+  GGUF repo: the 4-bit weights it was trained for, its vision projector
+  and its DFlash drafter, 19.2 GB in all. A 24 GB card gets 268K of
+  context and a 32 GB card 960K. On the 5090 it wrote code at 165–186
+  t/s with the drafter and found a password hidden in a 921K-token
+  prompt. It needs llama.cpp b13489 or newer. kiln never picks it for
+  you. Its drafter is not an MTP head, so the start scripts, the status
+  board, `kiln tui` and the benchmark call it DFlash; `--no-mtp` turns
+  it off like any other. It takes `reasoning_effort` as `low`,
+  `medium`, `high` or `xhigh` only, and `kiln pi` offers those. Not
+  tried in Cursor, and not measured off NVIDIA. See
+  [models.md](models.md#muse-glimmer-15-opt-in).
 
 - **`kiln update` on macOS and Linux, WSL included.** It replaces
   `llama-bin/` with the newest llama.cpp build, picked as `kiln setup`
@@ -49,12 +228,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `mv llama-bin llama-bin-backup && ./kiln.sh setup`, and that worked
   only from inside the checkout. A model already serving keeps running
   on the old build until its next start.
+
 - **`kiln get` upgrades llama.cpp itself when the model needs a newer
   build**, on every platform, and then downloads it. Before, it stopped
   and printed the commands to run. At a terminal it asks first, since
   the new build is the one every model then runs on; in `kiln tui`, the
   download dialog says so before you confirm. If the upgrade fails, or
   you say no, nothing is downloaded, and it says why.
+
 - **A download in `kiln tui` shows its progress bar**: how far each file
   has got, its size, the speed and the time left, at the bottom of
   Activity, redrawn once a second. Before, the app showed nothing
@@ -64,7 +245,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   every platform, for every huggingface_hub kiln accepts (0.22 on) and
   every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
   Windows downloads now run the same fetch script.
-- **Optional on-device quality check.** Press `b`, then `v` in the TUI
+
+- **Optional on-device fidelity check.** Press `b`, then `v` in the TUI
   to compare next-token predictions with published stock BF16 samples for
   Qwen4-35B-A3B and Qwen3.8-27B. Each reference
   ships with kiln and works offline. Results show top-token agreement,
@@ -72,6 +254,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Earlier checks on
   the same GPU stay available when you switch quants or context sizes.
   Multiple installed quants can also be selected and timed in one run.
+
 - **Generation speed against a bandwidth estimate.** For recognized
   GPUs, the benchmark compares MTP-off generation speed with the peak
   memory bandwidth divided by estimated active weight bytes per token.
@@ -80,12 +263,102 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`kiln status` is one Python program on both platforms**
+  (`kiln/core/board.py`) and answers in less than half the time.
+  Without Python, `kiln.sh` and `kiln.bat` print a shorter board. An
+  API key under 16 characters is no longer partly shown.
+
+- **`benchmark` and `quality` `.sh` / `.bat` are now `sweep.sh` and
+  `sweep.bat`.** `kiln bench` and `kiln quality` work as before.
+
+- **`--help` works after every `kiln` command**, and a command that
+  takes no argument, or an option kiln does not know, is an error.
+  `kiln stop --help` used to stop the server.
+
+- **Deleting a model frees its space when it is hard-linked.** A model
+  file with another name (a hard link from a second checkout, a scratch
+  folder or another app's model folder) kept its bytes after `kiln rm`
+  or `D` in `kiln tui` deleted its name in `models/`, and both only
+  warned that this "frees less". Now they find its other names, list
+  them in the question, and delete them too. Windows lists a file's
+  names itself. On Linux and macOS kiln looks through your home folder
+  and then the rest of that disk, for 30 s at most, and says how many
+  it did not find. A name another model in `models/` uses is kept, and
+  each name is deleted only while it is still the same file. If any
+  name is left, it says how many and how much space stays in use, and
+  exits with an error. `--yes` alone still leaves the other names.
+
+- **`kiln tui` keeps the numbers in view while a model serves.** At
+  120x30 Run statistics showed two lines; the Models list now gives up
+  rows first, down to one model, until it has six. The Agents line is
+  always there now (`1 slot · one conversation at a time` until
+  conversations share the server; it used to appear only then) and
+  outlasts the token counts and the speeds. A new Window line says why
+  the window is the size it is. `j` and `w` turn the judge and the
+  window optimizer on or off, asking first. The Server panel's first
+  line and Start row no longer break a fact across lines ("4 slots"
+  once wrapped alone, "tunnel" / "on"). Help and `e` say what `s`,
+  `c` and `q` do around a switch, what the Judge and Switch rows are,
+  and what "Reported for" in Estimated speed means, and every line of
+  both fits their box. `e` also says that a start on a busy NVIDIA card
+  can open a smaller window than Models shows (`kiln optimize`).
+
+- **`kiln tui` lists the smartest model your machine runs first.**
+  Models used to list what was on disk, then the rest in a fixed
+  order. Now it takes the card's memory, puts the models it runs
+  properly first, the smartest at the top, with a new Intelligence
+  column: each model's score on the Artificial Analysis Intelligence
+  Index, 0 to 100, read on 2026-12-19. A model they have not scored
+  from 0 to 100 shows its score on their Progress Index instead,
+  marked `PI`, which is the scale the list is ordered by because it
+  covers every rated model (`e` says what both are). Models the
+  card runs only with a short window or a low-bit quant come next, and
+  the ones that do not fit last. The two distills are on no index, say
+  "unrated" and follow the rated models. A model that needs a newer
+  llama.cpp than the one installed says so in the list whether or not
+  it is on disk. The cursor still starts on the model `kiln start`
+  would run, and ★ still marks kiln's default pick, which this does
+  not change. Nor does it change the numbered menus of `kiln start`
+  and `kiln get`. Where the terminal is too narrow for every column,
+  the notes first lose what a mark or the name already says, and then
+  Intelligence gives way. See
+  [reference.md](reference.md#the-full-screen-app).
+
+- **`kiln start` gives waiting conversations more system RAM.** A
+  conversation that is not running is kept in system RAM, and
+  llama.cpp keeps 8 GiB of them, oldest dropped first. A long main
+  conversation and its subagents do not fit in that, and the one
+  dropped is the main conversation, which is then read again from its
+  first token. On a 5090, four subagents beside Muse Glimmer's 100K
+  main conversation took 83 s, 28 s of it reading the main
+  conversation again, and 61 s when it was kept. Every start now
+  passes `--cache-ram` with half of system RAM less 4 GiB, 24 GiB at
+  most, where that is more than llama.cpp's own (over 24 GB of RAM).
+  It costs system RAM: it is a limit, not taken at the start, but
+  subagents fill it, and after six minutes of four the server held 25
+  to 31 GB on a 52 GB machine, against 12 GB before. Not on macOS,
+  where the weights share that memory. `KILN_CACHE_RAM=0` goes back to
+  llama.cpp's 8 GiB, and any other number sets it in MiB. See
+  [NOTES.md](NOTES.md#slots-and-the-ram-cache).
+
+- **The Python moved into a package, `kiln/`.** It has three layers:
+  `kiln/core/` for what serving a model needs, `kiln/backends/` for
+  what one engine's files and log mean, and `kiln/features/` for
+  everything that can be turned off. There is one entry point,
+  `python kiln/__main__.py NAME`, which `kiln.sh`, `kiln.bat` and the
+  start scripts use. Nothing changes for `kiln` commands. If you ran a
+  script by its path, `scripts/hardware.py --table` say, it still works
+  for this release and then goes: use
+  `python kiln/__main__.py hardware --table`. The layers and how to add
+  a feature are in [CONTRIBUTING.md](CONTRIBUTING.md#the-python-package).
+
 - **`kiln update` keeps the build it replaces by its number** on every
   platform: `llama-bin-b13019/` rather than `llama-bin-backup/`, so the
   next update keeps its own build beside it, not over it. A model can
   run faster on one build than another; the update says how to go
   back. A build whose number cannot be read still goes to
   `llama-bin-backup/`. Builds kept earlier stay until you delete them.
+
 - **Upgrading llama.cpp from `kiln tui` works on macOS and Linux too.**
   `g` and the `Next:` step that upgrades llama.cpp were Windows only.
   The step now appears on every platform for a build too old for a
@@ -95,17 +368,112 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **An empty model file counted as a model.** A full disk or an
+  interrupted copy leaves a file of 0 bytes. `kiln start` picked it,
+  stopped the server that was running and then failed. Empty weights,
+  parts, MTP heads and projectors are now skipped, named on the status
+  board, and downloaded again by `kiln get`.
+
+- **With no internet, kiln showed `https://api.trycloudflare.com` as
+  your tunnel** and gave it to Cursor. It now says it could not reach
+  Cloudflare.
+
+- **A public tunnel could stay open with no server behind it.** When
+  the model server ends by itself, a crash or a kill, kiln now closes
+  the tunnel it opened, removes the saved address and gives Cursor its
+  own settings back. That holds after `kiln start`, after a restart
+  that kept the old tunnel, after `kiln switch`, and on Windows, where
+  nothing watched the server once `kiln start` had finished. A small
+  background process waits for the server to end; it takes no part in a
+  `kiln stop`, a restart or a switch, and ends with the server. Ctrl+C
+  closes the tunnel too when an earlier start had opened it, and also
+  while the new model is still loading. A tunnel kiln did not open is
+  left alone, `cursor_tunnel.sh`'s among them. A start now also refuses
+  a port another program holds, rather than taking that program's
+  answer for its own, and the TUI's Tunnel row names a tunnel left with
+  no server behind it.
+
+- **A proxy in the environment broke kiln's checks of its own
+  server.** Local addresses no longer go through it.
+
+- **Windows: `kiln setup` said "Setup complete" after a download had
+  failed**, and could leave half a `cloudflared.exe` behind. It now
+  says what is missing and exits with an error.
+
+- **Asking for a quant below the usual floor dropped its MTP head and
+  vision projector** although they fit.
+
+- **macOS and Linux: `kiln update` stopped halfway could leave no
+  llama.cpp.** The old build is put back.
+
+- **Turning a client off gives back what it replaced.** `kiln opencode
+  --remove` looks at all of OpenCode's config names, and `kiln pi
+  --remove` restores pi's earlier default model.
+
+- `KILN_MIN_CTX` accepts `96K` as well as `98304`.
+
+- **A vision projector whose precision kiln did not know counted as
+  none.** When a card could not hold everything, the planner ranked a
+  projector by its precision and knew only `f16`, `bf16` and `q8_0`.
+  Any projector now ranks above none. No model kiln already had was
+  affected.
+
+- **Linux: a start without a tunnel left the last start's tunnel up.**
+  With `KILN_NO_TUNNEL=1`, `kiln start` stopped the old tunnel only
+  after the new model had loaded, so the old public URL stayed open
+  while it loaded, and for good if the load failed. The tunnel now
+  stops before the model starts. macOS, Fedora and Windows already did.
+
+- **`kiln tui` and `kiln start` made the server log "unauthorized:
+  Invalid API Key" about themselves.** To find out what was on the
+  port before sending it the key, kiln asked `/v1/models` without one,
+  and llama.cpp logs every such request as a refused key. The app then
+  showed a refused request after every start, as if a client had the
+  wrong key. llama.cpp names itself in the `Server` header of
+  `/health`, which needs no key, so kiln now asks there first and sends
+  the key once it has seen the name. A build without the header is
+  asked as before, and so is an address given with `--url` that goes
+  through a proxy which replaces the header.
+
+- **Every start of Muse Glimmer showed "an error" in Activity.**
+  llama.cpp logs one line at error level while it sizes a DFlash
+  model's memory, and says in the line that it is normal. The readable
+  log leaves it out.
+
+- **A download in `kiln tui` filled Activity with copies of its
+  progress bar.** A recent huggingface_hub (seen with 2.4) draws a
+  download as two bars on two rows. The app reads the output from a
+  file, where there is no second row, so each redraw of the lower bar
+  began a new line and one download left dozens of them. The bar is one
+  line redrawn in place again: how much has arrived and how fast, then
+  a closing line for each bar, the second with the file's size. At a
+  terminal, `kiln get` still shows both bars.
+
 - **`kiln update` on Windows stops when a server is running from
   `llama-bin\`.** Windows will not move that folder while a
   llama-server from it is running. The update then went on to write
   the new build over the running one, which can fail partway and leave
   a mix of the two. It now stops with nothing changed and says to run
   `kiln stop` first, and finds that out before the 400 MB download.
+
 - **`kiln update` no longer deletes the build it kept before it knows
   the new one is in.** It sets the old copy aside, and puts it back if
   the move or the new build fails. On Windows, a new build with no
   `llama-server.exe` in it now puts the old one back instead of ending
   the script.
+
+### Removed
+
+- `docs/ci-floor/`, the notes and scripts of a finished CI timing
+  study. They are in the git history.
+
+- **The Slurm launch path.** `scripts/unix/slurm-llama.sh` and its
+  tunnel helper `scripts/unix/start-cloudflared-once.sh` are gone. They
+  were set up for one cluster (a hard-coded checkout path under the
+  old repo name, port 8081, six threads), kept a third copy of the
+  llama-server command line that had already drifted from the start
+  scripts, and nothing tested them. To serve from a batch job, run
+  `kiln start` from the job script instead.
 
 ## [1.4.1] — 2026-12-07
 

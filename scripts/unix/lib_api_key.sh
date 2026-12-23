@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================
-#  Shared API-key handling for start.sh, slurm-llama.sh and kiln.sh.
+#  Shared API-key handling for start.sh and kiln.sh.
 #
 #  Sourced, not executed:  . ./lib_api_key.sh
 #

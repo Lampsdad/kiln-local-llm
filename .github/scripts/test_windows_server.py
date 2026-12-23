@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for how kiln finds and stops its llama-server on Windows:
 scripts/windows/kiln_server.ps1, behind `kiln stop`, start.bat, the
-benchmark and quality scripts, and control.processes(), behind kiln
+sweep script, and control.processes(), behind kiln
 tui's server row.
 
 What is worth pinning down is what it leaves alone. `taskkill /IM
@@ -26,9 +26,9 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SERVER = os.path.join(ROOT, "scripts", "windows", "kiln_server.ps1")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import control  # noqa: E402
+from kiln.core import control  # noqa: E402
 
 
 def read(*parts):
@@ -52,23 +52,30 @@ class Wiring(unittest.TestCase):
         # A server that died during startup is seen by its exit code.
         self.assertRegex(text, r'kiln_server\.ps1" -Port %PORT% >nul 2>&1\nif errorlevel 1 \(')
 
+    def test_the_draft_model_runs_as_its_familys_spec_type(self):
+        # Muse Glimmer's drafter is draft-dflash2, not draft-mtp: start.bat
+        # asks the build for the family's own type, and passes that.
+        text = read("scripts", "windows", "start.bat")
+        self.assertIn('--help 2>&1 | findstr /C:"%V_SPEC_TYPE%" >nul', text)
+        self.assertIn("set ARGS=!ARGS! --spec-type %V_SPEC_TYPE%\n", text)
+        self.assertNotIn("--spec-type draft-", text)
+        lib = read("scripts", "windows", "lib_variants.bat")
+        self.assertIn('set "V_SPEC_TYPE=draft-mtp"\n', lib)
+        self.assertIn('set "V_DRAFT_NAME=MTP"\n', lib)
+
     def test_kiln_stop_and_status_use_port_8080(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 -Stop\nif not errorlevel 1 set "HIT=1"')
-        self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 >nul 2>&1\nif not errorlevel 1 \(')
+        self.assertRegex(text, r'kiln_server\.ps1" -Port 8080 >nul 2>&1\nif errorlevel 1 \(')
 
-    def test_benchmark_and_quality_free_only_kilns_server(self):
-        for f in ("benchmark.bat", "quality.bat"):
-            with self.subTest(f):
-                self.assertIn('"%~dp0kiln_server.ps1" -Port 8080 -Stop',
-                              read("scripts", "windows", f))
+    def test_bench_and_quality_free_only_kilns_server(self):
+        self.assertIn('"%~dp0kiln_server.ps1" -Port 8080 -Stop',
+                      read("scripts", "windows", "sweep.bat"))
 
     def test_nothing_sleeps_after_a_stop_that_waits(self):
         # kiln_server.ps1 and kiln_tunnel.ps1 wait for what they stopped
         # to exit, so a sleep after them only adds seconds to every run.
-        for f in ("benchmark.bat", "quality.bat"):
-            with self.subTest(f):
-                self.assertNotIn("timeout /t", read("scripts", "windows", f))
+        self.assertNotIn("timeout /t", read("scripts", "windows", "sweep.bat"))
         text = read("scripts", "windows", "start.bat")
         stop = text.index('kiln_tunnel.ps1" -Port %PORT% -Stop')
         between = text[stop:text.index('del "%LOG%"', stop)]
@@ -85,7 +92,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("timed out after 6 minutes", loop)
 
     def test_tui_asks_the_script(self):
-        self.assertIn('"kiln_server.ps1"', read("scripts", "control.py"))
+        self.assertIn('"kiln_server.ps1"', read("kiln", "core", "control.py"))
 
 
 # What a load writes before "listening on http", one line per stage change,
@@ -152,6 +159,103 @@ LOAD_VERBOSE = [
 ]
 
 
+SLOTS_HEAD = ":: ---- slots, and the RAM the waiting conversations may use ----"
+SLOTS_TAIL = ":: ---- end slot arguments ----"
+
+
+class SlotsWiring(unittest.TestCase):
+    """kiln slots in start.bat: the rows it reads, the block that turns
+    them into flags, and where the flags go."""
+
+    def setUp(self):
+        self.text = read("scripts", "windows", "start.bat")
+
+    def test_the_block_is_there_to_cut(self):
+        self.assertEqual(self.text.count(SLOTS_HEAD), 1)
+        self.assertLess(self.text.index(SLOTS_HEAD), self.text.index(SLOTS_TAIL))
+
+    def test_the_rows_start_at_one_slot_and_no_cache_size(self):
+        # hardware --size-model sets them; without Python they stand, and
+        # a SLOTS left in the environment is not read as kiln's.
+        for line in ('set "SLOTS=1"', 'set "SLOTS_SUGGESTED=1"',
+                     'set "SESSION_CTX=0"', 'set "CACHE_RAM="'):
+            with self.subTest(line):
+                self.assertLess(self.text.index(line + "\n"),
+                                self.text.index("hardware --size-model"))
+
+    def test_the_flags_are_what_the_block_made(self):
+        self.assertIn("set ARGS=%ARGS% %SLOT_ARGS%\n", self.text)
+        self.assertNotIn("set ARGS=%ARGS% --parallel", self.text)
+        # Asked of the build's own help, as the draft model is.
+        for flag in ("--kv-unified", "--cache-ram"):
+            self.assertIn('--help 2>&1 | findstr /C:"%s" >nul' % flag, self.text)
+
+
+@unittest.skipUnless(sys.platform == "win32", "runs start.bat's slots block under cmd.exe")
+class SlotArgs(unittest.TestCase):
+    """start.bat's slots block, cut from the file as it is, run against
+    a build that prints the help it is given."""
+    HELP = ("usage: llama-server [options]\n"
+            "-kvu,  --kv-unified, -no-kvu, --no-kv-unified\n"
+            "-cram, --cache-ram N   set the maximum cache size in MiB\n")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        lines = read("scripts", "windows", "start.bat").split("\n")
+        self.block = lines[lines.index(SLOTS_HEAD):lines.index(SLOTS_TAIL)]
+
+    def run_block(self, help_text, slots=1, cache_ram=""):
+        """(what the block says, SLOT_ARGS, SLOTS afterwards)."""
+        with open(os.path.join(self.tmp, "help.txt"), "w") as fh:
+            fh.write(help_text)
+        with open(os.path.join(self.tmp, "server.cmd"), "w", newline="") as fh:
+            fh.write("@type help.txt\r\n")
+        head = ["@echo off", "setlocal enabledelayedexpansion",
+                'set "BINARY=server.cmd"', 'set "SLOTS=%d"' % slots,
+                'set "CACHE_RAM=%s"' % cache_ram]
+        tail = ["echo ARGS=!SLOT_ARGS!", "echo SLOTS=!SLOTS!", "exit /b 0", ""]
+        with open(os.path.join(self.tmp, "drive.cmd"), "w", newline="") as fh:
+            fh.write("\r\n".join(head + self.block + tail))
+        r = subprocess.run(["cmd", "/d", "/c", "drive.cmd"], cwd=self.tmp,
+                           stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        out = [line.rstrip() for line in r.stdout.splitlines()]
+        return out[:-2], out[-2][len("ARGS="):], out[-1]
+
+    def test_one_slot_unless_kiln_slots_says_more(self):
+        self.assertEqual(self.run_block(self.HELP),
+                         ([], "--parallel 1", "SLOTS=1"))
+
+    def test_more_slots_share_the_one_window(self):
+        self.assertEqual(self.run_block(self.HELP, slots=4), (
+            [], "--parallel 4 --kv-unified --slot-prompt-similarity 0.5",
+            "SLOTS=4"))
+
+    def test_a_build_that_cannot_share_the_window_starts_with_one(self):
+        said, args, slots = self.run_block(
+            "usage: llama-server [options]\n  --parallel N\n", slots=4)
+        self.assertEqual((args, slots), ("--parallel 1", "SLOTS=1"))
+        self.assertEqual(said, [
+            " [WARN] this llama.cpp cannot share one window between slots",
+            "        (no --kv-unified), so the server starts with one.",
+            "        Run: kiln update"])
+
+    def test_the_ram_cache_is_passed_where_the_build_takes_it(self):
+        for slots, lead in ((1, "--parallel 1"),
+                            (4, "--parallel 4 --kv-unified "
+                                "--slot-prompt-similarity 0.5")):
+            with self.subTest(slots=slots):
+                self.assertEqual(
+                    self.run_block(self.HELP, slots, "24576")[1],
+                    lead + " --cache-ram 24576")
+        self.assertEqual(self.run_block("usage: llama-server\n", 1,
+                                        "24576")[1], "--parallel 1")
+
+
 @unittest.skipUnless(sys.platform == "win32", "runs start.bat's :progress under cmd.exe")
 class LoadProgress(unittest.TestCase):
     """start.bat's :progress, cut from the file as it is, run against the
@@ -186,8 +290,8 @@ class LoadProgress(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
-    def stages(self, load):
-        calls = []
+    def stages(self, load, first=()):
+        calls = list(first)
         for n in range(1, len(load) + 1):
             name = "log%d.txt" % n
             with open(os.path.join(self.tmp, name), "w") as fh:
@@ -201,6 +305,15 @@ class LoadProgress(unittest.TestCase):
         for load in (LOAD_B11669, LOAD_B13019):
             with self.subTest(load[1][0]):
                 self.assertEqual(self.stages(load), [s for _, s in load])
+
+    def test_a_drafter_that_is_no_mtp_head_is_named(self):
+        # Muse Glimmer's draft model is a DFlash drafter; the families
+        # with an MTP head keep their wording.
+        load = LOAD_B13019[:3]
+        self.assertEqual(self.stages(load, ['set "V_DRAFT_NAME=DFlash"'])[-1],
+                         "loading the DFlash drafter")
+        self.assertEqual(self.stages(load, ['set "V_DRAFT_NAME=MTP"'])[-1],
+                         "loading the MTP draft head")
 
     def test_older_builds_loader_lines_still_count(self):
         self.assertEqual(self.stages(LOAD_VERBOSE), [s for _, s in LOAD_VERBOSE])
@@ -226,6 +339,11 @@ class OnlyKilnsServer(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.port = random.randint(50000, 59000)
         root = os.environ.get("SystemRoot", r"C:\Windows")
+        self.tmp = tmp.name
+        # A copy: it writes down what it stopped in its checkout's .kiln.
+        self.ps1 = os.path.join(tmp.name, "scripts", "windows", "kiln_server.ps1")
+        os.makedirs(os.path.dirname(self.ps1))
+        shutil.copyfile(SERVER, self.ps1)
         self.fake = os.path.join(tmp.name, "llama-server.exe")
         shutil.copyfile(os.path.join(root, "System32", "cmd.exe"), self.fake)
         self.procs = {}
@@ -250,7 +368,7 @@ class OnlyKilnsServer(unittest.TestCase):
 
     def script(self, *args):
         return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                               "-File", SERVER, "-Port", str(self.port), *args],
+                               "-File", self.ps1, "-Port", str(self.port), *args],
                               stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=120)
 
@@ -275,6 +393,19 @@ class OnlyKilnsServer(unittest.TestCase):
         self.assertEqual(self.script().returncode, 1)
         self.assertEqual(self.script("-Stop").returncode, 1)
         self.assertEqual(self.alive(), ["longer", "next"])
+
+    def test_a_stop_is_written_down_and_list_names_the_server(self):
+        self.assertEqual(self.script("-List").stdout.split(), [])
+        self.spawn("next", "--port %d" % (self.port + 1))
+        self.spawn("kiln", "--port %d" % self.port)
+        pid = str(self.procs["kiln"].pid)
+        r = self.script("-List")
+        self.assertEqual((r.returncode, r.stdout.split()), (0, [pid]))
+        record = os.path.join(self.tmp, ".kiln", "stopped-servers")
+        self.assertFalse(os.path.exists(record))
+        self.assertEqual(self.script("-Stop").returncode, 0)
+        with open(record) as fh:
+            self.assertEqual(fh.read().split(), [pid])
 
     def test_equals_form_is_kilns_too(self):
         self.spawn("kiln", "--port=%d" % self.port)

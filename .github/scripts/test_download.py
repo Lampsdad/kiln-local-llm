@@ -8,13 +8,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 
-import download  # noqa: E402
+from kiln.core import download  # noqa: E402
 
 
 class Quant(unittest.TestCase):
@@ -24,7 +25,7 @@ class Quant(unittest.TestCase):
         base.update(env)
         fetched = []
         with mock.patch.dict(os.environ, base, clear=False), \
-                mock.patch.object(download, "build_too_old", lambda vid: False), \
+                mock.patch.object(download, "build_too_old", lambda *a, **k: False), \
                 mock.patch.object(download, "kv", lambda *a: fetched.append(a) or {}), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             rc = download.unix()
@@ -52,7 +53,7 @@ class Upgrade(unittest.TestCase):
     it before anything downloads, on every platform. kiln update runs by
     the checkout's full path, since kiln is typed from any directory."""
 
-    def check(self, builds, rc=0, nt=False, answer=None):
+    def check(self, builds, rc=0, nt=False, answer=None, yes=False):
         """build_too_old for Qwen4 (b13005), with llama-bin's build read as
         each of builds in turn and kiln update exiting rc. With an answer,
         stdin is a terminal that gives it. Returns (result, the commands
@@ -82,8 +83,8 @@ class Upgrade(unittest.TestCase):
                 mock.patch.object(download.os, "name", "nt" if nt else "posix"), \
                 mock.patch.object(download.subprocess, "call", call), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            got = download.build_too_old("qwen4-35b")
-        self.assertEqual(len(asked), answer is not None)
+            got = download.build_too_old("qwen4-35b", yes=yes)
+        self.assertEqual(len(asked), answer is not None and not yes)
         return got, calls, out.getvalue()
 
     def test_an_old_build_is_upgraded_and_the_download_goes_on(self):
@@ -103,12 +104,18 @@ class Upgrade(unittest.TestCase):
                 self.assertFalse(got, out)
                 self.assertEqual(len(calls), 1)
 
+    def test_yes_upgrades_without_asking(self):
+        got, calls, out = self.check([11355, 13050], answer="n", yes=True)
+        self.assertFalse(got, out)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("On to the download", out)
+
     def test_closed_stdin_is_not_a_terminal(self):
         # As kiln tui runs it. On Windows that is NUL, which isatty
         # calls a terminal.
-        code = "import sys; sys.path.insert(0, sys.argv[1]); import download; " \
-               "print(download.at_terminal())"
-        out = subprocess.run([sys.executable, "-c", code, os.path.join(ROOT, "scripts")],
+        code = "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); " \
+               "from kiln.core import download; print(download.at_terminal())"
+        out = subprocess.run([sys.executable, "-c", code, ROOT],
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              universal_newlines=True, timeout=60).stdout
         self.assertEqual(out.strip(), "False")
@@ -141,12 +148,202 @@ class Upgrade(unittest.TestCase):
         self.assertIn("The newest llama.cpp is b12999, still older than b13005", out)
 
     def test_a_build_new_enough_runs_nothing(self):
-        for build in (13005, 13100, 0):
+        for build in (13005, 13100):
             with self.subTest(build=build):
                 got, calls, out = self.check([build])
                 self.assertFalse(got)
                 self.assertEqual(calls, [])
                 self.assertEqual(out, "")
+
+    def test_a_build_that_cannot_be_read_is_let_through_with_a_word(self):
+        got, calls, out = self.check([0])
+        self.assertFalse(got)
+        self.assertEqual(calls, [])
+        self.assertIn("needs llama.cpp b13005 or newer, and the build in llama-bin/\n"
+                      " could not be read", out)
+        self.assertIn("run kiln update", out)
+
+    def test_an_upgrade_that_cannot_be_read_back_is_not_called_up_to_date(self):
+        # Story 02: update.bat exits 0, then the new build is unreadable.
+        for nt in (False, True):
+            with self.subTest(nt=nt):
+                got, calls, out = self.check([11355, 0], nt=nt)
+                self.assertFalse(got, out)
+                self.assertEqual(len(calls), 1)
+                self.assertNotIn("up to date", out)
+                self.assertNotIn("On to the download", out)
+                self.assertIn("could not be\n read, so kiln cannot confirm it is b13005 or newer",
+                              out)
+
+    def test_a_verified_upgrade_names_the_new_build(self):
+        got, _, out = self.check([11355, 13050])
+        self.assertFalse(got)
+        self.assertIn("llama.cpp is now b13050. On to the download.", out)
+
+    def test_a_preview_upgrades_nothing_and_asks_nothing(self):
+        reads = [11355]
+
+        def kv(*args):
+            if args[0] == "--variant":
+                return {"V_MIN_BUILD": "13005"}
+            return {"BUILD": str(reads.pop(0))}
+        with mock.patch.object(download, "kv", kv), \
+                mock.patch.object(download, "at_terminal", lambda: True), \
+                mock.patch.object(download, "ask", self.fail), \
+                mock.patch.object(download.os.path, "isfile", lambda p: True), \
+                mock.patch.object(download.subprocess, "call", self.fail), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            got = download.build_too_old("qwen4-35b", preview=True)
+        self.assertFalse(got)
+        self.assertIn("this one is b11355", out.getvalue())
+        self.assertIn("kiln get asks before it upgrades", out.getvalue())
+
+
+class Plan(unittest.TestCase):
+    """Story 01: a plain get shows the files and their size before it
+    installs or fetches anything, and asks only someone at a terminal."""
+
+    PLAN = {"PROBED": "1", "GPU_NAME": "NVIDIA GeForce RTX 3060", "VRAM_MIB": "12288",
+            "TIER_LABEL": "12 GB", "REC_QUANT": "Q5_K_M", "REC_CTX": "114688",
+            "REC_TOTAL_GB": "6.6"}
+
+    def setUp(self):
+        cwd = os.getcwd()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+
+    def run_unix(self, terminal=False, answer="", models=(), **flags):
+        env = {"V_ID": "9b", "V_LABEL": "Qwen3.8-9B distill", "V_QUANTS": "Q8_0 Q6_K Q5_K_M Q4_K_M",
+               "V_REPO": "empero-ai/Qwen3.8-9B-Distill-GGUF", "V_PREFIX": "Qwen3.8-9B",
+               "V_SPLIT": "", "V_THIRD_PARTY": "1"}
+        if models:
+            os.makedirs("models", exist_ok=True)
+        for name, data in models:
+            with open(os.path.join("models", name), "wb") as fh:
+                fh.write(data)
+        fetched, installed, asked = [], [], []
+
+        def ask(prompt):
+            asked.append(prompt)
+            return answer
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(download, "build_too_old", lambda *a, **k: False), \
+                mock.patch.object(download, "kv", lambda *a: dict(self.PLAN)), \
+                mock.patch.object(download, "lines",
+                                  lambda *a: ["Qwen3.8-9B-Q5_K_M.gguf"]), \
+                mock.patch.object(download, "at_terminal", lambda: terminal), \
+                mock.patch.object(download, "ask", ask), \
+                mock.patch.object(download, "can_import", lambda name: True), \
+                mock.patch.object(download.subprocess, "call",
+                                  lambda *a, **k: installed.append(a) or 0), \
+                mock.patch.object(download, "fetch_unix",
+                                  lambda *a: fetched.append(a) or 0), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            os.environ.pop("QUANT", None)
+            rc = download.unix(**flags)
+        return rc, out.getvalue(), fetched, installed, asked
+
+    def test_the_files_and_the_size_come_before_the_transfer(self):
+        rc, out, fetched, _, asked = self.run_unix()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(asked, [])
+        self.assertEqual(fetched, [("empero-ai/Qwen3.8-9B-Distill-GGUF",
+                                    "Qwen3.8-9B-Q5_K_M.gguf")])
+        self.assertIn("6.6 GB  Qwen3.8-9B-Q5_K_M.gguf\n", out)
+        self.assertIn(" To download: ~6.6 GB (6,", out)
+        self.assertLess(out.index("To download"), out.index("huggingface_hub"))
+
+    def test_a_dry_run_fetches_and_installs_nothing(self):
+        rc, out, fetched, installed, asked = self.run_unix(terminal=True, preview=True)
+        self.assertEqual((rc, fetched, installed, asked), (0, [], [], []), out)
+        self.assertIn("A preview: nothing was downloaded", out)
+        self.assertIn("./kiln.sh get 9b", out)
+        self.assertFalse(os.path.exists("models"))
+
+    def test_at_a_terminal_it_asks_and_no_stops_it(self):
+        rc, out, fetched, installed, asked = self.run_unix(terminal=True, answer="n")
+        self.assertEqual((rc, fetched, installed), (1, [], []))
+        self.assertEqual(asked, [" Download ~6.6 GB now? [Y/n] "])
+        self.assertIn("Nothing was downloaded.", out)
+        for answer in ("", "y"):
+            with self.subTest(answer=answer):
+                rc, out, fetched, _, _ = self.run_unix(terminal=True, answer=answer)
+                self.assertEqual((rc, len(fetched)), (0, 1), out)
+
+    def test_yes_does_not_ask(self):
+        rc, _, fetched, _, asked = self.run_unix(terminal=True, yes=True)
+        self.assertEqual((rc, len(fetched), asked), (0, 1, []))
+
+    def test_files_on_disk_are_skipped_and_empty_ones_counted(self):
+        rc, out, _, _, asked = self.run_unix(
+            terminal=True, models=[("Qwen3.8-9B-Q5_K_M.gguf", b"GGUF")])
+        self.assertEqual((rc, asked), (0, []), out)
+        self.assertIn("(already in models/, skipped)", out)
+        self.assertIn(" To download: ~0.0 GB (0 bytes)", out)
+        rc, out, _, _, asked = self.run_unix(
+            models=[("Qwen3.8-9B-Q5_K_M.gguf", b"")], preview=True)
+        self.assertIn("(empty in models/, downloaded again)", out)
+        self.assertIn(" To download: ~6.6 GB", out)
+
+    def test_both_previews_count_a_shared_projector_once(self):
+        from kiln.core import hardware
+        shared = set()
+        plan = dict.fromkeys(download.SIDE, "")
+        projector = next(iter(hardware.MODELS["base"]["mmproj"].values()))
+        plan.update(REC_MMPROJ_FILE=projector.remote, REC_MMPROJ_LOCAL=projector.local)
+        for vid in ("base", "ablit"):
+            fam = hardware.MODELS[vid]
+            quant, size = fam["quants"][0]
+            files = hardware.weights_files(fam, quant)
+            with contextlib.redirect_stdout(io.StringIO()):
+                need = download.show_plan(vid, quant, files, plan, shared)
+            self.assertEqual(need, size + (projector.bytes if vid == "base" else 0))
+
+    def test_split_preview_excludes_parts_already_present(self):
+        from kiln.core import hardware
+        fam = hardware.MODELS["qwen4-35b"]
+        files = hardware.weights_files(fam, "Q4_K")
+        os.makedirs("models")
+        with open(os.path.join("models", files[0]), "wb") as fh:
+            fh.write(b"GGUF")
+        plan = dict.fromkeys(download.SIDE, "")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            need = download.show_plan("qwen4-35b", "Q4_K", files, plan)
+        self.assertEqual(need, dict(fam["quants"])["Q4_K"] - 4)
+        self.assertNotIn(files[0], out.getvalue())
+        for part in files[1:]:
+            self.assertIn(part, out.getvalue())
+
+    def test_an_empty_file_is_replaced_not_kept(self):
+        os.makedirs("models")
+        open(os.path.join("models", "x.gguf"), "wb").close()
+        runs = []
+
+        def run(cmd, **kw):
+            runs.append(cmd)
+            self.assertFalse(os.path.exists(os.path.join("models", "x.gguf")))
+            return subprocess.CompletedProcess(cmd, 0)
+        with mock.patch.object(download.subprocess, "run", run), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(download.fetch_unix("org/repo", "x.gguf"), 0)
+        self.assertEqual(len(runs), 1)
+        self.assertIn("models/x.gguf is empty; replacing it.", out.getvalue())
+
+
+class Main(unittest.TestCase):
+    def test_help_and_unknown_options(self):
+        # main sets line buffering, which a StringIO cannot take.
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(download.main(["download.py", "windows", "--help"]), 0)
+        out.flush()
+        self.assertIn(b"Usage:  kiln get [VARIANT|both]", out.buffer.getvalue())
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(download.main(["download.py", "unix", "--nope"]), 1)
+        self.assertIn("unknown option '--nope'", err.getvalue())
 
 
 # Stands in for huggingface_hub: draws its bar only when stderr is a
@@ -181,24 +378,112 @@ def hf_hub_download(repo_id, filename, local_dir):
     return path
 '''
 
+# A Xet download as huggingface_hub 2.4 draws it (its
+# XetDownloadProgressReporter): the bytes arriving on the first row and
+# the file being put together on the row under it, both left on screen
+# when they close. ROWS names the rows to draw.
+ROWS_HUB = r'''
+import os
+from tqdm.std import tqdm
+
+def hf_hub_download(repo_id, filename, local_dir):
+    rows = [int(row) for row in os.environ["ROWS"].split()]
+    bars = [tqdm(desc="%s: %s" % (filename, ("downloading bytes", "reconstructing file")[row]),
+                 total=100, position=row, leave=True, disable=None, ascii=True,
+                 mininterval=0, miniters=1)
+            for row in reversed(rows)]
+    for step in range(4):
+        for bar in reversed(bars):
+            bar.update(25)
+    for bar in reversed(bars):
+        bar.close()
+    path = os.path.join(local_dir, filename)
+    os.makedirs(local_dir, exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(b"x" * 1000)
+    return path
+'''
+
+# What tqdm.std.tqdm does to put a bar on its row, for the interpreters
+# that have no tqdm: a row further down is reached by line feeds and left
+# by cursor-ups, and a bar that is left on screen closes on the top row.
+FAKE_TQDM = r'''
+import sys, weakref
+
+
+class tqdm:
+    _instances = weakref.WeakSet()
+
+    def __init__(self, desc, total, position, leave, disable, **more):
+        self.desc, self.total, self.n, self.fp = desc, total, 0, sys.stderr
+        self.disable = not self.fp.isatty() if disable is None else disable
+        if self.disable:
+            return
+        self.pos = -position
+        self._instances.add(self)
+        self.display()
+
+    def moveto(self, n):
+        self.fp.write("\n" * n + "\x1b[A" * -n)
+
+    def display(self, msg=None, pos=None):
+        if pos is None:
+            pos = abs(self.pos)
+        if pos:
+            self.moveto(pos)
+        self.fp.write("\r%s: %3d%%" % (self.desc, 100 * self.n // self.total))
+        if pos:
+            self.moveto(-pos)
+        return True
+
+    def update(self, n):
+        self.n += n
+        if not self.disable:
+            self.display()
+
+    def close(self):
+        if self.disable:
+            return
+        self._instances.remove(self)
+        self.display(pos=0)
+        self.fp.write("\n")
+'''
+
+
+def shown(text):
+    """What a terminal, and kiln tui, leave on screen of text: of each
+    line, the last thing drawn over its start."""
+    return [line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n")]
+
 
 class Progress(unittest.TestCase):
     """A download says how far along it is under kiln tui too, which reads
     its output from a file rather than a terminal. Before, huggingface_hub
     kept its bar to itself there, and a 30 GB download looked stalled."""
 
-    def fetch(self, hub, name, local):
-        """FETCH as fetch_unix and fetch_windows run it, with stdout and
-        stderr going to a file. Returns (exit code, stdout, stderr)."""
+    def sandbox(self, hub, tqdm=None, **env):
+        """A directory to fetch into, and the environment that has HUB
+        for huggingface_hub and, if given, TQDM for tqdm.std."""
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
         fake = os.path.join(tmp, "fake")
-        os.makedirs(os.path.join(fake, "huggingface_hub"))
-        with open(os.path.join(fake, "huggingface_hub", "__init__.py"), "w") as fh:
-            fh.write(hub)
-        out, err = os.path.join(tmp, "out"), os.path.join(tmp, "err")
-        env = dict(os.environ, PYTHONPATH=fake)
+        files = {os.path.join("huggingface_hub", "__init__.py"): hub}
+        if tqdm:
+            files.update({os.path.join("tqdm", "__init__.py"): "",
+                          os.path.join("tqdm", "std.py"): tqdm})
+        for name, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(fake, name)), exist_ok=True)
+            with open(os.path.join(fake, name), "w") as fh:
+                fh.write(text)
+        env = dict(os.environ, PYTHONPATH=fake, **env)
         env.pop("TQDM_MININTERVAL", None)
+        return tmp, env
+
+    def fetch(self, hub, name, local, tqdm=None, **env):
+        """FETCH as fetch_unix and fetch_windows run it, with stdout and
+        stderr going to a file. Returns (exit code, stdout, stderr)."""
+        tmp, env = self.sandbox(hub, tqdm, **env)
+        out, err = os.path.join(tmp, "out"), os.path.join(tmp, "err")
         with open(out, "w") as o, open(err, "w") as e:
             rc = subprocess.run([sys.executable, "-", "some/repo", name, local],
                                 input=download.FETCH, universal_newlines=True,
@@ -231,6 +516,81 @@ class Progress(unittest.TestCase):
         self.assertIn("w.gguf: 100%", err)
         self.assertIn("\r", err)
 
+    def one_line(self, tqdm):
+        """Two bars on two rows come out as one line redrawn in place,
+        then each bar's closing line."""
+        rc, out, err = self.fetch(ROWS_HUB, "w.gguf", "w.gguf", tqdm, ROWS="0 1")
+        self.assertEqual(rc, 0, err)
+        # Before, the second row cost a line feed at every redraw, and
+        # each began a new line in Activity: one download, dozens of bars.
+        self.assertEqual(err.count("\n"), 2, repr(err))
+        self.assertNotIn("\x1b", err)
+        running, closing, after = shown(err)
+        self.assertIn("w.gguf: downloading bytes: 100%", running)
+        self.assertIn("w.gguf: reconstructing file: 100%", closing)
+        self.assertEqual(after, "")
+        # The line is redrawn as it goes, and by the bar on the top row:
+        # once that bar is up, the one under it waits for its close.
+        redraws = err.split("\n")[0].split("\r")
+        top = [i for i, drawn in enumerate(redraws) if "downloading bytes" in drawn]
+        self.assertGreaterEqual(len(top), 4, redraws)
+        self.assertNotIn("reconstructing file", "".join(redraws[top[0]:]))
+
+    def test_two_bars_redraw_one_line(self):
+        self.one_line(FAKE_TQDM)
+
+    def test_tqdm_itself_keeps_two_bars_to_one_line(self):
+        try:
+            import tqdm  # noqa: F401
+        except ImportError:
+            self.skipTest("tqdm is not installed")
+        self.one_line(None)
+
+    def test_a_bar_alone_on_a_lower_row_is_still_drawn(self):
+        # The row goes to the topmost bar still running, not to row 0:
+        # a download drawn only on the second row is not left blank.
+        rc, out, err = self.fetch(ROWS_HUB, "w.gguf", "w.gguf", FAKE_TQDM, ROWS="1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(err.count("\n"), 1, repr(err))
+        self.assertNotIn("\x1b", err)
+        self.assertIn("w.gguf: reconstructing file: 100%", shown(err)[0])
+        self.assertGreaterEqual(err.count("\rw.gguf: reconstructing file"), 4, repr(err))
+
+    @unittest.skipIf(os.name == "nt", "a pseudo-terminal, which Windows has no pty for")
+    def test_a_real_terminal_keeps_both_rows(self):
+        import pty
+        tmp, env = self.sandbox(ROWS_HUB, FAKE_TQDM, ROWS="0 1")
+        master, slave = pty.openpty()
+        try:
+            proc = subprocess.Popen([sys.executable, "-", "some/repo", "w.gguf", "w.gguf"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                    stderr=slave, cwd=tmp, env=env,
+                                    universal_newlines=True)
+        finally:
+            os.close(slave)
+        self.addCleanup(os.close, master)
+        # Read while it runs: macOS drops what is left unread once the
+        # last writer closes the terminal.
+        chunks = []
+
+        def drain():
+            while True:
+                try:
+                    more = os.read(master, 65536)
+                except OSError:     # Linux: the other end has closed
+                    return
+                if not more:        # macOS
+                    return
+                chunks.append(more)
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        proc.communicate(download.FETCH)
+        self.assertEqual(proc.returncode, 0)
+        reader.join(30)
+        drawn = b"".join(chunks)
+        # Drawn as tqdm draws it: down a row for the second bar, and up.
+        self.assertIn(b"reconstructing file:  25%\x1b[A", drawn)
+
     def test_windows_runs_the_same_fetch(self):
         runs = []
 
@@ -249,7 +609,85 @@ class Progress(unittest.TestCase):
                                  {"input": download.FETCH, "universal_newlines": True})])
 
 
+class Menu(unittest.TestCase):
+    def test_the_build_menu_follows_launch_bat_and_the_registry(self):
+        # Choice N is BUILDS[N-1] here and the Nth name in launch.bat.
+        with open(os.path.join(ROOT, "scripts", "windows", "launch.bat"),
+                  encoding="ascii", newline="") as fh:
+            menu = fh.read()
+        names = menu.split("for %%P in (", 1)[1].split(")", 1)[0].split()
+        self.assertEqual(list(download.BUILDS), names)
+        from kiln.core import hardware
+        self.assertEqual(sorted(download.BUILDS), sorted(hardware.MODELS))
+        # The first six are printed with the recommendation's mark, the
+        # rest from BUILD_MENU.
+        for n in range(7, len(names) + 1):
+            self.assertIn("[%d] " % n, download.BUILD_MENU)
+        self.assertNotIn("[%d] " % (len(names) + 1), download.BUILD_MENU)
+
+    def test_a_quant_row_names_a_drafter_that_is_no_mtp_head(self):
+        row = "Q4_K|15.7|983040|q4_k|q4_1|1|1"
+        for draft, want in (("DFlash", "960K ctx, DFlash q4_k, vision q4_1"),
+                            ("MTP", "960K ctx, MTP q4_k, vision q4_1")):
+            with mock.patch.object(download, "lines", lambda *a: [row]), \
+                    mock.patch.object(download, "ask", lambda prompt: ""), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                download.quant_menu("glimmer-30b", draft)
+            self.assertIn(want, out.getvalue())
+
+
 class Finish(unittest.TestCase):
+    def test_windows_preview_cannot_upgrade_install_or_fetch(self):
+        with mock.patch.object(download, "build_too_old", return_value=False) as check, \
+                mock.patch.object(download, "ask", return_value=""), \
+                mock.patch.object(download.subprocess, "call", self.fail), \
+                mock.patch.object(download, "fetch_windows", self.fail), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = download.windows("9b", preview=True)
+        check.assert_called_once_with("9b", True)
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("To download:", out.getvalue())
+        self.assertIn("Preview only", out.getvalue())
+
+    def test_windows_needs_room_only_for_what_is_left(self):
+        # Two of three parts are here: it asked for room for all three,
+        # and refused a download that was nearly done.
+        from kiln.core import hardware
+        fam = hardware.MODELS["qwen4-35b"]
+        names = hardware.weights_files(fam, "Q4_K")
+        total = dict(fam["quants"])["Q4_K"]
+        cwd, tmp = os.getcwd(), tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        os.chdir(tmp)
+        self.addCleanup(os.chdir, cwd)
+        os.mkdir("models")
+
+        def kv(*args):
+            return {"V_ID": "qwen4-35b", "V_LABEL": "Qwen4", "V_REPO": "r",
+                    "V_PREFIX": fam["prefix"]} if args[0] == "--variant" else {}
+
+        def asked():
+            rooms = []
+            with mock.patch.object(download, "kv", kv), \
+                    mock.patch.object(download, "lines", lambda *a: names), \
+                    mock.patch.object(download, "build_too_old", lambda *a: False), \
+                    mock.patch.object(download, "ask", lambda prompt: ""), \
+                    mock.patch.object(download, "quant_menu", lambda vid, draft: (
+                        [["Q4_K", "%.1f" % (total / 1e9)]], "1", "1")), \
+                    mock.patch.object(download.os.path, "getsize",
+                                      lambda path: 10 ** 8), \
+                    mock.patch.object(download, "space_ok",
+                                      lambda gb: rooms.append(gb)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = download.windows("qwen4-35b")
+            self.assertEqual(rc, 2, out.getvalue())
+            return rooms
+        self.assertEqual(asked(), ["%.1f" % (total / 1e9)])
+        for name in names[:2]:
+            with open(os.path.join("models", name), "wb") as fh:
+                fh.write(b"x")
+        self.assertEqual(asked(), ["%.1f" % (total / 1e9 - 0.2)])
+
     def test_windows_names_kiln_start_not_launch_bat(self):
         # launch.bat is in scripts\windows, not in the folder the user is
         # in. kiln start with no argument opens the same picker.
@@ -268,9 +706,9 @@ class Finish(unittest.TestCase):
                 mock.patch.object(download, "kv", kv), \
                 mock.patch.object(download, "lines", lambda *a: []), \
                 mock.patch.object(download, "ask", lambda prompt: ""), \
-                mock.patch.object(download, "build_too_old", lambda vid: False), \
+                mock.patch.object(download, "build_too_old", lambda *a, **k: False), \
                 mock.patch.object(download, "quant_menu",
-                                  lambda vid: ([["Q4_K", "20"]], "1", "1")), \
+                                  lambda vid, draft: ([["Q4_K", "20"]], "1", "1")), \
                 mock.patch.object(download, "space_ok", lambda gb: True), \
                 mock.patch.object(download, "fetch_windows", lambda *a: True), \
                 mock.patch.object(download.subprocess, "call", lambda *a, **k: 0), \

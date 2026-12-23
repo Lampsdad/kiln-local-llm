@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare a running model's next-token predictions with a recorded reference.
 
-    fidelity.py score  --url URL --line LINE
-    fidelity.py record --url URL --line LINE --label TEXT
+    python kiln/__main__.py fidelity score  --url URL --line LINE
+    python kiln/__main__.py fidelity record --url URL --line LINE --label TEXT
 
 The optional benchmark check uses the server Kiln just started. At each
 of 128 fixed prefixes it asks for a single prediction with prompt caching
@@ -12,6 +12,9 @@ Agreement counts identical top tokens. Drift approximates KL divergence
 on the reference's top ten tokens, with all other tokens pooled. Missing
 candidate probabilities are estimated from the last returned logprob.
 These statistics describe the short sample bundled with each reference.
+
+Part of the bench feature: bench.py runs it for `bench --fidelity` and
+the benchmark's `v` in kiln tui. The references are in fidelity_data/.
 """
 import argparse
 import http.client
@@ -24,12 +27,11 @@ import tempfile
 import time
 import urllib.request
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
-import hardware  # noqa: E402
+from kiln.core import hardware, server
+from kiln.core.paths import ROOT
 
-REF_DIR = os.path.join(HERE, "fidelity")
+REF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "fidelity_data")
 CORPUS = os.path.join(REF_DIR, "corpus.txt")
 
 POSITIONS = 128
@@ -100,7 +102,7 @@ def poster(url, key=""):
         if key:
             req.add_header("Authorization", "Bearer " + key)
         try:
-            with urllib.request.urlopen(req, timeout=300) as r:
+            with server.urlopen(req, timeout=300) as r:
                 return json.loads(r.read().decode("utf-8", "replace"))
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise Unavailable("%s failed: %s" % (path, e))
@@ -154,7 +156,7 @@ def score(post, ref, step=None):
             with open(CORPUS, encoding="utf-8") as fh:
                 text = fh.read()
         except OSError as e:
-            raise Unavailable("cannot read the quality corpus: %s" % e)
+            raise Unavailable("cannot read the fidelity corpus: %s" % e)
     tokens = post("/tokenize", {"content": text})
     if not isinstance(tokens, dict) or tokens.get("tokens") != ids:
         raise Unavailable("the server tokenizer differs from the reference")

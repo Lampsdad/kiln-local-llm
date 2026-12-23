@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/fidelity.py, which scores how close a setup comes to
+"""Tests for kiln/features/fidelity.py, which scores how close a setup comes to
 the full model, and for the references it ships.
 
 What is worth pinning down: a model scored against its own reference
@@ -21,11 +21,11 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 
-import fidelity  # noqa: E402
-import hardware  # noqa: E402
+from kiln.core import hardware  # noqa: E402
+from kiln.features import fidelity  # noqa: E402
 
 VOCAB = 64
 
@@ -187,7 +187,7 @@ class Files(unittest.TestCase):
 
 
 class Shipped(unittest.TestCase):
-    """The references in scripts/fidelity/, as the benchmark reads them."""
+    """The references in kiln/features/fidelity_data/, as the benchmark reads them."""
 
     def lines(self):
         return sorted({f["fidelity"] for f in hardware.MODELS.values()

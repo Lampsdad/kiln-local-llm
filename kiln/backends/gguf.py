@@ -3,8 +3,9 @@
 tensor's name and size. Nothing past the header is read, so even a 50 GB
 file takes milliseconds.
 
-    gguf.py FILE...    a model's tensors (every part of a split one),
-                       and the bytes it reads to write one token
+    python kiln/__main__.py gguf FILE...
+        a model's tensors (every part of a split one), and the bytes it
+        reads to write one token
 
 A tensor's size comes from where the next one starts, so no table of
 quant types is needed and a type added later is read the same way.

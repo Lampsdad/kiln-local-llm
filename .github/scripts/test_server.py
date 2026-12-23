@@ -10,9 +10,11 @@ project's and another checkout's on another port included. kiln's is the
 one serving kiln's port, as the start scripts launch it. Stopping it has
 to wait for the memory to be freed, or the next launch fails to load.
 
-The start scripts cannot be run here: they stop whatever serves port
-8080. So their order (the Ctrl+C trap before the health poll, the tunnel
-URL polled rather than slept for) is checked as text.
+The start scripts cannot be run whole here: they stop whatever serves
+port 8080. So their order (the Ctrl+C trap before the health poll, the
+tunnel URL polled rather than slept for) is checked as text. What a start
+stops, and when, is run for real, with every lib_*.sh it sources replaced
+by one that only writes down what it was asked.
 
 Hermetic: the "llama-server" processes are shell scripts by that name,
 on a random high port, so a real server on this machine is never
@@ -20,12 +22,14 @@ matched. The MTP probe runs against a fake binary with a large help text.
 """
 import os
 import random
+import re
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -33,11 +37,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 UNIX_DIR = os.path.join(ROOT, "scripts", "unix")
 LIB = os.path.join(UNIX_DIR, "lib_server.sh")
 SELECT = os.path.join(UNIX_DIR, "lib_select.sh")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import control  # noqa: E402
+from kiln.core import control  # noqa: E402
 
 LOOP = "while :; do sleep 1; done"
+
+# What cloudflared says when it cannot ask Cloudflare for a tunnel.
+UNREACHABLE = ('ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com'
+               '/tunnel": dial tcp: lookup api.trycloudflare.com: no such host\n')
 
 # A llama-server for the readiness wait, run as `python -c STUB PORT DELAY
 # KEY`: DELAY s in, as the model finishes loading, it listens on 127.0.0.1
@@ -71,12 +79,28 @@ Server(("127.0.0.1", port), Health).serve_forever()
 '''
 
 
+def free_port():
+    """A port nothing listens on, with the one after it free too: the
+    tests start a stub on each. A number picked blind was now and then
+    one another test's listener had been given."""
+    for _ in range(100):
+        port = random.randint(20000, 30000)     # below the ephemeral range
+        try:
+            for p in (port, port + 1):
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", p))
+        except OSError:
+            continue
+        return port
+    raise RuntimeError("no free port found")
+
+
 class Sandbox(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp.name
-        self.port = random.randint(50000, 59000)
+        self.port = free_port()
         self.procs = {}
         self.addCleanup(self.kill_all)
 
@@ -127,8 +151,9 @@ class Sandbox(unittest.TestCase):
         self.spawn(name, *self.fake(name, body), *args)
 
     def lib(self, call, *args):
+        # From tmp: kiln_stop_server writes down what it stopped, in .kiln/.
         return subprocess.run(["bash", "-c", "set -euo pipefail; . \"$1\"; " + call, "-", LIB, *args],
-                              capture_output=True, text=True, timeout=60)
+                              cwd=self.tmp, capture_output=True, text=True, timeout=60)
 
     def alive(self):
         time.sleep(0.5)
@@ -202,11 +227,12 @@ class Readiness(Sandbox):
     def stub(self, name, delay, key=KEY):
         return self.spawn(name, sys.executable, "-c", STUB, str(self.port), str(delay), key)
 
-    def wait(self, pid):
+    def wait(self, pid, **env):
         started = time.time()
         r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; API_KEY="$4"; '
                             'kiln_wait_healthy "$2" "$3"; echo ready',
                             "-", LIB, str(self.port), str(pid), self.KEY],
+                           env=dict(os.environ, **env),
                            capture_output=True, text=True, timeout=30)
         return r, time.time() - started
 
@@ -225,6 +251,51 @@ class Readiness(Sandbox):
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "ready"), r.stderr)
         # A 5 s tick could not say so before 5 s.
         self.assertLess(took, 4)
+
+    def test_a_proxy_is_not_asked_for_this_machine(self):
+        # http_proxy names a port nothing listens on: asked through it, the
+        # server on localhost never answers.
+        server = self.stub("server", 0)
+        dead = free_port()
+        r, _ = self.wait(server.pid, http_proxy="http://127.0.0.1:%d" % dead,
+                         no_proxy="", NO_PROXY="")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "ready"), r.stderr)
+
+    def test_a_port_that_is_about_to_be_free_is_not_taken(self):
+        # As a server's is for a moment after its process looks gone.
+        # close, not shutdown: macOS refuses that on a listening socket.
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.port))
+            s.listen(8)
+            late = threading.Timer(1.0, s.close)
+            late.start()
+            r = self.lib("kiln_port_taken %d" % self.port)
+        self.assertEqual(r.returncode, 1, r.stderr)
+
+    def test_a_program_that_has_hung_holds_the_port_and_not_the_start(self):
+        # Once its queue is full, connecting to it hangs.
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.port))
+            s.listen(0)
+            for _ in range(4):
+                c = socket.socket()
+                self.addCleanup(c.close)
+                c.setblocking(False)
+                c.connect_ex(("127.0.0.1", self.port))
+            began = time.monotonic()
+            r = self.lib("kiln_port_taken %d" % self.port)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.monotonic() - began, 30)
+
+    def test_another_programs_answer_does_not_make_a_dead_server_ready(self):
+        self.stub("other program", 0)
+        for _ in range(100):
+            if self.lib("kiln_port_taken %d" % self.port).returncode == 0:
+                break
+            time.sleep(0.1)
+        r, _ = self.wait(self.dead())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("ready", r.stdout)
 
     def test_a_server_that_died_ends_the_wait(self):
         r, took = self.wait(self.dead())
@@ -251,12 +322,15 @@ class Readiness(Sandbox):
     def test_the_key_stays_off_curls_command_line(self):
         # argv is world-readable in /proc: the key goes to curl on stdin.
         with open(LIB, encoding="utf-8") as fh:
-            curl = [line for line in fh
-                    if line.lstrip().startswith(("curl ", "| curl "))]
-        self.assertTrue(curl)
+            text = fh.read().replace("\\\n", " ")
+        curl = [line for line in text.splitlines()
+                if re.match(r"\s*(until .*\| *)?curl ", line)]
+        self.assertEqual(len(curl), 2, curl)
         for line in curl:
-            self.assertIn("-K -", line)
+            self.assertNotIn("KEY", line.split("curl ", 1)[1])
             self.assertNotIn("-H", line)
+        # Who asks whether a port is free sends no key at all.
+        self.assertEqual(["-K -" in line for line in curl], [False, True])
 
 
 @unittest.skipIf(sys.platform == "win32", "lib_server.sh is the Unix half")
@@ -297,6 +371,12 @@ class TunnelAddress(Sandbox):
         r, _ = self.wait_for_url(self.dead_cloudflared())
         self.assertEqual(r.stdout.strip(), "url:[%s]" % self.URL)
 
+    def test_the_address_cloudflared_could_not_reach_is_no_tunnel(self):
+        with open(self.log, "w") as fh:
+            fh.write(UNREACHABLE)
+        r, _ = self.wait_for_url(self.dead_cloudflared())
+        self.assertEqual(r.stdout.strip(), "url:[]")
+
     def test_gives_up_quickly_when_cloudflared_has_died(self):
         # Nothing printed and no process: the caller warns, and carries on.
         open(self.log, "w").close()
@@ -322,9 +402,10 @@ class ShutdownHandler(Sandbox):
         server.wait(timeout=5)
         tunnel.wait(timeout=5)
 
-    def test_a_reused_tunnel_is_left_running(self):
+    def test_a_reused_tunnel_kiln_did_not_open_is_left_running(self):
         # start.sh on Linux leaves a tunnel that was already up, and sets
-        # CF_PID empty for it.
+        # CF_PID empty for it. One that a kiln start opened is closed by
+        # its PID in .kiln/tunnel.pid: see RealStart.
         server = self.spawn("server", "sleep", "300")
         tunnel = self.spawn("tunnel", "sleep", "300")
         r = self.lib('kiln_shutdown "$2" "$3"; echo notreached', str(server.pid), "")
@@ -362,6 +443,12 @@ class TunnelRefused(Sandbox):
         self.assertIn("localhost:8080", out)
         self.assertIn("HTTP 429", kept)
 
+    def test_no_way_to_cloudflare_is_said_in_words(self):
+        out, kept = self.failed(UNREACHABLE)
+        self.assertIn("could not reach Cloudflare", out)
+        self.assertIn("could not reach Cloudflare", kept)
+        self.assertNotIn("api.trycloudflare.com", out)
+
     def test_anything_else_quotes_cloudflared(self):
         # "429" inside an id is not a refusal.
         out, kept = self.failed("connector id 74291ab\nERR failed to dial\n")
@@ -371,11 +458,29 @@ class TunnelRefused(Sandbox):
     def test_ctrl_c_turns_cursor_following_off(self):
         server = self.spawn("server", "sleep", "300")
         r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
-                            'kiln_cursor_unfollow() { echo UNFOLLOWED; }; '
+                            'kiln_hooks() { echo "HOOKS $*"; }; '
                             'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("UNFOLLOWED", r.stdout)
+        # The stop hooks, Cursor's unfollow among them (lib_features.sh).
+        self.assertIn("HOOKS stop", r.stdout)
+
+    def test_the_stop_hooks_run_once_the_server_has_gone(self):
+        # The judge's hook keeps the judge while the model still answers,
+        # so a server slow to exit must not still be there for the hooks.
+        server = self.spawn("server", "sh", "-c",
+                            'trap "sleep 1; exit 0" TERM; '
+                            'while :; do sleep 0.1; done')
+        time.sleep(0.3)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                            'pid=$2; kiln_hooks() { echo "HOOKS [$(ps -o '
+                            'stat= -p "$pid" 2>/dev/null || true)]"; }; '
+                            'kiln_shutdown "$2" ""', "-", LIB, str(server.pid)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Gone, or a zombie its parent has not reaped. macOS pads the
+        # column: "Z<  ".
+        self.assertRegex(r.stdout, r"HOOKS \[\s*(Z\S*)?\s*\]")
 
 
 class StartScripts(unittest.TestCase):
@@ -397,7 +502,7 @@ class StartScripts(unittest.TestCase):
                 self.assertIn('kiln_tunnel_failed "$CF_LOG" "$PORT"', text)
                 self.assertIn('rm -f "$KILN_TUNNEL_ERROR"', text)
                 self.assertLess(text.index('rm -f "$KILN_TUNNEL_ERROR"'),
-                                text.index("KILN_NO_TUNNEL"))
+                                text.index("Starting Cloudflare tunnel"))
 
     def test_stops_its_own_server_by_port(self):
         for f in self.SCRIPTS:
@@ -408,7 +513,8 @@ class StartScripts(unittest.TestCase):
 
     def test_ctrl_c_is_handled_from_the_moment_the_server_starts(self):
         for f in self.SCRIPTS:
-            lines = self.read(os.path.join("scripts", "unix", f)).splitlines()
+            lines = [line.lstrip() for line in
+                     self.read(os.path.join("scripts", "unix", f)).splitlines()]
             with self.subTest(f):
                 traps = [i for i, line in enumerate(lines) if line.startswith("trap ")]
                 launch = lines.index('"$BINARY" \\')
@@ -416,11 +522,16 @@ class StartScripts(unittest.TestCase):
                 self.assertEqual(len(traps), 1)
                 # Single quotes, so the PIDs are read when Ctrl+C arrives.
                 self.assertEqual(lines[traps[0]],
-                                 "trap 'kiln_shutdown \"$SERVER_PID\" \"$CF_PID\"' INT TERM")
-                self.assertLess(launch, traps[0])
-                self.assertLess(traps[0], poll)
-                # The trap reads CF_PID before any tunnel exists.
-                self.assertLess(lines.index('CF_PID=""'), launch)
+                                 "trap 'kiln_shutdown \"$SERVER_PID\" \"$CF_PID\" \"$PORT\"' INT TERM")
+                # Before the old server goes, whose tunnel stays up.
+                stop = next(i for i, line in enumerate(lines)
+                            if line.startswith("kiln_stop_server "))
+                self.assertLess(traps[0], stop)
+                self.assertLess(stop, launch)
+                self.assertLess(launch, poll)
+                # The trap reads both before either exists.
+                self.assertLess(lines.index('SERVER_PID=""'), traps[0])
+                self.assertLess(lines.index('CF_PID=""'), traps[0])
 
     def test_each_platform_runs_the_one_script(self):
         for plat in ("linux", "fedora", "mac"):
@@ -442,12 +553,513 @@ class StartScripts(unittest.TestCase):
         self.assertIn('kiln_server_pids "$port"', text)
         self.assertNotIn("pgrep -x", text)
 
-    def test_benchmark_and_quality_stop_only_kilns_server(self):
-        for f in ("benchmark.sh", "quality.sh"):
-            text = self.read(os.path.join("scripts", "unix", f))
-            with self.subTest(f):
-                self.assertIn("kiln_stop_server 8080", text)
-                self.assertNotIn("pkill", text)
+    def test_bench_and_quality_stop_only_kilns_server(self):
+        text = self.read(os.path.join("scripts", "unix", "sweep.sh"))
+        self.assertIn("kiln_stop_server 8080", text)
+        self.assertNotIn("pkill", text)
+        for verb in ("bench", "quality"):
+            self.assertIn('exec bash "$UNIX/sweep.sh" %s ;;' % verb, self.read("kiln.sh"))
+
+
+@unittest.skipIf(sys.platform == "win32", "start.sh runs under bash")
+class StartOrder(unittest.TestCase):
+    """A start that is to have no tunnel leaves none forwarding to the new
+    server. Linux keeps the tunnel across restarts for a stable address,
+    and start.sh used to stop it only once the new server had loaded: for
+    the minutes a load takes the old public address reached the new
+    server, and it kept doing so when the load failed.
+
+    start.sh runs here in a copy of the checkout whose lib_*.sh only
+    write down what they are asked, so nothing real is stopped or
+    started. The feature switch is the real one: lib_features.sh, and
+    kiln/core/features.py reading .kiln/config.json."""
+
+    STUBS = {
+        "lib_variants.sh": 'V_LABEL=fake; V_ID=fake\n'
+                           '. "$SCRIPT_DIR/lib_python.sh"\n',
+        "lib_select.sh": 'MODEL=models/fake.gguf; V_ALIAS=fake\n'
+                         'kiln_model_args() { :; }\n'
+                         'kiln_slot_args() { :; }\n',
+        "lib_api_key.sh": 'API_KEY_FILE=/dev/null; API_KEY=fake\n',
+        "lib_tunnel.sh": 'kiln_stop_tunnel() { echo "stop tunnel" >> events; }\n'
+                         'kiln_tunnel_pids() { :; }\n',
+        "lib_server.sh": 'KILN_TUNNEL_ERROR=.kiln/tunnel-error\n'
+                         'kiln_stop_server() { echo "stop server" >> events; }\n'
+                         # The server is a background job: its line first.
+                         'kiln_wait_healthy() {\n'
+                         '    local n=0\n'
+                         '    until grep -q launch events || [ $n -ge 100 ]; do\n'
+                         '        sleep 0.1; n=$((n + 1))\n'
+                         '    done\n'
+                         '    echo "wait" >> events; return "$FAKE_HEALTH"\n'
+                         '}\n'
+                         'kiln_wait_tunnel_url() { echo "https://fake.trycloudflare.com"; }\n'
+                         'kiln_tunnel_failed() { :; }\n'
+                         'kiln_shutdown() { :; }\n',
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        unix = os.path.join(self.root, "scripts", "unix")
+        os.makedirs(unix)
+        for name in ("start.sh", "lib_features.sh", "lib_python.sh"):
+            shutil.copy(os.path.join(UNIX_DIR, name), unix)
+        for name, body in self.STUBS.items():
+            with open(os.path.join(unix, name), "w") as fh:
+                fh.write(body)
+        shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(self.root, "kiln"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        for d in ("llama-bin", "models", ".kiln", "bin", "home"):
+            os.mkdir(os.path.join(self.root, d))
+        open(os.path.join(self.root, "models", "fake.gguf"), "w").close()
+        # They exit at once: the fake server so start.sh's last `wait`
+        # returns, the fake cloudflared because nothing reads from it.
+        self.exe(os.path.join("llama-bin", "llama-server"), 'echo "launch" >> events')
+        self.exe(os.path.join("bin", "cloudflared"), 'echo "tunnel" >> events')
+
+    def exe(self, path, body):
+        path = os.path.join(self.root, path)
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def start(self, plat, healthy=True, no_tunnel=False, off=False):
+        """(exit code, what was asked, in order) for one start."""
+        if off:
+            with open(os.path.join(self.root, ".kiln", "config.json"), "w") as fh:
+                fh.write('{"features": {"tunnel": false}}')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KILN_")}
+        # The fake cloudflared, ahead of a real one; HOME because start.sh
+        # looks in ~/.local/bin for it on Linux.
+        env.update(PATH=os.path.join(self.root, "bin") + os.pathsep + env["PATH"],
+                   HOME=os.path.join(self.root, "home"),
+                   FAKE_HEALTH="0" if healthy else "1",
+                   KILN_NO_CLIENTS="1", PYTHONDONTWRITEBYTECODE="1")
+        if no_tunnel:
+            env["KILN_NO_TUNNEL"] = "1"
+        events = os.path.join(self.root, "events")
+        open(events, "w").close()
+        r = subprocess.run(["bash", os.path.join(self.root, "scripts", "unix", "start.sh"), plat],
+                           env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=120)
+        with open(events) as fh:
+            return r.returncode, fh.read().split("\n")[:-1], r.stdout + r.stderr
+
+    def test_no_tunnel_means_none_while_the_new_server_loads(self):
+        for how in ({"no_tunnel": True}, {"off": True}):
+            with self.subTest(how):
+                code, events, out = self.start("linux", **how)
+                self.assertEqual(code, 0, out)
+                self.assertIn("stop tunnel", events, out)
+                self.assertLess(events.index("stop tunnel"), events.index("launch"))
+                self.assertNotIn("tunnel", events)
+                self.assertNotIn("cloudflared left running", out)
+
+    def test_no_tunnel_means_none_after_a_load_that_failed(self):
+        for how in ({"no_tunnel": True}, {"off": True}):
+            with self.subTest(how):
+                code, events, out = self.start("linux", healthy=False, **how)
+                self.assertEqual(code, 1, out)
+                self.assertEqual(events, ["stop server", "stop tunnel", "launch", "wait"])
+
+    def test_linux_keeps_its_tunnel_when_the_start_is_to_have_one(self):
+        code, events, out = self.start("linux")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("stop tunnel", events)
+        self.assertEqual(events[:3], ["stop server", "launch", "wait"])
+        self.assertIn("tunnel", events)
+        self.assertIn("cloudflared left running", out)
+
+    def test_the_others_stop_the_tunnel_before_every_start(self):
+        for plat in ("mac", "fedora"):
+            for how in ({}, {"no_tunnel": True}):
+                with self.subTest(plat=plat, how=how):
+                    code, events, out = self.start(plat, **how)
+                    self.assertEqual(code, 0, out)
+                    self.assertEqual(events[:4],
+                                     ["stop server", "stop tunnel", "launch", "wait"])
+                    self.assertEqual("tunnel" in events, not how)
+
+
+# The model server in RealStart: answers every GET, until the file `die`
+# is there and it exits with an error, as a crash does.
+SERVER = r"""#!%s
+import http.server, os, sys, threading, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
+    def log_message(self, *a):
+        pass
+if "--help" in sys.argv:
+    sys.exit(0)
+open("launched", "a").close()
+while os.path.exists("loading"):
+    time.sleep(0.1)
+srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+while not os.path.exists("die"):
+    time.sleep(0.1)
+os.remove("die")
+os._exit(3)
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"),
+                     "ps names a script by its own file name on Linux only")
+class RealStart(Sandbox):
+    """start.sh with the real server and tunnel functions, on a port of its
+    own, with a stand-in llama-server and cloudflared. kiln/__main__.py is
+    one that writes down the hooks it is asked for."""
+    URL = "https://quiet-fox-1.trycloudflare.com"
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "kiln")
+        unix = os.path.join(self.root, "scripts", "unix")
+        shutil.copytree(UNIX_DIR, unix)
+        for name in ("lib_variants.sh", "lib_select.sh", "lib_api_key.sh"):
+            self.write("scripts/unix/" + name, StartOrder.STUBS[name])
+        with open(os.path.join(unix, "start.sh")) as fh:
+            text = fh.read()
+        self.assertIn("\nPORT=8080\n", text)
+        self.write("scripts/unix/start.sh",
+                   text.replace("\nPORT=8080\n", "\nPORT=%d\n" % self.port))
+        self.write("kiln/__main__.py", "import sys\n"
+                   "if sys.argv[1] == 'hooks':\n"
+                   "    with open('hooks', 'a') as fh:\n"
+                   "        print(*sys.argv[2:], file=fh)\n")
+        self.write("models/fake.gguf", "GGUF")
+        self.write("llama-bin/llama-server", SERVER % sys.executable, 0o755)
+        self.cloudflared('echo "| %s |"\n%s' % (self.URL, LOOP))
+        self.addCleanup(self.close_tunnels)
+
+    def write(self, rel, text, mode=0o644):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+        os.chmod(path, mode)
+
+    def cloudflared(self, body):
+        self.write("bin/cloudflared", "#!/bin/sh\n" + body + "\n", 0o755)
+
+    def tunnels(self):
+        r = subprocess.run(["bash", "-c", '. "$1"; kiln_tunnel_pids "$2"', "-",
+                            os.path.join(UNIX_DIR, "lib_tunnel.sh"), str(self.port)],
+                           capture_output=True, text=True, timeout=60)
+        return [int(p) for p in r.stdout.split()]
+
+    def close_tunnels(self):
+        for pid in self.tunnels():
+            os.kill(pid, signal.SIGKILL)
+
+    def read(self, rel):
+        try:
+            with open(os.path.join(self.root, rel)) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return None
+
+    def start(self, name, until="Press Ctrl+C"):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KILN_")}
+        env.update(HOME=self.tmp, PATH=os.path.join(self.root, "bin") + ":" + env["PATH"])
+        out = os.path.join(self.root, name + ".out")
+        with open(out, "w") as fh:
+            self.procs[name] = subprocess.Popen(
+                ["bash", os.path.join(self.root, "scripts", "unix", "start.sh"), "linux"],
+                cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=fh,
+                stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(300):
+            if until in self.read(name + ".out") or self.procs[name].poll() is not None:
+                break
+            time.sleep(0.1)
+        return self.read(name + ".out")
+
+    def ended(self, name):
+        code = self.procs[name].wait(timeout=30)
+        return code, self.read(name + ".out")
+
+    def test_a_crash_closes_the_tunnel_and_unhooks_cursor(self):
+        self.assertIn(self.URL + "/v1", self.start("a"))
+        self.assertEqual(len(self.tunnels()), 1)
+        self.write("die", "")
+        code, out = self.ended("a")
+        self.assertEqual(code, 3, out)
+        self.assertIn("stopped by itself", out)
+        self.assertIn("Its tunnel is closed.", out)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertEqual(self.read("hooks").split("\n"),
+                         ["ready", "ready %s/v1" % self.URL, "stop", ""])
+
+    def test_a_start_that_replaces_the_server_keeps_the_tunnel(self):
+        self.start("a")
+        tunnel = self.tunnels()
+        self.assertEqual(len(tunnel), 1)
+        out = self.start("b")
+        self.assertIn("cloudflared already running; URL unchanged.\n%s/v1" % self.URL, out)
+        _, first = self.ended("a")
+        self.assertNotIn("stopped by itself", first)
+        self.assertEqual(self.tunnels(), tunnel)
+        self.assertNotIn("stop", self.read("hooks"))
+        # The second start did not open that tunnel, but kiln did: a crash
+        # of its server closes it all the same.
+        self.write("die", "")
+        self.assertEqual(self.ended("b")[0], 3)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIn("stop", self.read("hooks"))
+
+    def test_a_server_that_does_not_load_closes_the_last_ones_tunnel(self):
+        self.start("a")
+        self.write("llama-bin/llama-server", "#!/bin/sh\nexit 1\n", 0o755)
+        out = self.start("b")
+        self.assertEqual(self.ended("b")[0], 1, out)
+        self.assertIn("exited unexpectedly", out)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertTrue(self.read("hooks").endswith("\nstop\n"))
+
+    def test_a_start_replaced_while_it_loads_leaves_the_tunnel(self):
+        self.start("a")
+        tunnel = self.tunnels()
+        os.remove(os.path.join(self.root, "launched"))
+        self.write("loading", "")
+        late = threading.Thread(target=self.start, args=("b",), daemon=True)
+        late.start()
+        for _ in range(200):
+            if self.read("launched") is not None:
+                break
+            time.sleep(0.1)
+        os.remove(os.path.join(self.root, "loading"))
+        self.assertIn("Press Ctrl+C", self.start("c"))
+        self.assertEqual(self.ended("b")[0], 1)
+        late.join(10)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), tunnel)
+        self.assertNotIn("stop", self.read("hooks"))
+
+    def test_ctrl_c_closes_a_tunnel_an_earlier_start_opened(self):
+        self.start("a")
+        self.start("b")
+        self.ended("a")
+        self.assertEqual(len(self.tunnels()), 1)
+        self.procs["b"].send_signal(signal.SIGINT)
+        self.assertEqual(self.ended("b")[0], 0)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertTrue(self.read("hooks").endswith("\nstop\n"))
+
+    def test_ctrl_c_while_loading_closes_the_last_ones_tunnel(self):
+        self.start("a")
+        os.remove(os.path.join(self.root, "launched"))
+        self.write("loading", "")
+        late = threading.Thread(target=self.start, args=("b",), daemon=True)
+        late.start()
+        for _ in range(200):
+            if self.read("launched") is not None:
+                break
+            time.sleep(0.1)
+        self.procs["b"].send_signal(signal.SIGINT)
+        self.assertEqual(self.ended("b")[0], 0)
+        late.join(10)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+
+    def test_ctrl_c_before_the_old_server_stops_leaves_it_and_its_tunnel(self):
+        self.start("a")
+        tunnel = self.tunnels()
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . scripts/unix/lib_server.sh; '
+                            '. scripts/unix/lib_tunnel.sh; kiln_hooks() { echo HOOKS; }; '
+                            'kiln_shutdown "" "" %d' % self.port], cwd=self.root,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("HOOKS", r.stdout)
+        self.assertEqual(self.tunnels(), tunnel)
+        self.assertIsNone(self.procs["a"].poll())
+
+    def test_ctrl_c_leaves_a_tunnel_kiln_start_did_not_open(self):
+        cf = self.spawn("own tunnel", os.path.join(self.root, "bin", "cloudflared"),
+                        "tunnel", "--url", "http://127.0.0.1:%d" % self.port)
+        time.sleep(0.3)
+        self.start("a")
+        self.procs["a"].send_signal(signal.SIGINT)
+        self.assertEqual(self.ended("a")[0], 0)
+        time.sleep(0.3)
+        self.assertIsNone(cf.poll())
+
+    def test_a_stop_is_not_a_crash(self):
+        self.start("a")
+        r = subprocess.run(["bash", "-c", '. scripts/unix/lib_server.sh; '
+                            'kiln_stop_server %d' % self.port], cwd=self.root,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        _, out = self.ended("a")
+        self.assertNotIn("stopped by itself", out)
+
+    def test_a_tunnel_kiln_start_did_not_open_is_left_alone(self):
+        cf = self.spawn("own tunnel", os.path.join(self.root, "bin", "cloudflared"),
+                        "tunnel", "--url", "http://127.0.0.1:%d" % self.port)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [cf.pid])
+        self.start("a")
+        self.write("die", "")
+        self.assertEqual(self.ended("a")[0], 3)
+        self.assertIsNone(cf.poll())
+
+    def test_a_port_another_program_has_is_refused_before_the_load(self):
+        self.spawn("other", sys.executable, "-c", STUB, str(self.port), "0", "any")
+        for _ in range(100):
+            if self.lib("kiln_port_taken %d" % self.port).returncode == 0:
+                break
+            time.sleep(0.1)
+        out = self.start("a")
+        self.assertEqual(self.ended("a")[0], 1, out)
+        self.assertIn("another program is using port %d" % self.port, out)
+        self.assertNotIn("Server is ready", out)
+        self.assertIsNone(self.read("launched"))
+
+    def test_no_way_to_cloudflare_leaves_no_address_and_unhooks_cursor(self):
+        self.cloudflared("echo '%s'; exit 1" % UNREACHABLE.strip())
+        out = self.start("a")
+        self.assertIn("could not reach Cloudflare", out)
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertIn("could not reach Cloudflare", self.read(".kiln/tunnel-error"))
+        self.assertEqual(self.read("hooks"), "ready\nstop\n")
+
+    def test_an_empty_model_is_refused_before_the_running_server_is_stopped(self):
+        self.write("scripts/unix/lib_variants.sh", 'V_LABEL=test; V_ID=9b; V_ALIAS=m\n'
+                   'V_PREFIX=model; V_QUANTS="Q8_0 Q4_K"; V_SPLIT=""\n')
+        shutil.copy(SELECT, os.path.join(self.root, "scripts", "unix"))
+        self.write("models/model-Q8_0.gguf", "")
+        self.server("serving", "--port", str(self.port))
+        time.sleep(0.3)
+        out = self.start("a")
+        self.assertEqual(self.ended("a")[0], 1, out)
+        self.assertIn("model-Q8_0.gguf is empty (0 bytes)", out)
+        self.assertIsNone(self.procs["serving"].poll())
+        self.assertIsNone(self.read("launched"))
+
+
+@unittest.skipIf(sys.platform == "win32", "kiln.sh is the Unix front door")
+class FrontDoor(Sandbox):
+    """kiln.sh in a copy whose scripts only write down that they ran."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp, "kiln")
+        self.unix = os.path.join(self.root, "scripts", "unix")
+        os.mkdir(self.root)
+        shutil.copy(os.path.join(ROOT, "kiln.sh"), self.root)
+        for d in ("kiln", "scripts"):
+            shutil.copytree(os.path.join(ROOT, d), os.path.join(self.root, d),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        for name in os.listdir(self.unix):
+            path = os.path.join(self.unix, name)
+            if not name.startswith("lib_") and name.endswith(".sh"):
+                with open(path, "w") as fh:
+                    fh.write('#!/bin/sh\nPORT=%d\necho "%s $*" >> "%s/ran"\n'
+                             % (self.port, name, self.root))
+        for lib, call, says in (("server", "kiln_stop_server", "stop server"),
+                                ("tunnel", "kiln_stop_tunnel", "stop tunnel"),
+                                ("features", "kiln_hooks", "hooks")):
+            with open(os.path.join(self.unix, "lib_%s.sh" % lib), "a") as fh:
+                fh.write('%s() { echo "%s $*" >> "$ROOT/ran"; }\n' % (call, says))
+        with open(os.path.join(self.root, "api_key.txt"), "w") as fh:
+            fh.write("kept")
+
+    def kiln(self, *args):
+        return subprocess.run(["bash", os.path.join(self.root, "kiln.sh"), *args],
+                              env=dict(os.environ, HOME=self.tmp), cwd=self.tmp,
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=60)
+
+    def ran(self):
+        try:
+            with open(os.path.join(self.root, "ran")) as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def test_help_and_a_stray_argument_run_nothing(self):
+        # `kiln stop --help` once stopped the server.
+        for verb in ("stop", "status", "setup", "update", "hardware", "bench",
+                     "quality", "clean", "start", "rm", "default", "slots", "path",
+                     "key", "key rotate"):
+            with self.subTest(verb):
+                r = self.kiln(*verb.split() + ["--help"])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertRegex(r.stdout, r"(?s)Usage:\n   %s\b" % verb.split()[0])
+        for args in ("stop now", "status x", "setup x", "update --yes", "hardware x",
+                     "bench foo", "quality foo", "clean foo"):
+            with self.subTest(args):
+                r = self.kiln(*args.split())
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("kiln %s takes no argument, and got '%s'"
+                              % tuple(args.split()), r.stderr)
+        self.assertEqual(self.ran(), [])
+        with open(os.path.join(self.root, "api_key.txt")) as fh:
+            self.assertEqual(fh.read(), "kept")
+        self.assertEqual(self.kiln("stop").returncode, 0)
+        self.assertEqual(self.ran(), ["stop server %d" % self.port,
+                                      "stop tunnel %d" % self.port, "hooks stop"])
+
+    def test_get_takes_one_model(self):
+        r = self.kiln("get", "9b", "4b")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("takes one variant, and got '9b' and '4b'", r.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_bench_and_quality_reach_the_sweep(self):
+        for verb in ("bench", "quality"):
+            self.assertEqual(self.kiln(verb).returncode, 0)
+        self.assertEqual(self.ran(), ["sweep.sh bench", "sweep.sh quality"])
+
+    def test_a_folder_it_cannot_enter_ends_it(self):
+        with open(os.path.join(self.root, "kiln.sh")) as fh:
+            text = fh.read()
+        self.assertRegex(text, r'\ncd "\$ROOT" \|\| exit')
+
+
+@unittest.skipIf(sys.platform == "win32", "lib_select.sh is the Unix half")
+class EmptyFiles(Sandbox):
+    """A 0-byte file has a model's name and cannot be loaded."""
+
+    def select(self, files, **env):
+        os.makedirs(os.path.join(self.tmp, "models"), exist_ok=True)
+        for name, text in files.items():
+            with open(os.path.join(self.tmp, "models", name), "w") as fh:
+                fh.write(text)
+        env = dict({"PATH": os.environ["PATH"], "HOME": self.tmp, "V_PREFIX": "m",
+                    "V_ID": "9b", "V_LABEL": "test", "V_QUANTS": "Q8 Q6 Q4",
+                    "V_MTP_FILES": "mtp-a.gguf mtp-b.gguf", "V_MMPROJ_FILES": "vis.gguf"},
+                   **env)
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1" >/dev/null; '
+                            'echo "$QUANT|$MODEL_EMPTY|$MTP|$MMPROJ"', "-", SELECT],
+                           cwd=self.tmp, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_the_next_quant_head_and_projector_are_taken(self):
+        self.assertEqual(self.select({"m-Q8.gguf": "", "m-Q6.gguf": "x", "mtp-a.gguf": "",
+                                      "mtp-b.gguf": "x", "vis.gguf": ""}),
+                         "Q6||./models/mtp-b.gguf|")
+
+    def test_one_empty_part_counts(self):
+        parts = {"m-Q8-00001-of-00002.gguf": "x", "m-Q8-00002-of-00002.gguf": "",
+                 "m-Q4-00001-of-00002.gguf": "x", "m-Q4-00002-of-00002.gguf": "x"}
+        split = {"V_SPLIT": "-00001-of-00002"}
+        self.assertEqual(self.select(parts, **split), "Q4|||")
+        # The one asked for by name is not swapped for another.
+        self.assertEqual(self.select(parts, QUANT="Q8", **split), "Q8|1||")
+
+    def test_only_an_empty_one(self):
+        self.assertEqual(self.select({"m-Q6.gguf": ""}), "Q6|1||")
 
 
 @unittest.skipIf(sys.platform == "win32", "the probe runs under bash")
@@ -468,7 +1080,8 @@ class MtpProbe(Sandbox):
             fh.write(help_text)
         binary = self.script("bin", 'cat "%s"' % os.path.join(self.tmp, "help.txt"))
         os.makedirs(os.path.join(self.tmp, "models"))
-        open(os.path.join(self.tmp, "models", "mtp.gguf"), "w").close()
+        with open(os.path.join(self.tmp, "models", "mtp.gguf"), "w") as fh:
+            fh.write("GGUF")
         env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
                     "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
                     "V_QUANTS": "", "V_MTP_FILES": "mtp.gguf",
@@ -487,6 +1100,42 @@ class MtpProbe(Sandbox):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("MTP speculative decoding: enabled", r.stdout)
         self.assertIn("--spec-type draft-mtp", r.stdout)
+        self.assertIn("  MTP     : mtp.gguf\n", r.stdout)
+
+    # Muse Glimmer's draft model: a DFlash-2 drafter, in the MTP slot.
+    DFLASH = {"V_SPEC_N": "15", "V_SPEC_TYPE": "draft-dflash2",
+              "V_DRAFT_NAME": "DFlash"}
+
+    def test_a_dflash_drafter_runs_as_its_own_spec_type(self):
+        r = self.probe(self.MTP_HELP + "  --spec-type {draft-mtp,draft-dflash,"
+                       "draft-dflash2}\n" + "  --flag  padding\n" * 4000,
+                       **self.DFLASH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--spec-type draft-dflash2 --spec-draft-model "
+                      "./models/mtp.gguf --spec-draft-ngl 99 "
+                      "--spec-draft-n-max 15", r.stdout.splitlines()[-1])
+        self.assertIn("DFlash speculative decoding: enabled\n", r.stdout)
+        self.assertIn("  DFlash  : mtp.gguf\n", r.stdout)
+        self.assertNotIn("MTP", r.stdout)
+
+    def test_a_build_without_that_spec_type_leaves_the_drafter_off(self):
+        # It is probed for by its own name: draft-mtp alone is not enough,
+        # and nor is the older draft-dflash.
+        r = self.probe(self.MTP_HELP + "  --spec-type {draft-mtp,draft-dflash}\n",
+                       **self.DFLASH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("DFlash speculative decoding: unavailable (this "
+                      "llama.cpp has no draft-dflash2)", r.stdout)
+        self.assertNotIn("--spec-type", r.stdout.splitlines()[-1])
+
+    def test_no_mtp_turns_a_dflash_drafter_off_too(self):
+        r = self.probe(self.MTP_HELP + "  draft-dflash2\n", KILN_NO_MTP="1",
+                       **self.DFLASH)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("  DFlash  : none\n", r.stdout)
+        self.assertIn("DFlash speculative decoding: off (no DFlash drafter "
+                      "for this build)", r.stdout)
+        self.assertNotIn("--spec-type", r.stdout.splitlines()[-1])
 
     SAMPLED = {"V_SPEC_N": "3", "V_SPEC_SAMPLING": "probabilistic",
                "V_SPEC_SAMPLING_N": "4"}
@@ -521,6 +1170,137 @@ class MtpProbe(Sandbox):
         r = self.probe("usage: llama-server [options]\n" + "  --flag  padding\n" * 4000)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("MTP speculative decoding: unavailable", r.stdout)
+
+    # kiln slots: kiln_slot_args, and the rows it reads.
+    SLOT_HELP = ("usage: llama-server [options]\n"
+                 "-kvu,  --kv-unified, -no-kvu, --no-kv-unified\n"
+                 "-cram, --cache-ram N   set the maximum cache size in MiB\n"
+                 + "  --flag  padding\n" * 4000)
+
+    def slot_args(self, help_text, set_vars="", **env):
+        """(what kiln_slot_args says, SLOT_ARGS) for a build with that
+        help, with set_vars run after lib_select.sh has been read."""
+        with open(os.path.join(self.tmp, "help.txt"), "w") as fh:
+            fh.write(help_text)
+        binary = self.script("bin", 'cat "%s"' % os.path.join(self.tmp, "help.txt"))
+        env = dict({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": self.tmp,
+                    "V_PREFIX": "model", "V_ID": "base", "V_LABEL": "test",
+                    "V_QUANTS": "", "V_MTP_FILES": "", "V_MMPROJ_FILES": ""}, **env)
+        cmd = ('set -euo pipefail; . "$1" >/dev/null; %s kiln_slot_args "$2"; '
+               'printf "%%s\\n" "${SLOT_ARGS[*]}" "${FIT_ARGS[*]}"' % set_vars)
+        r = subprocess.run(["bash", "-c", cmd, "-", SELECT, binary], cwd=self.tmp,
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        return lines[:-2], lines[-2], lines[-1]
+
+    def test_one_slot_unless_kiln_slots_says_more(self):
+        self.assertEqual(self.slot_args(self.SLOT_HELP),
+                         ([], "--parallel 1", "--fit on"))
+        # No help is read for it: a build that cannot print one starts.
+        self.assertEqual(self.slot_args("", "SLOTS=1;")[1], "--parallel 1")
+
+    def test_more_slots_share_the_one_window(self):
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=4; SLOTS_SUGGESTED=4; CTX=225280; "
+                            "SESSION_CTX=126976;")
+        self.assertEqual(args, "--parallel 4 --kv-unified "
+                               "--slot-prompt-similarity 0.5")
+        self.assertEqual(said, ["Slots: 4, sharing one window (a client is "
+                                "told 124K)"])
+        # --fit on: llama.cpp sizes the window, and kiln has no figure.
+        said, args, _ = self.slot_args(self.SLOT_HELP, "SLOTS=2;")
+        self.assertEqual((said, args), (
+            ["Slots: 2, sharing one window"],
+            "--parallel 2 --kv-unified --slot-prompt-similarity 0.5"))
+
+    def test_a_build_that_cannot_share_the_window_starts_with_one(self):
+        # Plain --parallel N would cut the window into N parts.
+        said, args, _ = self.slot_args(
+            "usage: llama-server [options]\n  --parallel N\n", "SLOTS=4;")
+        self.assertEqual(args, "--parallel 1")
+        self.assertEqual(said, [
+            "[WARN] this llama.cpp cannot share one window between slots",
+            "       (no --kv-unified), so the server starts with one.",
+            "       For the newest build: kiln update"])
+
+    def test_more_slots_than_the_window_has_room_for_are_said(self):
+        # KILN_SLOTS=4, which a start takes as it is.
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=4; SLOTS_SET=4; SLOTS_SUGGESTED=1; "
+                            "CTX=114688; SESSION_CTX=57344;")
+        self.assertEqual(args.split()[:2], ["--parallel", "4"])
+        self.assertEqual(said, [
+            "Slots: 4, sharing one window (a client is told 56K)",
+            "[note] kiln suggests 1 for a 112K window."])
+
+    def test_fewer_slots_than_were_wanted_say_why(self):
+        # kiln slots 4, and a window with room for two, or for one.
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=2; SLOTS_SET=4; SLOTS_SUGGESTED=2; "
+                            "CTX=155648; SESSION_CTX=122880;")
+        self.assertEqual(args.split()[:2], ["--parallel", "2"])
+        self.assertEqual(said, [
+            "Slots: 2, sharing one window (a client is told 120K)",
+            "Slots: 2 of the 4 wanted: this 152K window has room for 2"])
+        said, args, _ = self.slot_args(
+            self.SLOT_HELP, "SLOTS=1; SLOTS_SET=4; CTX=114688;")
+        self.assertEqual((said, args), (
+            ["Slots: 1 of the 4 wanted: this 112K window has room for 1"], "--parallel 1"))
+        # No card to size a window for: llama.cpp sizes it.
+        said, args, _ = self.slot_args(self.SLOT_HELP,
+                                       "SLOTS=1; SLOTS_SET=4; CTX=0;")
+        self.assertEqual((said, args), (
+            ["Slots: 1 of the 4 wanted: kiln could not size this window"], "--parallel 1"))
+        # A build that cannot share says that, and not this as well.
+        said, _, _ = self.slot_args("usage: llama-server\n",
+                                    "SLOTS=2; SLOTS_SET=4; CTX=155648;")
+        self.assertEqual(len(said), 3)
+        self.assertIn("[WARN]", said[0])
+
+    def test_the_ram_cache_is_passed_where_the_build_takes_it(self):
+        for slots, lead in ((1, "--parallel 1"),
+                            (4, "--parallel 4 --kv-unified "
+                                "--slot-prompt-similarity 0.5")):
+            with self.subTest(slots=slots):
+                _, args, _ = self.slot_args(
+                    self.SLOT_HELP, "SLOTS=%d; CACHE_RAM=24576;" % slots)
+                self.assertEqual(args, lead + " --cache-ram 24576")
+        _, args, _ = self.slot_args("usage: llama-server [options]\n",
+                                    "CACHE_RAM=24576;")
+        self.assertEqual(args, "--parallel 1")
+
+    def test_a_start_reads_its_slots_from_the_sizing(self):
+        # The whole of it: kiln slots (here, for one start), the card,
+        # hardware --size-model, lib_select.sh, kiln_slot_args.
+        os.makedirs(os.path.join(self.tmp, "models"))
+        split = "-00001-of-00003"
+        sizes = {"-00001-of-00003": 10948032, "-00002-of-00003": 27989660224,
+                 "-00003-of-00003": 4897230240}
+        for part, size in sizes.items():
+            with open(os.path.join(self.tmp, "models", "Qwen4-35B-A3B-Q4_K"
+                                   + part + ".gguf"), "wb") as fh:
+                fh.truncate(size)
+        smi = self.script("nvidia-smi", "echo '32607, NVIDIA GeForce RTX 5090'",
+                          exe="nvidia-smi")
+        env = {"PATH": os.path.dirname(smi) + os.pathsep
+                       + os.environ.get("PATH", "/usr/bin:/bin"),
+               "V_PREFIX": "Qwen4-35B-A3B", "V_ID": "qwen4-35b",
+               "V_QUANTS": "Q4_K", "V_SPLIT": split, "KILN_BACKEND": "cuda",
+               "KILN_CACHE_RAM": "24576"}
+        _, one, fit_one = self.slot_args(self.SLOT_HELP, KILN_SLOTS="1", **env)
+        said, four, fit_four = self.slot_args(self.SLOT_HELP, KILN_SLOTS="4",
+                                              **env)
+        self.assertEqual(one, "--parallel 1 --cache-ram 24576")
+        self.assertEqual(four, "--parallel 4 --kv-unified "
+                               "--slot-prompt-similarity 0.5 --cache-ram 24576")
+        whole, ctx = int(fit_one.split()[1]), int(fit_four.split()[1])
+        self.assertEqual((fit_one.split()[0], fit_four.split()[0]),
+                         ("--ctx-size", "--ctx-size"))
+        # Each slot past the first takes a little off the card.
+        self.assertTrue(whole - 32768 < ctx < whole, (whole, ctx))
+        self.assertEqual(said, ["Slots: 4, sharing one window (a client is "
+                                "told %dK)" % ((ctx - 3 * 32768) // 1024)])
 
     def test_missing_weights_name_a_quant_the_family_has(self):
         # Inkling has no UD-Q5_K_XL, so the "not found" path must not
@@ -584,16 +1364,6 @@ class MtpProbe(Sandbox):
         self.assertNotIn(warn, self.select(V_PREFIX="Inkling-2-Mini",
                                            V_ID="inkling-mini", V_UNCENSORED="0"))
 
-    def test_slurm_passes_one_ubatch(self):
-        # llama.cpp warns when --ubatch-size comes twice, and lib_select.sh
-        # adds the family's own (Inkling off NVIDIA: 256).
-        with open(os.path.join(ROOT, "scripts", "unix", "slurm-llama.sh"), encoding="utf-8") as fh:
-            text = fh.read()
-        code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
-        self.assertEqual(sum(l.count("--ubatch-size") for l in code), 1)
-        self.assertIn("UBATCH_ARGS=(--ubatch-size 1024)", text)
-        self.assertIn('if [ -n "${V_UBATCH:-}" ]; then', text)
-
 
 @unittest.skipIf(sys.platform == "win32", "kiln.sh is the Unix front door")
 class StatusBoard(unittest.TestCase):
@@ -605,9 +1375,11 @@ class StatusBoard(unittest.TestCase):
         root = tmp.name
         shutil.copy(os.path.join(ROOT, "kiln.sh"), root)
         shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(root, "scripts"))
+        shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(root, "kiln"))
         os.makedirs(os.path.join(root, "models"))
         for f in files:
-            open(os.path.join(root, "models", f), "w").close()
+            with open(os.path.join(root, "models", f), "wb") as fh:
+                fh.write(b"GGUF")
         # No network: the board's update check is the only thing that asks.
         env = dict(os.environ, HOME=root, KILN_NO_UPDATE_CHECK="1")
         r = subprocess.run(["bash", os.path.join(root, "kiln.sh"), "status"],

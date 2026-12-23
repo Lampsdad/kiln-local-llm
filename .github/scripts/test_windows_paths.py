@@ -25,10 +25,10 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WIN = os.path.join(ROOT, "scripts", "windows")
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import download  # noqa: E402
-import hardware  # noqa: E402
+from kiln.core import download  # noqa: E402
+from kiln.core import hardware  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
 

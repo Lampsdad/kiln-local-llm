@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/selfupdate.py, the `kiln self-update` backend.
+"""Tests for kiln/features/selfupdate.py, the `kiln self-update` backend.
 
 It rewrites the user's checkout, so the refusals are what is worth
 pinning down: never discard a local edit, never drop a local commit,
@@ -22,9 +22,9 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-import selfupdate  # noqa: E402
+from kiln.features import selfupdate  # noqa: E402
 
 
 def sh(cwd, *args):

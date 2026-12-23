@@ -17,13 +17,13 @@ The defaults in this repo were developed and validated on:
 | OS | Windows 11 Home |
 
 `scripts/windows/start.bat` no longer hardcodes any of this — it reads
-VRAM and physical core count via `scripts/hardware.py` at launch. The numbers
-above are what the hand-loaded 131K context figure was measured against
-(see the formula note below — the probe computes 112K / 114688).
+VRAM and physical core count via `kiln/core/hardware.py` at launch. The
+numbers above are what the hand-loaded 131K context figure was measured
+against (see the formula note below — the probe computes 112K / 114688).
 
 ## Context-sizing formula
 
-`scripts/hardware.py` computes, for the 27B:
+`kiln/core/hardware.py` computes, for the 27B:
 
 ```
 free = VRAM - 1536 (driver) - weights - MTP - mmproj
@@ -46,11 +46,18 @@ probe still lands on 114688 for this card.
 `34,816 bytes/token` is `16 cached layers × 4 KV heads × 256 head-dim × 2
 (K+V) = 32,768 elements`, at q8_0's 34 bytes per 32-element block.
 
+**Why the bar is 96K** (`KILN_MIN_CTX`). It is the value that reproduces
+the setup chosen by hand on the 32 GB card: `UD-Q5_K_XL` with the q8_0
+MTP head and vision, at 112K. At 64K, `UD-Q6_K_XL` wins with the small
+head, no vision and 64K: a better model that is worse at the job. At
+128K nothing of the 27B fits 32 GB.
+
 ## Model variants
 
-`MODELS` in `scripts/hardware.py` is the only place that knows what a
-build *is*: repo, filename prefix, Cursor alias, quant ladder, MTP head,
-vision projector, sampling, draft length and minimum llama.cpp build.
+`MODELS` in `kiln/core/hardware.py` is the only place that knows what a
+build *is*: repo, filename prefix, Cursor alias, quant ladder, MTP head
+(or another kind of draft model), vision projector, sampling, draft
+length and minimum llama.cpp build.
 `lib_variants.bat` / `lib_variants.sh` read it and hand the fields to the
 download, start and launch scripts, which are otherwise variant-blind.
 Their hardcoded base/ablit copy is only the no-Python fallback.
@@ -106,7 +113,7 @@ calls, vision, a 106K-token needle and a concurrency soak passed. The
 abliterated build was not measured with it and keeps the defaults; so
 do other backends.
 
-**The byte sizes** in `scripts/hardware.py` are the actual sizes from
+**The byte sizes** in `kiln/core/hardware.py` are the actual sizes from
 the Hugging Face file listings, read 2026-09-04 for Qwen, 2026-10-14
 for Gemma 4, 2026-11-20 for Inkling 2 Mini and 2026-11-23 for its
 abliterated build. They feed the download menu, the free-space check and every
@@ -232,8 +239,9 @@ prefill speed against the 96K bar on 32 GB: 512 leaves 80K, 384 leaves
 1,272 t/s at 256 / 384 / 512. The cross-check was `kiln start` at the
 144K the formula allows, with the BF16 projector. The whole card sat at
 29,367 of 32,607 MiB, desktop included, and 29,895 after a 123K-token
-prompt. Only IQ4_NL was loaded. The Q8_0 numbers are the same
-arithmetic.
+prompt. Only IQ4_NL was loaded: 16,330 MiB of its 16,811 MiB file went
+to the GPU, and nvidia-smi showed 350 to 600 MiB more than llama.cpp's
+own total. The Q8_0 numbers are the same arithmetic.
 
 Gemma's flash-attention scratch (one global layer's K and V at f16) is
 not counted, because none showed up. Fitting the grid to compute =
@@ -467,6 +475,94 @@ Lookups by `prefix-quant.gguf` are exact, and `family_of` tries the
 longest prefix first. A wildcard does not: `kiln.sh`'s status board
 skips the abliterated files in the stock row, and `kiln.bat` probes both
 builds. `test_server.py` and `test_windows_cli.py` check each board.
+
+## Muse Glimmer 1.5
+
+**Why opt-in.** As for Gemma and Inkling: nothing here has measured its
+coding against Qwen4 or Qwen3.8-27B, and it was added the day it came
+out (2026-12-18), on the llama.cpp build cut that day.
+
+**Why Meta's own repo.** The model was trained for 4 bits, and
+`meta-models/Muse-Glimmer-1.5-30B-GGUF` stores those trained weights as
+`Q4_K` without requantizing them, with the projector and the drafter
+trained beside them. ggml-org has BF16, `Q8_0` and a `Q4_K_M` made from
+BF16 (19.2 GB), unsloth's `UD-Q4_K_XL` is Meta's file under another
+name, and bartowski has an imatrix ladder without the trained 4-bit
+weights. A family in `MODELS` is one repo, so `Q8_0` for 48 GB cards
+would need a second family, or a registry that takes a repo per quant.
+
+**The drafter sits in the MTP slot.** `mtp_heads` is the registry's one
+slot for a draft model, so the DFlash drafter is listed there:
+`kiln get` fetches it, `--no-mtp` turns it off and the sizing counts it,
+with no second code path. Two fields say what differs: `spec_type`
+(`draft-dflash2`, which the start scripts probe `--help` for and pass as
+`--spec-type`) and `draft_name` (`DFlash`, used where the scripts and
+the app would say MTP). The variables and flags keep their MTP names.
+`draft-dflash` loads the same file and ran the same within noise; the
+file calls itself a DFlash2 drafter, so kiln asks for that.
+
+**Sizing.** 13 of the 52 layers are global, 2 KV heads of 128, so the
+cache is 7,072 B a token at q8_0, and measured exactly that. The
+compute buffer grows by 3,072 B a token at ubatch 1024, which the
+family pins (it was not measured at another). The token embedding
+(202,048 x 6,656 at `Q4_K`, 721 MiB) stays in system RAM. On the 5090
+at b13489 (CUDA 13.5, WSL), ubatch 1024, q8_0 cache, MiB:
+
+| Context | Extras | Weights | Global KV | Window KV | Compute | nvidia-smi delta |
+|---|---|---|---|---|---|---|
+| 65,536 | — | 14,226 | 442 | 62 | 446 | 15,747 |
+| 262,144 | — | 14,226 | 1,768 | 62 | 884 | 17,511 |
+| 1,048,576 | — | 14,226 | 7,072 | 62 | 3,188 | 25,119 |
+| 65,536 | drafter + vision | +1,784 | 442 | 62 + 60 | 932 | 20,449 |
+| 262,144 | drafter + vision | +1,784 | 1,768 | 62 + 60 | 932 | 21,767 |
+| 1,048,576 | drafter + vision | +1,784 | 7,072 | 62 + 60 | 3,188 | 29,337 |
+
+The compute buffer is 116 MiB + 3,072 B a token from 262K up; at 65K
+something else sets its floor. The drafter reads the target's hidden
+states and keeps only its own 5 layers' window, 60 MiB in f16. It shares
+the target's compute buffer (#34202) and raises its floor to 932 MiB,
+under what the target takes from about 280K on, so `draft_ctx_bytes` is
+0. With the projector too (its 1,587 MiB file and a 262 MiB compute
+buffer), a load came to about 520 MiB more than those parts, at every
+context, which the slack in `COMPUTE_BUF_MIB` covers.
+
+The 960K plan (983,040) with both loaded at a 28,706 MiB delta, 29,980
+for the whole card, and sat at 30,444 after a 239K-token prompt. Tool
+calls (one, two in a turn, and `tool_choice` required) and vision passed
+on it. Through `kiln start` the card read 30,738 MiB after a 921K-token
+prompt (read at 1,514 t/s), with the desktop's 1.6 to 1.9 GB in that.
+Both prompts had a password hidden in them, which it found. 24 GB gets
+268K by the same arithmetic, which was not loaded.
+
+**Speed.** On a write-this-function prompt, 1,500 tokens out, three runs
+each: 85.6 to 85.8 t/s without the drafter, 170 to 186 with it, and 165
+to 186 at the 960K plan. A tool-call turn ran 213 to 448 t/s. The
+drafter writes blocks of 16, hence n-max 15, Meta's setting. About 3.3
+of each block's 15 tokens are kept on code, which the log reports as a
+draft acceptance of 15%: for this drafter that is normal. Prefill ran
+4,213 t/s on a 48K prompt and 2,690 over the 239K one.
+
+**Minimum build.** b13489 is the release cut at the merge of #35153,
+which added this model's projector. The language model alone loads on
+older builds, as Muse Glimmer 1.0 does; nothing here was run on one.
+
+**A projector of any precision outranks none.** The planner scored a
+projector by its precision's name and knew only `f16`, `bf16` and
+`q8_0`. Glimmer's is `q4_1`, so it scored as no projector, and a 32 GB
+card dropped vision for 40K more context. Any projector now scores
+above none.
+
+**Thinking levels.** The template takes `reasoning_effort` as `low`,
+`medium`, `high` or `xhigh` and raises on anything else, so llama-server
+answers 400 to `minimal` and `max`. It accepts `none`, and the model
+still thinks; `enable_thinking` is not read at all. `effort_levels` in
+the registry lists the four, and `kiln pi` offers exactly those. What
+Cursor sends is unknown, as for Qwen4.
+
+**Not done.** Sampled drafts (`--spec-draft-sampling`) were not tried.
+Nothing was measured off CUDA. #35154 (`--cache-type-k-swa`, a separate
+cache type for the sliding-window layers) was still open and is not
+passed.
 
 ## Qwen4-35B-A3B
 
@@ -765,9 +861,232 @@ seed, thinking off. Stock declined one (lock picking); the abliterated
 build declined none. The publisher's refusal and MMLU numbers above are
 not redone here.
 
-## Published BF16 quality references
+## Slots and the RAM cache
 
-The two JSON files ending in `-bf16.json` under `scripts/fidelity/`
+**What changed.** `kiln start` passed `--parallel 1` and nothing about
+the RAM cache. It now passes `--cache-ram`, sized from system RAM, on
+every start, and `kiln slots N` (opt-in) passes
+`--parallel N --kv-unified --slot-prompt-similarity 0.5`. All of it was
+measured on 2026-12-19 on the reference machine at b13494, in WSL2
+(52 GB of RAM), with `llama-server` started directly on its own port
+with the flags `kiln start` passes: Muse Glimmer 1.5 30B (`Q4_K`,
+DFlash, a 960K window) and Qwen4-35B-A3B (`Q4_K`, MTP, 228K).
+
+**The workload.** A main conversation (100K tokens for Glimmer, 70K
+for Qwen4) hands work to K subagents at once and waits. Each subagent
+has 12K tokens of its own and takes five turns of at most 256 tokens,
+one of them a tool call. Then the main conversation goes on. The time
+is from the hand-off to the main conversation's next first token. The
+judge figure is a request of the judge's own shape (about 1K tokens,
+`reasoning_effort` low), sent while two subagents write, and beside it
+how long the main conversation then waited for its first token. After
+every run each conversation is asked for a passphrase hidden in its
+own context and for one fixed tool call, which is how the multi-slot
+bugs llama.cpp has had would show.
+
+**The comparison.** Three rounds with nothing else on the machine, the
+arms taken in turn inside each round, `--cache-ram 22006` (what kiln
+asks for on this machine) unless the arm says 8 GiB. Median of the
+three, with the range; the slowest answer is the slowest of all
+rounds.
+
+| | Glimmer, one slot, 8 GiB cache (n=3) | Glimmer, one slot (n=3) | Glimmer, four slots (n=3) | Qwen4, one slot (n=3) | Qwen4, four slots (n=3) |
+|---|---:|---:|---:|---:|---:|
+| 1 subagent, s | 15.8 (15.5 to 17.9) | 16.1 (15.7 to 18.4) | 17.1 (15.7 to 17.4) | 15.4 (14.5 to 18.5) | 13.3 (11.9 to 15.2) |
+| 2 subagents, s | 30.3 (27.9 to 31.8) | 28.9 (28.5 to 30.3) | 26.0 (24.8 to 27.2) | 25.1 (23.1 to 26.2) | 20.4 (19.0 to 21.9) |
+| 3 subagents, s | 43.1 (42.2 to 45.0) | 47.7 (42.8 to 53.5) | 33.6 (32.8 to 34.9) | 39.3 (36.0 to 44.9) | 40.8 (29.7 to 41.4) |
+| 4 subagents, s | 83.2 (81.5 to 87.1) | 61.0 (58.4 to 67.9) | 44.2 (42.8 to 64.3) | 50.1 (42.7 to 56.9) | 38.2 (38.0 to 40.1) |
+| of that, the main conversation coming back, s | 27.7 (27.5 to 29.1) | 1.2 (1.1 to 2.8) | 1.5 (1.2 to 1.6) | 1.0 (0.9 to 1.4) | 2.4 (1.4 to 3.0) |
+| judge, server idle, s | 1.0 (1.0 to 1.1) | 1.1 (1.0 to 1.2) | 1.0 (0.9 to 1.0) | 1.3 (1.2 to 1.3) | 1.3 (1.1 to 1.9) |
+| judge beside 2 subagents, s | 6.2 (6.0 to 6.4) | 6.0 (5.3 to 6.4) | 2.2 (2.1 to 2.4) | 6.0 (5.2 to 6.1) | 2.8 (2.0 to 3.6) |
+| its slowest answer in all rounds, s | 7.3 | 7.0 | 5.8 | 8.7 | 5.0 |
+| main's first token beside them, s | 5.8 (5.4 to 6.0) | 5.6 (5.5 to 6.1) | 1.4 (1.4 to 1.5) | 5.2 (4.4 to 5.4) | 1.1 (0.9 to 1.1) |
+| card in use once loaded, MiB | 30,456 (30,391 to 30,595) | 30,415 (30,321 to 30,490) | 30,691 (30,559 to 30,776) | 28,800 (28,642 to 28,936) | 29,005 (28,905 to 29,179) |
+| server's RAM at the end, MiB | 12,098 (11,850 to 12,101) | 25,498 (25,347 to 25,761) | 27,273 (27,181 to 27,326) | 26,814 (25,446 to 27,364) | 29,801 (26,980 to 30,516) |
+
+Four subagents took 0.72 (Glimmer) and 0.76 (Qwen4) of the time on
+four slots that they took on one, both with the larger cache. With two
+the figures were 0.90 and 0.81. With three, Glimmer took 0.70 and
+Qwen4 no less: its rounds ran 30 to 41 s on four slots and 36 to 45 s
+on one. The slot lines in Qwen4's logs show no subagent sent to
+another's slot and nothing read again from its start; the slow rounds
+began the three first reads 3 s apart, and moved three turns to
+another slot after llama.cpp had put their slot's conversation away in
+RAM between turns (`--cache-idle-slots`). With one subagent the ranges
+overlap. The larger gain is beside the subagents: a short request was
+answered in a third of the time and the main conversation's next reply
+began in a quarter of it.
+
+
+**`--cache-ram` matters, with one slot or several.** A conversation
+that is not in a slot is kept in system RAM (the server log calls it
+the prompt cache), and when that is full the oldest goes first: the
+main conversation, while its subagents work. llama.cpp's own limit is
+8192 MiB. In the comparison above, Glimmer's 100K main conversation
+and four subagents did not fit in it: the main conversation was
+dropped and read again, 28 s of an 83 s run, where with 22006 MiB it
+came back in 1.2 s and the run took 61 s, on one slot both times. In
+single runs with a 380K-token Glimmer conversation (4.4 GB of cache,
+and about 2 GB for each subagent, most of that context checkpoints),
+reading it again took 151 s of a 211 s run on one slot, and two shared
+slots did no better (203 s). With `--cache-ram 24576` the same run
+took 62 s on one slot and 53 s on four. kiln asks for half of system
+RAM less 4 GiB, 24576 at most, and nothing where that is not above
+llama.cpp's own (24 GB of RAM and under). More than 24576 was not
+tried. Not on macOS, where the weights live in the same memory, and
+not when kiln could not size the window for a card, which is where
+layers may be in system RAM too.
+
+**What the larger cache costs** is system RAM, and the cache fills in
+ordinary use: each clean run above ended with the server holding 12 GB
+at llama.cpp's limit, and 25 to 27 GB (Glimmer) and 25 to 31 GB (Qwen4)
+at 22006 MiB, after six minutes. That is more than the limit: the
+server's own 2 to 4 GB once loaded, and for Qwen4 up to 6 GB on top,
+which is likely the conversations held in their slots and is not
+measured apart. Restarting the server gives it back. At llama.cpp's
+limit it ended the day's subagent runs at 17 GB at most. On a
+32 GB machine kiln asks for 12288 MiB, 4 GiB more than llama.cpp's
+own, so there the server would hold up to about 21 GB.
+`KILN_CACHE_RAM=0` keeps llama.cpp's.
+
+**Why shared (`--kv-unified`) and not split.** A plain `--parallel N`
+cuts the window into N parts, so four slots would leave Qwen4 57K
+each. With `--kv-unified` the slots share the one window and a
+conversation that runs alone has all of it. The server's log line is
+`n_slots = 4, n_ctx_slot = 983040, kv_unified = 'true'`, and `/props`
+reports `total_slots` and the whole window. `/props` does not say
+whether the cache is shared, so for a server kiln did not start, with
+a plain `--parallel N`, the window it reports is one slot's.
+
+**What a slot costs.** Four shared slots loaded 205 MiB (Qwen4) and
+276 MiB (Glimmer) over one, medians of three, so 70 to 90 MiB each.
+kiln takes 96 MiB off the card for each slot past the first before it
+sizes the window: with four, Glimmer's 960K becomes 936K and Qwen4's
+228K becomes 220K.
+The runs here used the one-slot window for every arm, which is the
+harder case for the card.
+
+**Why a client is told less.** All conversations share the window, so
+a main conversation that fills it leaves the subagents none. kiln
+tells clients the window less 32K for each other slot: 840K of
+Glimmer's 936K with four slots, 124K of Qwen4's 220K. The 32K comes
+from the subagent conversations in the OpenCode sessions looked at,
+which were 12K to 25K tokens.
+
+**Why the window sets the number.** More in the slots than the window
+holds makes llama.cpp stop a request and read it again later. A 145K
+main conversation and four subagents of 25K in Qwen4's 228K window
+took 190 s on four shared slots, with seven such stops in the log, and
+98 s taking turns on one (single runs). So kiln counts 96K (`MIN_CTX`)
+for the main conversation and 32K for each other slot, and a window
+without the room starts with one slot whatever `kiln slots` holds.
+`KILN_SLOTS` is not held to that.
+
+**Why four at most.** Four is as far as this was measured, and it is
+what llama.cpp opens by itself with `--parallel -1`. One GPU writes
+for several conversations little faster in all than for one, so each
+slot adds less than the one before: in single runs before the
+comparison, four subagents took 45 s on two shared slots and 45 s on
+four (Glimmer), and 41 s and 33 s (Qwen4).
+
+**Flags tried and left out.** `--no-cache-idle-slots` keeps an idle
+slot's conversation in the slot where the default puts it away in RAM
+and clears the slot. It made Glimmer on two slots drop the main
+conversation (75 s against 45 s), made Qwen4 on four slower (56 s
+against 33 s) and changed nothing for Glimmer on four (42 s against
+45 s). Single runs; not passed. `--slot-prompt-similarity` is passed
+at 0.5 because of how llama.cpp picks a slot: the one whose
+conversation shares the most with the new prompt, if that is over the
+threshold as a part of the new prompt, and the one idle longest
+otherwise. At the default 0.10, a 12K-token subagent that begins with
+the main conversation's 2K system prompt is given the main
+conversation's slot. Reasoned from the rule, not measured apart.
+
+**Long replies.** With two subagents writing 2,048 tokens a turn, the
+run took 78 s on one slot and 66 s on four. The judge beside them
+answered in 35.9 s at the median on one slot (44.1 s at worst), which
+is past the 30 s the OpenCode plugin waits, so those tool calls become
+prompts. On four shared slots it answered in 1.9 s (3.4 s at worst).
+Single runs. This is why `kiln start` opens two slots while the judge
+is on, where the window has room for a second.
+
+**Two slots, as the judge now gets.** 2026-12-20, Muse Glimmer 1.5
+Q4_K, a 128K window, q8_0 cache, `--kv-unified`, no drafter: one reply
+of 2,048 tokens being written and, a second into it, one judge question
+the rules do not settle (a file write). Three rounds each. On one slot
+the judge answered in 24.2 to 24.5 s; on two, in 0.95 to 0.99 s.
+
+**The judge at the most subagents kiln suggests.** One run each, the
+judge asked eight times beside subagents writing short replies:
+
+| Slots, subagents writing | Glimmer: judge, slowest | Qwen4: judge, slowest |
+|---|---:|---:|
+| 1 slot, 2 (the comparison, median of 3) | 6.0 s, 7.0 s | 6.0 s, 8.7 s |
+| 2 slots, 1 | 1.7 s, 6.7 s | 2.6 s, 3.2 s |
+| 2 slots, 2 | 4.2 s, 6.1 s | 6.1 s, 8.3 s |
+| 4 slots, 2 (the comparison, median of 3) | 2.2 s, 5.8 s | 2.8 s, 5.0 s |
+| 4 slots, 3 | 2.7 s, 5.5 s | 4.2 s, 6.8 s |
+| 4 slots, 4 | 6.1 s, 10.8 s | 7.3 s, 14.7 s |
+
+With one subagent fewer than the slots, the judge's question finds the
+main conversation's slot free, which is waiting for its subagents, and
+is answered in 2 to 4 s. With as many subagents as slots it waits as
+it does on one slot, 4 to 7 s. Hence the subagents kiln suggests are
+the slots less one.
+
+**A separate judge model on the CPU** was tried for the same reason:
+it answered in 0.8 s whatever the GPU was doing, but the 4B model that
+could do it was right on 77% of the tuning set (see clients.md), so the
+judge stays the served model.
+
+**The answers.** In the day's 63 server runs, 523 conversations were
+asked for their passphrase and their tool call: 13 failed a check, 7
+of 233 on one slot and 6 of 290 on several. None said another
+conversation's passphrase, which is what a slot mix-up would look
+like. The failures were the model's own (a refusal, an answer with no
+tool call, an empty answer), on one slot and on several alike. The
+judge was asked 552 times beside them and never failed to answer.
+
+**What kiln suggests**, for the model it picks for each card and for
+the opt-in ones. Window, quant, slots; the subagents are the slots
+less one. Only Glimmer and Qwen4 on the 32 GB card were run; every
+other cell is the window and the rule above.
+
+| Model | 12 GB | 16 GB | 24 GB | 32 GB | 48 GB |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B | - | - | 24K `Q4_K` **1** | 228K `Q4_K` **4** | 276K `Q8_0` **4** |
+| Qwen4-35B-A3B abliterated | - | - | - | 208K `Q4_K_M` **4** | 268K `Q8_0` **4** |
+| Qwen3.8-27B | 12K `UD-IQ2_S` **1** | 100K `UD-IQ2_S` **1** | 104K `UD-IQ4_XS` **1** | 112K `UD-Q5_K_XL` **1** | 256K `UD-Q8_K_XL` **4** |
+| Qwen3.8-27B abliterated | 12K `UD-IQ2_S` **1** | 100K `UD-IQ2_S` **1** | 100K `UD-IQ4_XS` **1** | 116K `UD-Q5_K_XL` **1** | 256K `UD-Q8_K_XL` **4** |
+| Qwen3.8-9B distill | 112K `Q5_K_M` **1** | 168K `Q8_0` **3** | 256K `Q8_0` **4** | 256K `Q8_0` **4** | 256K `Q8_0` **4** |
+| Qwen3.8-4B distill | 212K `Q8_0` **4** | 256K `Q8_0` **4** | 256K `Q8_0` **4** | 256K `Q8_0` **4** | 256K `Q8_0` **4** |
+| Gemma 4 31B | - | 24K `UD-IQ2_M` **1** | 108K `UD-IQ3_XXS` **1** | 112K `UD-Q4_K_XL` **1** | 128K `UD-Q8_K_XL` **2** |
+| Gemma 4 26B-A4B | - | 128K `UD-Q2_K_XL` **2** | 100K `UD-Q4_K_XL` **1** | 176K `UD-Q6_K_XL` **3** | 256K `UD-Q8_K_XL` **4** |
+| Gemma 4 12B | 140K `IQ4_XS` **2** | 172K `UD-Q5_K_XL` **3** | 256K `UD-Q8_K_XL` **4** | 256K `UD-Q8_K_XL` **4** | 256K `UD-Q8_K_XL` **4** |
+| Gemma 4 E4B | 116K `UD-Q8_K_XL` **1** | 128K `UD-Q8_K_XL` **2** | 128K `UD-Q8_K_XL` **2** | 128K `UD-Q8_K_XL` **2** | 128K `UD-Q8_K_XL` **2** |
+| Inkling 2 Mini | - | - | 104K `IQ4_NL` **1** | 256K `IQ4_NL` **4** | 256K `Q8_0` **4** |
+| Inkling 2 Mini abliterated | - | - | 104K `IQ4_NL` **1** | 256K `IQ4_NL` **4** | 256K `Q8_0` **4** |
+| Muse Glimmer 1.5 30B | - | - | 268K `Q4_K` **4** | 960K `Q4_K` **4** | 1024K `Q4_K` **4** |
+
+**Why one slot is still the default.** What slots cost is window, and
+the window is what a single conversation uses: with four slots, Qwen4's
+main conversation is told 124K of its 228K. Cursor alone, or OpenCode
+without subagents, would lose that and gain nothing, since one
+conversation at a time ran no faster on four slots. The gain is at
+three or four subagents (about a quarter of the time) and for a short
+request beside them (two thirds of it). So kiln suggests a number for
+each model and leaves turning it on to `kiln slots`.
+
+**Not done.** Nothing off CUDA or off the 5090. No real OpenCode
+session with subagents on shared slots, only the harness. More than
+four subagents. More than 24576 MiB of cache. Windows, where the
+server is the same build but RAM is not WSL's. The 24 GB tier's
+Glimmer plan (268K, four slots) is the nearest to the pressure case
+above and has not been run.
+
+## Published BF16 fidelity references
+
+The two JSON files ending in `-bf16.json` under `kiln/features/fidelity_data/`
 contain short extracts of published captures. Each uses the first 321
 token IDs of one sequence. For sample index `i` from 0 to 127, the prefix
 length is `48 + floor(272 * i / 127)`. Prefix length `p` takes its
@@ -787,7 +1106,7 @@ tokenizes the bundled passage to the exact original IDs before scoring.
   It is one passage of plain code, which a model predicts more easily
   than prose, so expect scores here to run high. The same file scored
   92.2% against the Q8_0 reference below, on a mixed corpus.
-  [Pinned capture](https://huggingface.co/Grawnch/Qwen4-35B-A3B-BF16-Reference-Logits/tree/c4bd7c36b9722d6ab0cda670ded6ac3ba8dccb36) · [HumanEval license](../scripts/fidelity/LICENSE-HumanEval)
+  [Pinned capture](https://huggingface.co/Grawnch/Qwen4-35B-A3B-BF16-Reference-Logits/tree/c4bd7c36b9722d6ab0cda670ded6ac3ba8dccb36) · [HumanEval license](../kiln/features/fidelity_data/LICENSE-HumanEval)
 - **Qwen3.8-27B.** Malaiwah's stock BF16 reference, context 0024 from
   the Gutenberg edition of Jane Austen's *Pride and Prejudice* (including
   the prefatory material). Multiply the selected rows of
@@ -796,14 +1115,14 @@ tokenizes the bundled passage to the exact original IDs before scoring.
   the full vocabulary. The publisher measured 98.999% top-token agreement
   between reconstruction and live BF16 over six qualification contexts.
   The capture is Apache-2.0 and the passage is public domain in the US.
-  [Pinned capture](https://huggingface.co/datasets/malaiwah/qwen38-27b-fidelity-suite-v3/tree/73252e77e96bbf5596484e29dd8041f9f38c95f1) · [Project Gutenberg edition](https://www.gutenberg.org/ebooks/1342) · [Apache license](../scripts/fidelity/LICENSE-Apache-2.0)
+  [Pinned capture](https://huggingface.co/datasets/malaiwah/qwen38-27b-fidelity-suite-v3/tree/73252e77e96bbf5596484e29dd8041f9f38c95f1) · [Project Gutenberg edition](https://www.gutenberg.org/ebooks/1342) · [Apache license](../kiln/features/fidelity_data/LICENSE-Apache-2.0)
 
 Gemma 4 has no reference. The one published capture found,
 Phaedawg's for Gemma 4 26B-A4B IT, states no license (no license file,
 tag or statement on its card, checked 2026-12-10), so kiln does not
 ship an extract of it.
 
-## Qwen4 quality reference
+## Qwen4 fidelity reference
 
 Kiln recorded stock ggml-org Qwen4-35B-A3B Q8_0 with an f16 KV cache
 on 2026-12-10 using llama.cpp b13145 and an RTX 5090. The 49 GB GGUF
@@ -812,7 +1131,7 @@ with a microbatch of 512. The reference covers the stock and abliterated
 variants. Kiln retains these Q8_0 catalog measurements with their
 original label. New benchmark runs use the BF16 reference above.
 
-`scripts/fidelity/corpus.txt` contains 763 tokens of prose, Python and
+`kiln/features/fidelity_data/corpus.txt` contains 763 tokens of prose, Python and
 tool calls. At 128 evenly spaced prefixes, the reference stores the IDs
 and log probabilities of its ten most likely next tokens. Verification
 checks the running server's tokenization and requests its top 20 at the
@@ -831,7 +1150,7 @@ a GPU-resident setup took about 11 s to check.
 | Abliterated Q4_K_M with kiln's q8_0 KV cache | 92.2% | 0.0691 |
 
 To record another reference, start the intended model and run
-`python scripts/fidelity.py record --url URL --line LINE --label LABEL`.
+`python kiln/__main__.py fidelity record --url URL --line LINE --label LABEL`.
 Use `score` against the running comparison setup. The maintainer's
 `--save-file VARIANT QUANT --gguf PART ...` option records a baseline
 and combined weight size. The bundled reference contains token IDs,
@@ -900,17 +1219,8 @@ worth knowing:
 - `~/.cache/huggingface` holds ~180 GB from *other* research projects.
   `cleanup.bat` deliberately does not touch it.
 - The KL-divergence reference logits (`models/kld-base-qwen3.8.dat`)
-  produced by `kiln quality` (`quality.{bat,sh}`) are large. Delete them once you
+  produced by `kiln quality` are large. Delete them once you
   have settled on a quant.
-
-## Slurm
-
-`scripts/unix/slurm-llama.sh` hardcodes `${HOME}/research/Local-LLM-setup-for-cursor`
-as its working directory and requests `--gres=gpu:rtx5090:1` on the
-`debug` partition. Both are site-specific; edit them for your cluster.
-
-Do not start it while a manual `llama-server` is already running — they
-will double-book the GPU.
 
 ## Superseded
 

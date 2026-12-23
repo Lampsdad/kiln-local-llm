@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/gguf.py, which reads a model's tensors from the GGUF
+"""Tests for kiln/backends/gguf.py, which reads a model's tensors from the GGUF
 header for the benchmark's speed limit.
 
 What is worth pinning down is which bytes a token reads: every weight,
@@ -17,9 +17,10 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
+sys.dont_write_bytecode = True
 
-import gguf  # noqa: E402
+from kiln.backends import gguf  # noqa: E402
 
 
 def _str(s):

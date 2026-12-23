@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for scripts/control.py, which kiln tui and the benchmark use to
+"""Tests for kiln/core/control.py, which kiln tui and the benchmark use to
 read state and run kiln verbs.
 
 What is worth pinning down is what it will run: nothing outside the
@@ -11,6 +11,7 @@ would actually see go wrong.
 Hermetic: jobs run a Python one-liner rather than kiln.
 """
 import http.server
+import json
 import os
 import socket
 import sys
@@ -20,13 +21,24 @@ import time
 import unittest
 from unittest import mock
 
+from http_fixture import start_server
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
 # hardware.py sizes Inkling by backend, picked at import from nvidia-smi
 # on PATH. Pin it, as test_hardware.py does.
 os.environ["KILN_BACKEND"] = "cuda"
-import control  # noqa: E402
+# One slot, whatever `kiln slots` saved in this checkout: the windows
+# these tests expect are a whole one (config.slots).
+os.environ["KILN_SLOTS"] = "1"
+from kiln.core import control, features  # noqa: E402
+from kiln.features import cursor  # noqa: E402
+
+# The client features, in the registry's order (kiln/core/features.py).
+CLIENTS = ("opencode", "pi", "cursor")
+# slow_facts()'s feature_facts with Cursor found on this machine.
+CURSOR_HERE = {"cursor": {"here": True}}
 
 KEY = "0123456789abcdef0123456789abcdef"
 
@@ -59,7 +71,27 @@ class BuildArgs(unittest.TestCase):
                                             "variant": "base"}),
                          "Delete Qwen3.8-27B")
 
+    def test_the_other_names_to_delete_stay_off_the_command_line(self):
+        # cmd.exe would split a path with a space or an &; kiln rm
+        # reads them from its environment and checks each itself.
+        names = [os.path.abspath(os.path.join("scratch", "a b&c.gguf")),
+                 os.path.abspath("copy (1).gguf")]
+        self.ok({"action": "rm", "variant": "base", "links": names},
+                ["rm", "base", "--yes"], {"KILN_RM_LINKS": json.dumps(names)})
+        # Looked, and found none: kiln rm then only says what is left.
+        self.ok({"action": "rm", "variant": "base", "links": []},
+                ["rm", "base", "--yes"], {"KILN_RM_LINKS": "[]"})
+        for bad in ("/a/b", ["relative/a.gguf"], [1], ["/a\0b"],
+                    ["/a"] * 257):
+            self.bad({"action": "rm", "variant": "base", "links": bad})
+
     def test_start_options(self):
+        self.ok({"action": "switch", "variant": "base", "no_mtp": True,
+                 "quant": "UD-Q5_K_XL", "local": True},
+                ["switch", "base", "--no-mtp"],
+                {"QUANT": "UD-Q5_K_XL", "KILN_NO_TUNNEL": "1"})
+        self.bad({"action": "switch", "variant": "9b", "quant": "missing"})
+        self.bad({"action": "switch"})
         self.ok({"action": "start", "variant": "base", "no_mtp": True},
                 ["start", "base", "--no-mtp"])
         # Local means the scripts' own switch, not a different command.
@@ -111,10 +143,10 @@ class Ports(unittest.TestCase):
         # kiln opencode and kiln pi write this port into their configs.
         # start_linux.sh once served on 8081 and every WSL and Linux
         # client config pointed at nothing.
-        import opencode
+        from kiln.core import server
         for plat in ("windows", "mac", "fedora", "linux"):
             with self.subTest(plat):
-                self.assertEqual(control.server_port(plat), opencode.PORT)
+                self.assertEqual(control.server_port(plat), server.PORT)
 
     def test_missing_script_falls_back(self):
         self.assertEqual(control.server_port("plan9"), 8080)
@@ -152,10 +184,15 @@ class Stub(http.server.BaseHTTPRequestHandler):
 
 
 class FindingTheServer(unittest.TestCase):
+    def setUp(self):
+        # A port a closed test server used comes round again, and must not
+        # inherit the trust it earned.
+        control._KEYED.clear()
+        control.server._AUTHED.clear()
+
     def serve(self, reply, **attrs):
         handler = type("H", (Stub,), dict(attrs, reply=reply))
-        httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        httpd = start_server(handler)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
         return httpd.server_address[1]
@@ -189,7 +226,14 @@ class FindingTheServer(unittest.TestCase):
         self.addCleanup(setattr, control, "processes", saved)
         control.processes = lambda plat, port: (False, False)
         port = self.serve((200, "<html>OpenTDF</html>"))
-        facts = control.server_facts("windows", port, "")
+        # Keep the loopback request real. The simulated Windows host
+        # has no server by name, irrespective of the runner's DNS.
+        by_name = control.roots("windows", port)[1]
+        real = control.llama_health
+        with mock.patch.object(control, "llama_health", side_effect=lambda
+                               root, key: 0 if root == by_name
+                               else real(root, key)):
+            facts = control.server_facts("windows", port, "")
         self.assertEqual((facts["state"], facts["shadowed"]),
                          ("stopped", True))
         # Not 127.0.0.1, which is what reaches the other program.
@@ -216,17 +260,17 @@ class FindingTheServer(unittest.TestCase):
         port = _free_port()
         both = set(control.roots("windows", port))
         control._KEYED.update(both)
-        control.opencode._AUTHED.update(r + "/v1" for r in both)
+        control.server._AUTHED.update(r + "/v1" for r in both)
         with mock.patch.object(control, "processes",
                                return_value=(False, False)), \
-                mock.patch.object(control.opencode, "_get",
+                mock.patch.object(control.server, "get",
                                   return_value=(0, b"")) as get:
             facts = control.server_facts("windows", port, KEY)
         self.assertEqual((facts["state"], facts["shadowed"]),
                          ("stopped", False))
         self.assertEqual(get.call_count, 0)
         self.assertFalse(control._KEYED & both)
-        self.assertFalse(control.opencode._AUTHED
+        self.assertFalse(control.server._AUTHED
                          & {r + "/v1" for r in both})
 
     def test_llama_server_on_the_port_is_asked_bare_only_once(self):
@@ -244,6 +288,30 @@ class FindingTheServer(unittest.TestCase):
         health = [auth is not None for path, auth in heard
                   if path == "/health"]
         self.assertEqual(health, [False, True, True, True])
+
+    def test_the_quant_that_serves_is_read_from_its_weights_file(self):
+        # kiln tui's dashboard title: "Qwen4-35B-A3B Q4_K". The quant is
+        # the server's own file's, by its name; "" when it does not say.
+        port = self.serve((200, '{"status": "ok"}'))
+        alias = control.hardware.MODELS["qwen4-35b"]["alias"]
+        for model_file, quant in (
+                ("Qwen4-35B-A3B-Q4_K-00001-of-00003.gguf", "Q4_K"),
+                ("", ""), ("my-own.gguf", "")):
+            info = {"auth": True, "alias": alias, "ctx": 65536,
+                    "vision": False, "model_file": model_file}
+            with self.subTest(model_file=model_file), \
+                    mock.patch.object(control, "processes",
+                                      return_value=(True, False)), \
+                    mock.patch.object(control.server, "probe",
+                                      return_value=info):
+                facts = control.server_facts("linux", port, "")
+                self.assertEqual((facts["state"], facts["alias"],
+                                  facts["quant"]), ("ready", alias, quant))
+        # Not serving: no quant either.
+        with mock.patch.object(control, "processes",
+                               return_value=(False, False)):
+            facts = control.server_facts("linux", _free_port(), "")
+        self.assertEqual((facts["state"], facts["quant"]), ("stopped", ""))
 
     def test_locate_reports_where_it_answered(self):
         port = self.serve((200, '{"status": "ok"}'))
@@ -300,6 +368,192 @@ class FindingTheServer(unittest.TestCase):
         self.assertNotIn(root, control._KEYED)
 
 
+class Llama(http.server.BaseHTTPRequestHandler):
+    """llama-server b13494 as kiln tui's poll meets it: /health answers
+    without the key, the rest want it, and with named every reply says
+    "Server: llama.cpp". As a stranger, it is some other program on the
+    port. heard gets each request's (path, whether it carried a key).
+    more_props is JSON to add to what /props says."""
+    named = True
+    guarded = ("/v1/models", "/props")
+    stranger = False
+    heard = None
+    more_props = ""
+
+    def version_string(self):
+        # send_response's own Server header: a second one would go unread.
+        if self.named and not self.stranger:
+            return "llama.cpp"
+        return super().version_string()
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        self.heard.append((self.path, auth is not None))
+        code, body = 404, "{}"
+        if self.stranger:
+            code, body = 200, '{"hello": 1}'
+        elif self.path in self.guarded and auth != "Bearer " + KEY:
+            code, body = 401, ('{"error": {"code": 401, "message": '
+                               '"Invalid API Key", '
+                               '"type": "authentication_error"}}')
+        elif self.path == "/health":
+            code, body = 200, '{"status": "ok"}'
+        elif self.path == "/v1/models":
+            code, body = 200, ('{"data": [{"id": "qwen4-35b", '
+                               '"owned_by": "llamacpp"}]}')
+        elif self.path == "/props":
+            code, body = 200, ('{"default_generation_settings": '
+                               '{"n_ctx": 4096}%s}' % self.more_props)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *a):
+        pass
+
+
+class Proxied(http.server.BaseHTTPRequestHandler):
+    """A proxy, which http_proxy names. It must never be asked."""
+    seen = []
+
+    def do_GET(self):
+        self.seen.append((self.path, self.headers.get("Authorization")))
+        self.send_response(503)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    do_POST = do_GET
+
+    def log_message(self, *a):
+        pass
+
+
+class Proxy(unittest.TestCase):
+    def test_an_https_address_keeps_the_proxy(self):
+        # `kiln opencode --url https://...` may only be reachable by one.
+        from kiln.core import server
+        req = server.urllib.request.Request("https://llm.example.com/v1")
+        with mock.patch.object(server.urllib.request, "urlopen") as usual, \
+                mock.patch.object(server, "_DIRECT") as direct:
+            server.urlopen(req, timeout=1)
+        usual.assert_called_once_with(req, timeout=1)
+        direct.assert_not_called()
+
+    def test_a_proxy_is_never_asked_for_this_machine(self):
+        # urllib sends 127.0.0.1 to http_proxy as well: kiln could not
+        # see its own server, and the proxy got the key.
+        from kiln.core import server
+        from kiln.features import bench
+        urls = []
+        for handler in (Proxied, Stub):
+            httpd = start_server(handler)
+            self.addCleanup(httpd.server_close)
+            self.addCleanup(httpd.shutdown)
+            urls.append("http://127.0.0.1:%d" % httpd.server_address[1])
+        proxy, real = urls
+        env = {"http_proxy": proxy, "HTTP_PROXY": proxy}
+        with mock.patch.dict(os.environ, env):
+            for name in ("no_proxy", "NO_PROXY"):
+                os.environ.pop(name, None)
+            self.assertEqual(server.get(real + "/health", KEY)[0], 200)
+            with self.assertRaises(bench.Failed) as caught:
+                bench._post(real + "/completion", {}, KEY)
+        self.assertIn("501", str(caught.exception))     # the stub has no POST
+        self.assertEqual(Proxied.seen, [])
+
+
+class NoRefusals(unittest.TestCase):
+    """Every refused request is a line in llama-server's log, "unauthorized:
+    Invalid API Key", which kiln tui showed after each start as if a client
+    had the wrong key. The key still goes only where llama-server has said
+    it is there."""
+    POLL = [("/health", False), ("/v1/models", True), ("/props", True)]
+
+    def setUp(self):
+        control._KEYED.clear()
+        control.server._AUTHED.clear()
+        p = mock.patch.object(control, "processes",
+                              return_value=(True, False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def serve(self, **attrs):
+        handler = type("H", (Llama,), dict(attrs, heard=[]))
+        httpd = start_server(handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        return handler, httpd.server_address[1]
+
+    def poll(self, port, times=1):
+        return [control.server_facts("linux", port, KEY)["state"]
+                for _ in range(times)]
+
+    def test_a_server_that_names_itself_is_never_refused(self):
+        h, port = self.serve()
+        self.assertEqual(self.poll(port, 3), ["ready"] * 3)
+        self.assertEqual(h.heard, self.POLL * 3)
+
+    def test_the_server_says_how_many_slots_share_its_window(self):
+        # kiln slots: /props counts them, and one is what a server that
+        # does not say, or says nonsense, has.
+        for more, want in (("", 1), (', "total_slots": 4', 4),
+                           (', "total_slots": 1', 1),
+                           (', "total_slots": 0', 1),
+                           (', "total_slots": "many"', 1),
+                           (', "total_slots": null', 1)):
+            with self.subTest(more=more):
+                control._KEYED.clear()
+                control.server._AUTHED.clear()
+                h, port = self.serve(more_props=more)
+                facts = control.server_facts("linux", port, KEY)
+                self.assertEqual((facts["state"], facts["ctx"],
+                                  facts["slots"]), ("ready", 4096, want))
+
+    def test_without_its_name_the_key_waits_for_its_refusal(self):
+        h, port = self.serve(named=False)
+        self.assertEqual(self.poll(port, 3), ["ready"] * 3)
+        self.assertEqual(h.heard, [("/health", False), ("/v1/models", False),
+                                   ("/v1/models", True), ("/props", True)]
+                         + self.POLL * 2)
+
+    def test_a_guarded_health_check_costs_one_refusal(self):
+        keyed = [("/health", True), ("/v1/models", True), ("/props", True)]
+        for named in (True, False):
+            with self.subTest(named=named):
+                control._KEYED.clear()
+                control.server._AUTHED.clear()
+                h, port = self.serve(
+                    named=named, guarded=("/health", "/v1/models", "/props"))
+                self.assertEqual(self.poll(port, 3), ["ready"] * 3)
+                self.assertEqual(h.heard, [("/health", False)] + keyed * 3)
+
+    def test_whatever_takes_the_port_next_is_not_sent_the_key(self):
+        for gap in (True, False):
+            with self.subTest(gap=gap):
+                control._KEYED.clear()
+                control.server._AUTHED.clear()
+                h, port = self.serve()
+                self.assertEqual(self.poll(port), ["ready"])
+                if gap:
+                    # Stopped, and seen to be by a poll, before the
+                    # other program started.
+                    with mock.patch.object(control.server, "listening",
+                                           return_value=False):
+                        self.assertEqual(self.poll(port), ["loading"])
+                h.stranger = True
+                del h.heard[:]
+                self.poll(port, 2)
+                self.assertTrue(h.heard)
+                self.assertFalse(any(k for p, k in h.heard),
+                                 "the key went out")
+                self.assertFalse(control.server._AUTHED)
+                # Nor to a later probe of it, from the client configs.
+                self.assertIsNone(control.server.probe(
+                    "http://127.0.0.1:%d/v1" % port, KEY))
+                self.assertFalse(any(k for p, k in h.heard),
+                                 "the key went out")
+
+
 def _free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -320,7 +574,7 @@ class Processes(unittest.TestCase):
             out = answers(argv)
             return None if out is None else mock.Mock(
                 returncode=0 if out else 1, stdout=out, stderr="")
-        mock.patch.object(control, "_run", run).start()
+        mock.patch.object(control, "run", run).start()
         self.addCleanup(mock.patch.stopall)
         return calls
 
@@ -452,6 +706,69 @@ class NextStep(unittest.TestCase):
         self.assertEqual(self.step(models=self.NONE), "get")
         self.assertEqual(self.step(), "start")
 
+    BOTH = [{"id": "base", "quant": "UD-Q5_K_XL", "label": "Qwen3.8-27B"},
+            {"id": "9b", "quant": "Q8_0", "label": "Qwen3.8-9B distill"},
+            {"id": "gemma-12b", "quant": "", "label": "Gemma 4 12B"}]
+
+    def test_empty_weights_are_downloaded_again_and_not_started(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(control.plan, "MODELS_DIR", folder):
+            path = os.path.join(folder, "Qwen3.8-9B-Q5_K_M.gguf")
+            open(path, "wb").close()
+            rows = control.model_rows(12288, "9b")
+            self.assertEqual(self.step(models=rows), "get")
+            # No quant, and files to clear: a download that stopped
+            # partway, which kiln tui offers to finish or delete.
+            row = next(r for r in rows if r["id"] == "9b")
+            self.assertEqual((row["quant"], row["disk"]["files"]),
+                             ("", ["Qwen3.8-9B-Q5_K_M.gguf"]))
+            with open(path, "wb") as fh:
+                fh.write(b"GGUF")
+            self.assertEqual(self.step(models=control.model_rows(12288, "9b")), "start")
+
+    def test_an_empty_head_is_not_a_head(self):
+        fam = control.hardware.MODELS["base"]
+        heads = [h.local for h in fam["mtp_heads"].values()]
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(control.plan, "MODELS_DIR", folder):
+            for name, data in (("Qwen3.8-27B-UD-Q5_K_XL.gguf", b"x"),
+                               (heads[0], b""), (heads[1], b"x")):
+                with open(os.path.join(folder, name), "wb") as fh:
+                    fh.write(data)
+            self.assertEqual(os.path.basename(control.plan.on_disk("base")[1]),
+                             heads[1])
+            self.assertFalse(control._exists(heads[0]))
+
+    def test_the_users_default_is_the_model_to_start(self):
+        def start(default):
+            n = control.next_step("linux", self.LLAMA, self.BOTH, "stopped",
+                                  {"family": "base"}, default=default)
+            return n["variant"], n["text"]
+        self.assertEqual(start(""), ("base", "Start Qwen3.8-27B"))
+        self.assertEqual(start("9b"), ("9b", "Start Qwen3.8-9B distill"))
+        # Not downloaded, or not a model this kiln knows: as with none.
+        self.assertEqual(start("gemma-12b")[0], "base")
+        self.assertEqual(start("some-future-model")[0], "base")
+
+    def test_first_on_disk_follows_the_default_only_onto_the_disk(self):
+        self.assertEqual(control.first_on_disk(self.BOTH), "base")
+        self.assertEqual(control.first_on_disk(self.BOTH, "9b"), "9b")
+        self.assertEqual(control.first_on_disk(self.BOTH, "gemma-12b"),
+                         "base")
+        self.assertEqual(control.first_on_disk(self.NONE, "base"), "")
+
+    def test_the_default_is_saved_through_control_and_not_any_name(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                control.config, "PATH", os.path.join(tmp, "config.json")):
+            ctl = control.Control()
+            ctl.set_default("9b")
+            self.assertEqual(control.config.default_model(), "9b")
+            with self.assertRaises(ValueError):
+                ctl.set_default("nosuchmodel")
+            self.assertEqual(control.config.default_model(), "9b")
+            ctl.set_default("")
+            self.assertEqual(control.config.default_model(), "")
+
     def test_a_model_on_disk_too_new_for_llama_cpp_suggests_update(self):
         old = [{"id": "qwen4-35b", "quant": "Q4_K", "min_build": 13005,
                 "label": "Qwen4-35B-A3B"}]
@@ -472,14 +789,13 @@ class NextStep(unittest.TestCase):
 
         def step():
             n = control.next_step("linux", self.LLAMA, self.HAVE, "ready",
-                                  None, control.client_facts(True))
+                                  None, control.client_facts(CURSOR_HERE))
             return n and n["action"]
         with mock.patch.dict(os.environ, env), \
-                mock.patch.object(control.shutil, "which",
-                                  lambda name: None), \
-                mock.patch.object(control, "CURSOR_PENDING",
+                mock.patch("shutil.which", lambda name: None), \
+                mock.patch.object(cursor, "PENDING",
                                   os.path.join(tmp.name, "pending.json")), \
-                mock.patch.object(control, "CURSOR_RECORD", record):
+                mock.patch.object(cursor, "RECORD", record):
             self.assertEqual(step(), "cursor")
             open(record, "w").close()
             self.assertIsNone(step())
@@ -498,9 +814,10 @@ class NextStep(unittest.TestCase):
 
     @staticmethod
     def clients(**wired):
-        return {cid: {"label": cid, "here": True,
-                      "wired": wired.get(cid, False), "starts_on": ""}
-                for cid in control.CLIENT_ORDER}
+        return {cid: {"label": cid, "key": cid[0], "here": True,
+                      "wired": wired.get(cid, False), "starts_on": "",
+                      "needs_tunnel": cid == "cursor"}
+                for cid in CLIENTS}
 
     def test_a_ready_server_walks_the_tools_found_here(self):
         def step(clients):
@@ -516,6 +833,10 @@ class NextStep(unittest.TestCase):
         only_cursor = self.clients()
         only_cursor["opencode"]["here"] = only_cursor["pi"]["here"] = False
         self.assertEqual(step(only_cursor), "cursor")
+        # With the tunnel turned off there is nothing to connect it to.
+        self.assertIsNone(control.next_step(
+            "linux", self.LLAMA, self.HAVE, "ready", None, only_cursor,
+            tunnel=False))
         nothing = {cid: dict(c, here=False)
                    for cid, c in self.clients().items()}
         self.assertIsNone(step(nothing))
@@ -548,12 +869,12 @@ class NextStep(unittest.TestCase):
     def test_cursor_waiting_reads_the_queued_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             pending = os.path.join(tmp, "cursor-pending.json")
-            with mock.patch.object(control, "CURSOR_PENDING", pending):
-                self.assertFalse(control.cursor_waiting())
+            with mock.patch.object(cursor, "PENDING", pending):
+                self.assertFalse(cursor.waiting())
                 for op, want in (("connect", True), ("disconnect", False)):
                     with open(pending, "w") as fh:
                         fh.write('{"op": "%s"}' % op)
-                    self.assertEqual(control.cursor_waiting(), want, op)
+                    self.assertEqual(cursor.waiting(), want, op)
 
 
 class SlowFacts(unittest.TestCase):
@@ -567,23 +888,98 @@ class SlowFacts(unittest.TestCase):
             reads.append(plat)
             if len(reads) == 1:
                 ctl.invalidate()        # the upgrade ends mid-read
-            return {"read": len(reads)}
+            return {"read": len(reads), "machine": {"vram_mib": 1}}
         with mock.patch.object(control, "slow_facts", slow_facts):
-            self.assertEqual(ctl.slow(), {"read": 1})
-            self.assertEqual(ctl.slow(), {"read": 2})
-            self.assertEqual(ctl.slow(), {"read": 2})   # cached now
+            self.assertEqual(ctl.slow()["read"], 1)
+            self.assertEqual(ctl.slow()["read"], 2)
+            self.assertEqual(ctl.slow()["read"], 2)     # cached now
+
+    def test_a_gpu_that_did_not_answer_once_is_not_no_gpu_for_minutes(self):
+        ctl = control.Control()
+        cards = [0, 32607]
+        asked = []
+
+        def slow_facts(plat):
+            return {"machine": {"vram_mib": cards.pop(0)}}
+
+        def detect():
+            asked.append(1)
+            return (0 if len(asked) == 1 else 32607), "a card", "nvidia"
+        with mock.patch.object(control, "slow_facts", slow_facts), \
+                mock.patch.object(control.hardware, "detect_gpu", detect), \
+                mock.patch("shutil.which", lambda name: "/x/" + name):
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 0)
+            # Still no answer: only the GPU was asked, nothing re-read.
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 0)
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 32607)
+            self.assertEqual(ctl.slow()["machine"]["vram_mib"], 32607)
+            self.assertEqual(len(asked), 2)
+
+    def test_a_machine_with_no_gpu_is_read_once(self):
+        ctl = control.Control()
+        with mock.patch.object(control, "slow_facts",
+                               lambda plat: {"machine": {"vram_mib": 0}}), \
+                mock.patch.object(control.hardware, "detect_gpu", self.fail), \
+                mock.patch("shutil.which", lambda name: None):
+            for _ in range(2):
+                self.assertEqual(ctl.slow()["machine"]["vram_mib"], 0)
 
 
 class Clients(unittest.TestCase):
+    def setUp(self):
+        # status() asks the real port, 8080, where the user's own server
+        # may be running: a test must not send it requests or read its
+        # state. Nothing listens, as on a machine that is not serving.
+        p = mock.patch.object(control.server, "listening",
+                              return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_status_reads_end_to_end(self):
         # Every helper status() calls, run for real once: a shadowed or
         # renamed helper fails here, not as a TUI that never gets past
         # "Reading this machine...".
         with mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
             s = control.Control().status()
-        for k in ("clients", "next", "server", "models", "llama"):
+        for k in ("clients", "next", "server", "models", "llama",
+                  "switches", "hidden_keys"):
             self.assertIn(k, s)
-        self.assertEqual(set(s["clients"]), set(control.CLIENT_ORDER))
+        # No .kiln/config.json in a checkout: every feature is as it
+        # starts, which is on for all but the judge.
+        self.assertEqual(list(s["clients"]), list(CLIENTS))
+        self.assertEqual(
+            s["switches"],
+            dict((f.name, f.default_on) for f in features.known()))
+        self.assertIs(s["switches"]["judge"], False)
+        self.assertEqual(s["hidden_keys"], [])
+
+    def test_status_says_the_users_default_model(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
+            ctl = control.Control()
+            self.assertEqual(ctl.status()["default_model"], "")
+            ctl.set_default("gemma-12b")
+            self.assertEqual(ctl.status()["default_model"], "gemma-12b")
+            # A name from a newer kiln is not offered as a row to mark.
+            control.config.set_default_model("some-future-model")
+            self.assertEqual(ctl.status()["default_model"], "")
+
+    def test_status_says_the_slots_the_next_start_opens(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.dict(os.environ, {"KILN_NO_UPDATE_CHECK": "1"}):
+            ctl = control.Control()
+            self.assertEqual(ctl.status()["slots"], 1)
+            # The pin at the top of this file is one start's; without
+            # it, what kiln slots saved.
+            control.config.set_slots(4)
+            self.assertEqual(ctl.status()["slots"], 1)
+            del os.environ["KILN_SLOTS"]
+            self.assertEqual(ctl.status()["slots"], 4)
 
     def test_each_tool_is_read_from_its_own_config(self):
         import json
@@ -591,11 +987,10 @@ class Clients(unittest.TestCase):
             pi_dir = os.path.join(tmp, "pi")
             env = {"XDG_CONFIG_HOME": tmp, "PI_CODING_AGENT_DIR": pi_dir}
             with mock.patch.dict(os.environ, env), \
-                    mock.patch.object(control.shutil, "which",
-                                      lambda name: None), \
-                    mock.patch.object(control, "CURSOR_RECORD",
+                    mock.patch("shutil.which", lambda name: None), \
+                    mock.patch.object(cursor, "RECORD",
                                       os.path.join(tmp, "cursor.json")):
-                c = control.client_facts(cursor_here=True)
+                c = control.client_facts(CURSOR_HERE)
                 self.assertEqual({k: (v["here"], v["wired"])
                                   for k, v in c.items()},
                                  {"opencode": (False, False),
@@ -612,8 +1007,8 @@ class Clients(unittest.TestCase):
                 with open(os.path.join(pi_dir, "settings.json"), "w") as fh:
                     json.dump({"defaultProvider": "kiln",
                                "defaultModel": "inkling-2-mini"}, fh)
-                open(control.CURSOR_RECORD, "w").close()
-                c = control.client_facts(cursor_here=True)
+                open(cursor.RECORD, "w").close()
+                c = control.client_facts(CURSOR_HERE)
                 self.assertEqual(c["opencode"]["starts_on"],
                                  "kiln/qwen3.8-27b")
                 self.assertEqual(c["pi"]["starts_on"], "kiln/inkling-2-mini")
@@ -706,14 +1101,26 @@ class Serialising(unittest.TestCase):
     def setUp(self):
         self.ctl = control.Control()
         self.ctl.command = lambda args: [sys.executable, "-c",
-                                         "import time; time.sleep(30)"]
+                                         "import time; print('ready'); time.sleep(30)"]
+
+    def wait_for_log(self, job):
+        # Shutdown unlinks the log on Unix. Wait until the reader has
+        # opened it, or the reader thread can die before it starts.
+        end = time.monotonic() + 10
+        while "ready" not in job.view(0)["text"]:
+            if time.monotonic() > end:
+                self.fail("job did not publish its first line")
+            time.sleep(0.01)
 
     def tearDown(self):
         # Waited for, so each job finishes and deletes its log here rather
-        # than after the test process has gone.
+        # than after the test process has gone. One that outlives its
+        # cancel would hold the log open past the run: fail it here, by
+        # name, not as a locked file at the end.
         for job in list(self.ctl.jobs.values()):
             job.cancel()
-            job.wait(20)
+            self.assertIsNotNone(job.wait(20),
+                                 "%s still runs after cancel" % job.title)
 
     def test_one_job_at_a_time_but_stop_always_runs(self):
         first = self.ctl.run({"action": "opencode"})
@@ -721,6 +1128,46 @@ class Serialising(unittest.TestCase):
             self.ctl.run({"action": "setup"})
         self.assertIs(caught.exception.job, first)
         self.ctl.run({"action": "stop"})
+
+    def test_a_key_is_not_kept_waiting_for_the_server(self):
+        # Asking a loading server takes up to 2 s, on kiln tui's own
+        # thread. The state the last status() read is used instead.
+        def state(name):
+            with mock.patch.object(self.ctl, "slow", lambda: {
+                    "recommend": None, "machine": {"vram_mib": 0},
+                    "llama": {"installed": True, "build": "", "mtp": True}}), \
+                    mock.patch.object(control, "client_facts",
+                                      lambda slow=None: {}), \
+                    mock.patch.object(control, "server_facts",
+                                      lambda *a: {"state": name}):
+                return self.ctl.status()
+        state("stopped")
+        with mock.patch.object(self.ctl, "server", self.fail):
+            start = self.ctl.run({"action": "start", "variant": "base"})
+            with self.assertRaises(control.Busy) as caught:
+                self.ctl.run({"action": "opencode"})
+            self.assertIs(caught.exception.job, start)
+            self.assertTrue(state("loading")["busy"])
+            self.assertIsNone(state("ready")["busy"])
+            self.ctl.run({"action": "opencode"})
+            # What was read before a stop does not outlive it.
+            self.ctl.run({"action": "stop"})
+            self.assertNotEqual(self.ctl._state, "ready")
+
+    def test_a_read_from_before_the_start_does_not_say_ready(self):
+        def server_facts(*a):
+            self.ctl.spawn("start", "s", ["start", "base"])
+            return {"state": "ready"}
+        with mock.patch.object(self.ctl, "slow", lambda: {
+                "recommend": None, "machine": {"vram_mib": 0},
+                "llama": {"installed": True, "build": "", "mtp": True}}), \
+                mock.patch.object(control, "client_facts",
+                                  lambda slow=None: {}), \
+                mock.patch.object(control, "server_facts", server_facts):
+            self.ctl.status()
+        with mock.patch.object(self.ctl, "server",
+                               lambda: {"state": "loading"}):
+            self.assertIsNotNone(self.ctl.blocking())
 
     def test_update_runs_on_every_platform(self):
         for plat in ("linux", "fedora", "mac", "windows"):
@@ -730,19 +1177,26 @@ class Serialising(unittest.TestCase):
                 self.assertEqual(job.args, ["update"])
                 self.assertEqual(job.title, "Upgrade llama.cpp")
                 job.cancel()
-                job.wait(20)
+                self.assertIsNotNone(job.wait(20))
 
     def test_shutdown_cancels_all_but_a_start(self):
-        self.ctl.run({"action": "opencode"})
+        other = self.ctl.run({"action": "opencode"})
         start = self.ctl.spawn("start", "s", ["start", "base"])
+        # A switch stopped halfway would leave no model serving.
+        switch = self.ctl.spawn("switch", "w", ["switch", "9b"])
+        for job in (start, other, switch):
+            self.wait_for_log(job)
         gone = self.ctl.shutdown()
         self.assertEqual(len(gone), 1)
         self.assertFalse(start.cancelled)
+        self.assertFalse(switch.cancelled)
 
     def test_shutdown_takes_every_log_with_it(self):
         # A start job keeps running, and its log holds the API key.
         start = self.ctl.spawn("start", "s", ["start", "base"])
         other = self.ctl.spawn("opencode", "o", ["opencode"])
+        self.wait_for_log(start)
+        self.wait_for_log(other)
         self.ctl.shutdown()
         self.assertTrue(start.running)
         if not control.WINDOWS:
@@ -756,7 +1210,7 @@ class ModelRows(unittest.TestCase):
     """The TUI's per-model row says what `kiln get <family>` would fetch."""
 
     def rows(self, vram):
-        with mock.patch.object(control.opencode, "on_disk", return_value=None), \
+        with mock.patch.object(control.plan, "on_disk", return_value=None), \
                 mock.patch.object(control, "_exists", return_value=False):
             return {r["id"]: r for r in control.model_rows(vram, "base")}
 
@@ -769,6 +1223,21 @@ class ModelRows(unittest.TestCase):
         self.assertEqual(get["quant"], "IQ4_NL")
         self.assertLess(get["ctx"], 98304)
         self.assertTrue(get["below_min"])
+
+    def test_a_row_names_its_draft_model(self):
+        # Muse Glimmer's is a DFlash drafter, in the slot for an MTP head.
+        rows = self.rows(32607)
+        self.assertEqual((rows["glimmer-30b"]["draft"],
+                          rows["glimmer-30b"]["draft_noun"]),
+                         ("DFlash", "DFlash drafter"))
+        self.assertTrue(rows["glimmer-30b"]["mtp"])
+        get = rows["glimmer-30b"]["get"]
+        self.assertEqual((get["quant"], get["ctx"], get["gb"]),
+                         ("Q4_K", 983040, 19.2))
+        for fid, row in rows.items():
+            if fid != "glimmer-30b":
+                self.assertEqual((row["draft"], row["draft_noun"]),
+                                 ("MTP", "MTP head"), fid)
 
     def test_a_comfortable_fit_is_not_flagged(self):
         for vram, ctx in ((24564, 106496), (32607, 262144)):
@@ -789,13 +1258,79 @@ class ModelRows(unittest.TestCase):
         self.assertTrue(get["below_min"])
         self.assertIsNone(self.rows(16384)["qwen4-35b"]["get"])
 
+    def order(self, vram):
+        with mock.patch.object(control.plan, "on_disk", return_value=None), \
+                mock.patch.object(control, "_exists", return_value=False):
+            rows = control.model_rows(vram, "base")
+        return [(r["id"], r["fits"]) for r in control.ranked(rows)]
+
+    SMARTEST_FIRST = [
+        "glimmer-30b", "qwen4-35b", "qwen4-35b-ablit", "inkling-mini",
+        "inkling-mini-ablit", "base", "ablit", "gemma-31b", "gemma-26b",
+        "gemma-12b", "gemma-e4b", "9b", "4b"]
+
+    def test_a_card_that_runs_them_all_lists_the_smartest_first(self):
+        # 32 GB. An abliterated build under its model, and the two
+        # distills nobody has rated after the rated ones.
+        self.assertEqual(self.order(32607),
+                         [(fid, "yes") for fid in self.SMARTEST_FIRST])
+
+    def test_what_a_card_runs_well_comes_before_what_it_scores(self):
+        # 24 GB: Qwen4 outscores all but one, and has a 24K window
+        # here. It goes under everything the card runs properly.
+        self.assertEqual(self.order(24564), [
+            ("glimmer-30b", "yes"), ("inkling-mini", "yes"),
+            ("inkling-mini-ablit", "yes"), ("base", "yes"), ("ablit", "yes"),
+            ("gemma-26b", "yes"), ("gemma-12b", "yes"), ("gemma-e4b", "yes"),
+            ("9b", "yes"), ("4b", "yes"),
+            ("qwen4-35b", "tight"), ("gemma-31b", "tight"),
+            ("qwen4-35b-ablit", "no")])
+
+    def test_a_small_card_starts_with_what_it_runs(self):
+        order = self.order(8192)
+        self.assertEqual(order[:3], [("gemma-e4b", "yes"),
+                                     ("gemma-12b", "tight"), ("4b", "tight")])
+        self.assertEqual({how for _, how in order[3:]}, {"no"})
+        self.assertEqual(order[3][0], "glimmer-30b")
+
+    def test_with_no_gpu_read_the_order_is_the_scores_alone(self):
+        self.assertEqual(self.order(0),
+                         [(fid, "unknown") for fid in self.SMARTEST_FIRST])
+
+    def test_the_fit_is_the_cards_best_plan_for_the_family(self):
+        ok = {"below_min": False, "below_quality": False}
+        self.assertEqual(control.fits(ok, 32607), "yes")
+        self.assertEqual(control.fits(dict(ok, below_min=True), 24564),
+                         "tight")
+        self.assertEqual(control.fits(dict(ok, below_quality=True), 16384),
+                         "tight")
+        self.assertEqual(control.fits(None, 16384), "no")
+        # No plan, and a quant on disk that opens a window all the same.
+        self.assertEqual(control.fits(None, 16384, 8192), "tight")
+        self.assertEqual(control.fits(None, 0), "unknown")
+        self.assertEqual(control.fits(ok, 0), "unknown")
+
+    def test_ranking_keeps_every_row_and_leaves_the_list_it_was_given(self):
+        rows = [{"id": "ablit", "uncensored": True, "progress_index": 298,
+                 "fits": "yes"},
+                {"id": "other", "progress_index": 298, "fits": "yes"},
+                {"id": "base", "progress_index": 298, "fits": "yes"},
+                {"id": "new"}]
+        before = [r["id"] for r in rows]
+        # Two models with one score: the abliterated build stays under
+        # its own. A row with nothing said about it is kept, last.
+        self.assertEqual([r["id"] for r in control.ranked(rows)],
+                         ["other", "base", "ablit", "new"])
+        self.assertEqual([r["id"] for r in rows], before)
+
     def test_benchmark_lists_complete_quants_and_starts_the_requested_one(self):
         fam = control.hardware.MODELS["qwen4-35b"]
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(control.opencode, "MODELS_DIR", tmp):
+                mock.patch.object(control.plan, "MODELS_DIR", tmp):
             for quant in ("Q4_K", "Q8_0"):
                 for name in control.hardware.weights_files(fam, quant):
-                    open(os.path.join(tmp, name), "wb").close()
+                    with open(os.path.join(tmp, name), "wb") as fh:
+                        fh.write(b"x")
             row = next(m for m in control.model_rows(32607, "base")
                        if m["id"] == "qwen4-35b")
             self.assertEqual([q["quant"] for q in row["quant_options"]], ["Q8_0", "Q4_K"])
@@ -804,12 +1339,46 @@ class ModelRows(unittest.TestCase):
             with self.assertRaises(ValueError):
                 control.build_args(dict(req, quant="unlisted"))
 
+    def test_each_model_says_the_slots_its_window_has_room_for(self):
+        # kiln slots: a row has the slots the next start opens for it,
+        # and what kiln suggests for its window.
+        fam = control.hardware.MODELS["qwen4-35b"]
+        nbytes = dict(fam["quants"])["Q4_K"]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(control.plan, "MODELS_DIR", tmp), \
+                mock.patch.object(control.config, "PATH",
+                                  os.path.join(tmp, "config.json")), \
+                mock.patch.object(control.hardware, "weights_bytes",
+                                  lambda path: nbytes), \
+                mock.patch.dict(os.environ):
+            del os.environ["KILN_SLOTS"]
+            for name in control.hardware.weights_files(fam, "Q4_K"):
+                with open(os.path.join(tmp, name), "wb") as fh:
+                    fh.write(b"x")
+
+            def rows():
+                got = dict((m["id"], m) for m in control.model_rows(32607, "base"))
+                return got["qwen4-35b"], got["gemma-12b"]
+            row, absent = rows()
+            whole = row["ctx"]
+            self.assertEqual((row["slots"], row["slots_suggested"]), (1, 4))
+            self.assertEqual((absent["slots"], absent["slots_suggested"]), (1, 1))
+            control.config.set_slots(2)
+            row, _ = rows()
+            self.assertEqual((row["slots"], row["slots_suggested"]), (2, 4))
+            self.assertLess(row["ctx"], whole)
+            self.assertEqual(row["quant_options"][0]["slots"], 2)
+            control.config.set_slots(8)
+            row, absent = rows()
+            self.assertEqual((row["slots"], row["slots_suggested"]), (4, 4))
+            self.assertEqual(absent["slots"], 1)
+
     def test_what_delete_would_remove_is_listed_with_its_size(self):
         base = "Qwen3.8-27B-UD-Q5_K_XL.gguf"
         ablit = "Huihui-Qwen3.8-27B-abliterated-UD-Q5_K_XL.gguf"
         head = "mtp-Qwen3.8-27B-Q8_0.gguf"
         with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.object(control.opencode, "MODELS_DIR", tmp):
+                mock.patch.object(control.plan, "MODELS_DIR", tmp):
             for name, size in ((base, 1500000000), (ablit, 1), (head, 1)):
                 with open(os.path.join(tmp, name), "wb") as fh:
                     fh.truncate(size)
