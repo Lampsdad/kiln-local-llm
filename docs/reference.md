@@ -1134,7 +1134,7 @@ lever — confirm it engaged before comparing anything.
 
 **Why Qwen4-35B-A3B, and not the 27B?** On a 32 GB card Qwen4 fits
 228K with its MTP head and vision, where the 27B fits 112K, and on the
-5090 it generated faster ([README](../README.md#why-qwen4-35b-a3b)).
+5090 it generated faster ([measurements](models.md#qwen4-35b-a3b)).
 On a 24 GB card it leaves 24K of context, too little for agentic
 coding, and off NVIDIA it has not been tuned or measured, so kiln picks
 Qwen3.8 there. Nobody has yet measured its coding against the 27B's,

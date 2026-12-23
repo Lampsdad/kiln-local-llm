@@ -1,12 +1,11 @@
 # Contributing
 
 Thanks for looking. This repo has a deliberately narrow goal: run a
-short list of open-weight models **well** on a single consumer GPU,
-Qwen4-35B-A3B first, and serve them to Cursor, OpenCode and pi. It is
-not trying to become a general model launcher — Ollama and LM Studio
-already do that. Contributions that make *these* models faster, or that
-make the setup work on hardware it currently fails on, are the ones
-that fit.
+short list of open-weight models **well** on a single consumer GPU, and
+serve them to Cursor, OpenCode and pi. It is not trying to become a
+general model launcher — Ollama and LM Studio already do that.
+Contributions that make *these* models faster, or that make the setup
+work on hardware it currently fails on, are the ones that fit.
 
 ## The most useful thing you can send
 
