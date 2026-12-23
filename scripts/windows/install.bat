@@ -108,3 +108,5 @@ echo  Or just run  kiln  to open the TUI. kiln status prints the board.
 echo ============================================================
 echo.
 pause
+:: Not what nvidia-smi said above: no NVIDIA card is no failed setup.
+exit /b 0

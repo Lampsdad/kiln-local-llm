@@ -582,7 +582,9 @@ class FrontDoor(unittest.TestCase):
         folder = os.path.join(tempfile.mkdtemp(dir=self.tmp), "cf")
         for old, new in ((r"C:\Program Files (x86)\cloudflared", folder),
                          ("https://github.com/cloudflare/cloudflared/releases/latest/download/",
-                          "http://127.0.0.1:1/")):
+                          "http://127.0.0.1:1/"),
+                         # As on a machine with no NVIDIA card.
+                         ("\nnvidia-smi ", "\nno-such-nvidia-smi ")):
             self.assertIn(old, text)
             text = text.replace(old, new)
         if cloudflared:
