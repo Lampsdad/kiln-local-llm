@@ -6,6 +6,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.2] — 2026-12-22
+
+### TLDR
+
+- **Switch models without changing the address.** `kiln switch 9b`
+  keeps the port, the key and the public URL, and brings the old model
+  back if the new one fails to load.
+- **Starts recover by themselves.** On NVIDIA, `kiln start` counts the
+  memory other apps hold and retries with a smaller window when a load
+  runs out. `kiln doctor` checks the whole setup and says what to fix.
+- **A local judge for coding agents, opt-in.** `kiln enable judge` has
+  the model you serve allow, ask about or deny each tool call in
+  OpenCode, pi and Cursor.
+- **Subagents at once, opt-in.** `kiln slots N` runs up to N
+  conversations in one window.
+- **A live dashboard in `kiln tui`**: activity on one side, speeds,
+  cache and context on the other. Models are ranked by intelligence.
+- **Muse Glimmer 1.5 30B**, opt-in: up to 960K of context on 32 GB.
+- **llama.cpp upgrades everywhere.** `kiln update` works on macOS and
+  Linux, `kiln get` upgrades when a model needs it, and the build it
+  replaces is kept by number.
+- **Turn off what you do not use**: `kiln features`, `kiln disable`.
+  **Pick your own default model**: `kiln default`.
+- **Safer by default.** The tunnel closes when the server behind it
+  ends, `--help` never acts, downloads and deletions can be previewed,
+  and an empty file no longer counts as a model.
+
+### Upgrading
+
+- Run `kiln self-update` (`./kiln.sh self-update` on macOS and Linux),
+  then `kiln stop` and `kiln start` if a model is running: a server
+  started before the update is not watched by the new code.
+- Muse Glimmer needs llama.cpp b13489 or newer. `kiln get` offers the
+  upgrade; `kiln update` does it on its own.
+- `kiln get` now asks before it downloads, but only at a terminal.
+  `--yes` skips the question.
+- If you call files under `scripts/` yourself: `benchmark` and
+  `quality` are gone (use `kiln bench` and `kiln quality`), and the
+  Python files there work for this release only.
+
 ### Added
 
 - **See a download or a removal before it happens.** `kiln get
@@ -66,6 +106,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `kiln disable cursor` gives Cursor its own settings back, and
   `kiln disable tunnel` closes a tunnel that is up. See
   [reference.md](reference.md#turning-features-off).
+
 - **A dashboard in `kiln tui` while a model serves.** The bottom of
   the screen becomes two panels, half each. Activity says what happened
   to the server (it started, loaded, refused a key, failed a request),
@@ -172,14 +213,64 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   tried in Cursor, and not measured off NVIDIA. See
   [models.md](models.md#muse-glimmer-15-opt-in).
 
+- **`kiln update` on macOS and Linux, WSL included.** It replaces
+  `llama-bin/` with the newest llama.cpp build, picked as `kiln setup`
+  picks it (the CUDA build matched to the driver, then Vulkan, then
+  CPU; Metal on Apple Silicon), and keeps the build it replaces by its
+  number, in `llama-bin-b13019/` for b13019, as `kiln update` now does
+  on Windows too. It downloads
+  nothing when the newest build is already installed and whole. It
+  reinstalls a build that has lost its CUDA, Vulkan or Metal backend,
+  or whose CUDA runtime is older than the driver now takes (12 under a
+  13 driver). A new build that will not run on the machine never
+  replaces the old one. It acts on the kiln checkout whichever folder
+  you type it in. Before, the only way was
+  `mv llama-bin llama-bin-backup && ./kiln.sh setup`, and that worked
+  only from inside the checkout. A model already serving keeps running
+  on the old build until its next start.
+
+- **`kiln get` upgrades llama.cpp itself when the model needs a newer
+  build**, on every platform, and then downloads it. Before, it stopped
+  and printed the commands to run. At a terminal it asks first, since
+  the new build is the one every model then runs on; in `kiln tui`, the
+  download dialog says so before you confirm. If the upgrade fails, or
+  you say no, nothing is downloaded, and it says why.
+
+- **A download in `kiln tui` shows its progress bar**: how far each file
+  has got, its size, the speed and the time left, at the bottom of
+  Activity, redrawn once a second. Before, the app showed nothing
+  between "Downloading" and "saved", so a 35 GB download looked as if
+  it had stalled. huggingface_hub drew its bar only into a terminal, and
+  the app reads the output from a file. It now draws it there too, on
+  every platform, for every huggingface_hub kiln accepts (0.22 on) and
+  every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
+  Windows downloads now run the same fetch script.
+
+- **Optional on-device fidelity check.** Press `b`, then `v` in the TUI
+  to compare next-token predictions with published stock BF16 samples for
+  Qwen4-35B-A3B and Qwen3.8-27B. Each reference
+  ships with kiln and works offline. Results show top-token agreement,
+  approximate prediction drift, and the catalog baseline where available.
+  Earlier checks on
+  the same GPU stay available when you switch quants or context sizes.
+  Multiple installed quants can also be selected and timed in one run.
+
+- **Generation speed against a bandwidth estimate.** For recognized
+  GPUs, the benchmark compares MTP-off generation speed with the peak
+  memory bandwidth divided by estimated active weight bytes per token.
+  It is a rough ceiling that no real setup reaches: llama.cpp gets
+  about a third of the way on Qwen4 on an RTX 5090.
+
 ### Changed
 
 - **`kiln status` is one Python program on both platforms**
   (`kiln/core/board.py`) and answers in less than half the time.
   Without Python, `kiln.sh` and `kiln.bat` print a shorter board. An
   API key under 16 characters is no longer partly shown.
+
 - **`benchmark` and `quality` `.sh` / `.bat` are now `sweep.sh` and
   `sweep.bat`.** `kiln bench` and `kiln quality` work as before.
+
 - **`--help` works after every `kiln` command**, and a command that
   takes no argument, or an option kiln does not know, is an error.
   `kiln stop --help` used to stop the server.
@@ -196,6 +287,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   each name is deleted only while it is still the same file. If any
   name is left, it says how many and how much space stays in use, and
   exits with an error. `--yes` alone still leaves the other names.
+
 - **`kiln tui` keeps the numbers in view while a model serves.** At
   120x30 Run statistics showed two lines; the Models list now gives up
   rows first, down to one model, until it has six. The Agents line is
@@ -260,6 +352,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `python kiln/__main__.py hardware --table`. The layers and how to add
   a feature are in [CONTRIBUTING.md](CONTRIBUTING.md#the-python-package).
 
+- **`kiln update` keeps the build it replaces by its number** on every
+  platform: `llama-bin-b13019/` rather than `llama-bin-backup/`, so the
+  next update keeps its own build beside it, not over it. A model can
+  run faster on one build than another; the update says how to go
+  back. A build whose number cannot be read still goes to
+  `llama-bin-backup/`. Builds kept earlier stay until you delete them.
+
+- **Upgrading llama.cpp from `kiln tui` works on macOS and Linux too.**
+  `g` and the `Next:` step that upgrades llama.cpp were Windows only.
+  The step now appears on every platform for a build too old for a
+  model on disk, or one without MTP. `./kiln.sh status` suggests
+  `./kiln.sh update` for the same two cases, and `kiln start` names
+  `kiln update` when it refuses an older build.
+
 ### Fixed
 
 - **An empty model file counted as a model.** A full disk or an
@@ -267,26 +373,43 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stopped the server that was running and then failed. Empty weights,
   parts, MTP heads and projectors are now skipped, named on the status
   board, and downloaded again by `kiln get`.
+
 - **With no internet, kiln showed `https://api.trycloudflare.com` as
   your tunnel** and gave it to Cursor. It now says it could not reach
   Cloudflare.
-- **macOS and Linux: a server that crashed left its public tunnel
-  open.** The tunnel now closes and Cursor gets its own settings back.
-  A start also refuses a port another program already holds, rather
-  than taking that program's answer for its own. The TUI's Tunnel row
-  names a tunnel left with no server behind it.
+
+- **A public tunnel could stay open with no server behind it.** When
+  the model server ends by itself, a crash or a kill, kiln now closes
+  the tunnel it opened, removes the saved address and gives Cursor its
+  own settings back. That holds after `kiln start`, after a restart
+  that kept the old tunnel, after `kiln switch`, and on Windows, where
+  nothing watched the server once `kiln start` had finished. A small
+  background process waits for the server to end; it takes no part in a
+  `kiln stop`, a restart or a switch, and ends with the server. Ctrl+C
+  closes the tunnel too when an earlier start had opened it, and also
+  while the new model is still loading. A tunnel kiln did not open is
+  left alone, `cursor_tunnel.sh`'s among them. A start now also refuses
+  a port another program holds, rather than taking that program's
+  answer for its own, and the TUI's Tunnel row names a tunnel left with
+  no server behind it.
+
 - **A proxy in the environment broke kiln's checks of its own
   server.** Local addresses no longer go through it.
+
 - **Windows: `kiln setup` said "Setup complete" after a download had
   failed**, and could leave half a `cloudflared.exe` behind. It now
   says what is missing and exits with an error.
+
 - **Asking for a quant below the usual floor dropped its MTP head and
   vision projector** although they fit.
+
 - **macOS and Linux: `kiln update` stopped halfway could leave no
   llama.cpp.** The old build is put back.
+
 - **Turning a client off gives back what it replaced.** `kiln opencode
   --remove` looks at all of OpenCode's config names, and `kiln pi
   --remove` restores pi's earlier default model.
+
 - `KILN_MIN_CTX` accepts `96K` as well as `98304`.
 
 - **A vision projector whose precision kiln did not know counted as
@@ -294,11 +417,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   projector by its precision and knew only `f16`, `bf16` and `q8_0`.
   Any projector now ranks above none. No model kiln already had was
   affected.
+
 - **Linux: a start without a tunnel left the last start's tunnel up.**
   With `KILN_NO_TUNNEL=1`, `kiln start` stopped the old tunnel only
   after the new model had loaded, so the old public URL stayed open
   while it loaded, and for good if the load failed. The tunnel now
   stops before the model starts. macOS, Fedora and Windows already did.
+
 - **`kiln tui` and `kiln start` made the server log "unauthorized:
   Invalid API Key" about themselves.** To find out what was on the
   port before sending it the key, kiln asked `/v1/models` without one,
@@ -309,10 +434,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the key once it has seen the name. A build without the header is
   asked as before, and so is an address given with `--url` that goes
   through a proxy which replaces the header.
+
 - **Every start of Muse Glimmer showed "an error" in Activity.**
   llama.cpp logs one line at error level while it sizes a DFlash
   model's memory, and says in the line that it is normal. The readable
   log leaves it out.
+
 - **A download in `kiln tui` filled Activity with copies of its
   progress bar.** A recent huggingface_hub (seen with 2.4) draws a
   download as two bars on two rows. The app reads the output from a
@@ -321,6 +448,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   line redrawn in place again: how much has arrived and how fast, then
   a closing line for each bar, the second with the file's size. At a
   terminal, `kiln get` still shows both bars.
+
+- **`kiln update` on Windows stops when a server is running from
+  `llama-bin\`.** Windows will not move that folder while a
+  llama-server from it is running. The update then went on to write
+  the new build over the running one, which can fail partway and leave
+  a mix of the two. It now stops with nothing changed and says to run
+  `kiln stop` first, and finds that out before the 400 MB download.
+
+- **`kiln update` no longer deletes the build it kept before it knows
+  the new one is in.** It sets the old copy aside, and puts it back if
+  the move or the new build fails. On Windows, a new build with no
+  `llama-server.exe` in it now puts the old one back instead of ending
+  the script.
 
 ### Removed
 
@@ -334,107 +474,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   llama-server command line that had already drifted from the start
   scripts, and nothing tested them. To serve from a batch job, run
   `kiln start` from the job script instead.
-
-## [1.4.2] — 2026-12-10
-
-### TLDR
-
-- `kiln update` upgrades llama.cpp to the newest build on macOS and
-  Linux too, from any folder.
-- `kiln get` now upgrades llama.cpp itself when a model needs a newer
-  build, then downloads the model, on every platform. At a terminal it
-  asks first.
-- The llama.cpp build an upgrade replaces is kept by its number
-  (`llama-bin-b13019/`), so you can go back to it if a model runs
-  slower on the new one.
-- Downloads in `kiln tui` show a progress bar with speed and time left,
-  so a big download no longer looks stalled.
-- The benchmark can check fidelity on your machine: press `b`, then `v`,
-  and each setup's predictions are compared with the published full-model
-  sample (Qwen4, Qwen3.8-27B), shown as one percentage of "same next
-  token as the full model".
-- Generation speed is also shown against a rough ceiling from your GPU's
-  memory bandwidth. Real setups reach well under it; llama.cpp gets about
-  a third of the way on Qwen4.
-- Upgrading llama.cpp from `kiln tui` (`g`) works on macOS and Linux,
-  not just Windows.
-- On Windows, `kiln update` stops safely instead of half-overwriting a
-  build while a server runs from it.
-
-### Added
-
-- **`kiln update` on macOS and Linux, WSL included.** It replaces
-  `llama-bin/` with the newest llama.cpp build, picked as `kiln setup`
-  picks it (the CUDA build matched to the driver, then Vulkan, then
-  CPU; Metal on Apple Silicon), and keeps the build it replaces by its
-  number, in `llama-bin-b13019/` for b13019, as `kiln update` now does
-  on Windows too. It downloads
-  nothing when the newest build is already installed and whole. It
-  reinstalls a build that has lost its CUDA, Vulkan or Metal backend,
-  or whose CUDA runtime is older than the driver now takes (12 under a
-  13 driver). A new build that will not run on the machine never
-  replaces the old one. It acts on the kiln checkout whichever folder
-  you type it in. Before, the only way was
-  `mv llama-bin llama-bin-backup && ./kiln.sh setup`, and that worked
-  only from inside the checkout. A model already serving keeps running
-  on the old build until its next start.
-- **`kiln get` upgrades llama.cpp itself when the model needs a newer
-  build**, on every platform, and then downloads it. Before, it stopped
-  and printed the commands to run. At a terminal it asks first, since
-  the new build is the one every model then runs on; in `kiln tui`, the
-  download dialog says so before you confirm. If the upgrade fails, or
-  you say no, nothing is downloaded, and it says why.
-- **A download in `kiln tui` shows its progress bar**: how far each file
-  has got, its size, the speed and the time left, at the bottom of
-  Activity, redrawn once a second. Before, the app showed nothing
-  between "Downloading" and "saved", so a 35 GB download looked as if
-  it had stalled. huggingface_hub drew its bar only into a terminal, and
-  the app reads the output from a file. It now draws it there too, on
-  every platform, for every huggingface_hub kiln accepts (0.22 on) and
-  every way it downloads (plain HTTP, hf_transfer, Xet). The Unix and
-  Windows downloads now run the same fetch script.
-- **Optional on-device fidelity check.** Press `b`, then `v` in the TUI
-  to compare next-token predictions with published stock BF16 samples for
-  Qwen4-35B-A3B and Qwen3.8-27B. Each reference
-  ships with kiln and works offline. Results show top-token agreement,
-  approximate prediction drift, and the catalog baseline where available.
-  Earlier checks on
-  the same GPU stay available when you switch quants or context sizes.
-  Multiple installed quants can also be selected and timed in one run.
-- **Generation speed against a bandwidth estimate.** For recognized
-  GPUs, the benchmark compares MTP-off generation speed with the peak
-  memory bandwidth divided by estimated active weight bytes per token.
-  It is a rough ceiling that no real setup reaches: llama.cpp gets
-  about a third of the way on Qwen4 on an RTX 5090.
-
-### Changed
-
-- **`kiln update` keeps the build it replaces by its number** on every
-  platform: `llama-bin-b13019/` rather than `llama-bin-backup/`, so the
-  next update keeps its own build beside it, not over it. A model can
-  run faster on one build than another; the update says how to go
-  back. A build whose number cannot be read still goes to
-  `llama-bin-backup/`. Builds kept earlier stay until you delete them.
-- **Upgrading llama.cpp from `kiln tui` works on macOS and Linux too.**
-  `g` and the `Next:` step that upgrades llama.cpp were Windows only.
-  The step now appears on every platform for a build too old for a
-  model on disk, or one without MTP. `./kiln.sh status` suggests
-  `./kiln.sh update` for the same two cases, and `kiln start` names
-  `kiln update` when it refuses an older build.
-
-### Fixed
-
-- **`kiln update` on Windows stops when a server is running from
-  `llama-bin\`.** Windows will not move that folder while a
-  llama-server from it is running. The update then went on to write
-  the new build over the running one, which can fail partway and leave
-  a mix of the two. It now stops with nothing changed and says to run
-  `kiln stop` first, and finds that out before the 400 MB download.
-- **`kiln update` no longer deletes the build it kept before it knows
-  the new one is in.** It sets the old copy aside, and puts it back if
-  the move or the new build fails. On Windows, a new build with no
-  `llama-server.exe` in it now puts the old one back instead of ending
-  the script.
 
 ## [1.4.1] — 2026-12-07
 

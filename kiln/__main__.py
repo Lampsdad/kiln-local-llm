@@ -35,6 +35,7 @@ MODULES = {
     "doctor": "kiln.features.doctor",
     "optimize": "kiln.features.optimize",
     "switch": "kiln.features.switch",
+    "tunnel": "kiln.features.tunnel",
     "community": "kiln.features.community",
     "selfupdate": "kiln.features.selfupdate",
     "bench": "kiln.features.bench",

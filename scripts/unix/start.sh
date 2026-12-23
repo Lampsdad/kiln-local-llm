@@ -74,6 +74,14 @@ NO_TUNNEL=""
 if [ -n "${KILN_NO_TUNNEL:-}" ] || [ -n "$TUNNEL_OFF" ]; then
     NO_TUNNEL=1
 fi
+# From here a Ctrl+C has to close what is up: no server is behind the
+# last start's tunnel until this one has loaded, which takes minutes, and
+# a background job started by a script ignores SIGINT, so the server
+# would go on holding the GPU. Before the stop, it changes nothing.
+SERVER_PID=""
+CF_PID=""
+trap 'kiln_shutdown "$SERVER_PID" "$CF_PID" "$PORT"' INT TERM
+
 # Linux leaves the tunnel up across restarts, for a stable URL. Not
 # for a start that is to have none: left until the new server had
 # loaded, the old public URL reached it for those minutes, and for
@@ -136,8 +144,6 @@ if [ "${CTX:-0}" -gt 0 ] && [ -n "${KILN_PY:-}" ] && [ -z "${KILN_NO_OPTIMIZE:-}
 fi
 
 # ── start llama-server ───────────────────────────────────────
-# No tunnel yet. The trap below reads CF_PID when Ctrl+C arrives.
-CF_PID=""
 # -b 4096 -ub 1024, as start.bat passes, and as
 # hardware.py sizes the compute buffer (COMPUTE_BUF_MIB). Without them
 # llama.cpp's 2048/512 applied here: on the 5090 (b12973), Qwen3.8-27B
@@ -200,11 +206,6 @@ while :; do
     else
         kiln_launch_server
     fi
-    # Installed now, not with the tunnel: the health poll below takes
-    # minutes, and a background job started by a script ignores SIGINT, so
-    # without this Ctrl+C would leave the server holding the GPU.
-    trap 'kiln_shutdown "$SERVER_PID" "$CF_PID"' INT TERM
-
     # ── wait for server to be ready (health poll) ────────────────
     echo "Waiting for server to load ($LOAD_TIME)..."
     # Checks every half second, with the key kept off curl's command line,

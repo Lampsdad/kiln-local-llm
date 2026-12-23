@@ -264,7 +264,9 @@ need no change. The steps:
    RTX 5090 the whole switch took about a minute from Muse Glimmer to
    Qwen4 read from disk, and 36 s back to Glimmer, which was still in
    memory. A public tunnel stays open at the same URL.
-   With `KILN_NO_TUNNEL=1` or the tunnel turned off, it closes.
+   With `KILN_NO_TUNNEL=1` or the tunnel turned off, it closes. It also
+   closes, as after `kiln start`, within about ten seconds of the
+   server ending by itself.
 4. **Verifies, then tells the clients.** Only when the new server
    answers with this checkout's key, and serves the model and quant
    that were asked for, does kiln point OpenCode, pi, Cursor and the
@@ -981,7 +983,7 @@ release, so old paths keep working.
 | `features/pi_agent.py` | Writes the `kiln` provider into pi's `models.json`, with the same server probe and context sizing as `opencode.py`. Behind `kiln pi`. |
 | `features/client_config.py` | What `opencode.py` and `pi_agent.py` share: reading and writing a client's JSON config safely, on each side of WSL. |
 | `features/clients.py` | A ready hook (see `core/features.py`): once the server answers, moves every OpenCode and pi config kiln set up onto the model served. |
-| `features/tunnel.py` | The tunnel as a feature, and its facts for the TUI: whether `cloudflared` is installed, the tunnel's URL, why the last start had none. |
+| `features/tunnel.py` | The tunnel as a feature, and its facts for the TUI: whether `cloudflared` is installed, the tunnel's URL, why the last start had none. Leaves a small process behind each start and switch that closes the tunnel if the server ends by itself. |
 | `features/doctor.py` | Setup checks, local model requests and the shareable `kiln doctor` report. |
 | `features/optimize.py` | Live memory budget, startup retries, working settings and llama.cpp build restoration. |
 | `features/switch.py` | `kiln switch`: checks the new model while the old one serves, waits for replies in progress, restarts through the launcher on the same port and key, verifies, then moves the clients; restores the previous model once if the load fails. |

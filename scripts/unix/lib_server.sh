@@ -16,7 +16,7 @@
 #                                 returns 1 once PID has exited
 #    kiln_wait_tunnel_url LOG PID the quick-tunnel address cloudflared
 #                                 prints into LOG, or nothing
-#    kiln_shutdown SERVER CF      the Ctrl+C handler of the start scripts
+#    kiln_shutdown SERVER CF PORT the Ctrl+C handler of the start scripts
 #    kiln_server_crashed CODE PORT PID   what the start that ran PID does
 #                                 once it has exited with an error
 #
@@ -139,6 +139,12 @@ kiln_shutdown() {
     if [ -n "${2:-}" ]; then
         kill "$2" 2>/dev/null || true
         rm -f ./cloudflared.url
+    fi
+    # A start can serve through the tunnel an earlier one opened, which
+    # goes too. Not when it has yet to stop that one's server.
+    if [ -n "${3:-}" ]; then
+        if [ -z "$1" ] && [ -n "$(kiln_server_pids "$3")" ]; then exit 0; fi
+        kiln_close_tunnel "$3" || true
     fi
     # The judge's stop hook keeps the judge while the model still
     # answers, so let the server go first: up to 5 s, looking every

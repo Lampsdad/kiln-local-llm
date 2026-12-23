@@ -141,6 +141,7 @@ class Entry(unittest.TestCase):
         "doctor": (["--help"], {}, 0, "usage: kiln doctor"),
         "optimize": (["--help"], {}, 0, "usage: kiln optimize"),
         "switch": (["--help"], {}, 0, "usage: kiln switch"),
+        "tunnel": ([], {}, 2, "usage: tunnel watch"),
         "community": (["--help"], {}, 0, "usage: kiln share"),
         "selfupdate": (["--help"], {}, 0, "usage: kiln self-update"),
         # argv[0] is the module's own file, as when it was run directly.
@@ -201,7 +202,7 @@ class Forwarders(unittest.TestCase):
     # likewise never had a scripts/ entry point.
     NAMES = sorted(n for n in entry.MODULES
                    if n not in ("board", "sweep", "fidelity", "gguf", "judge",
-                                "doctor", "optimize", "switch",
+                                "doctor", "optimize", "switch", "tunnel",
                                 "community"))
 
     def test_each_old_path_is_still_there(self):

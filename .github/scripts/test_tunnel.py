@@ -348,6 +348,181 @@ class LeftOpen(unittest.TestCase):
             self.assertEqual(tunnel.board_row(ctx), {"url": "", "error": ""})
 
 
+class Watched(unittest.TestCase):
+    """tunnel.watch, which a start or a switch leaves behind: what it does
+    once the server on the port has ended."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.port = random.randint(50000, 59000)
+        self.windows = sys.platform == "win32"
+        for name in ("unix", "windows"):
+            shutil.copytree(os.path.join(ROOT, "scripts", name),
+                            os.path.join(self.root, "scripts", name))
+        os.mkdir(os.path.join(self.root, ".kiln"))
+        self.hooks = []
+        for name, value in (("ROOT", self.root), ("GRACE", 0.5),
+                            ("STOPPED", self.path("stopped-servers")),
+                            ("TUNNEL_PID", self.path("tunnel.pid"))):
+            self.patch(tunnel, name, value)
+        self.patch(tunnel.features, "run_hook", self.hooks.append)
+        shell = (os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+                 if self.windows else shutil.which("bash"))
+        self.fakes = {}
+        for name in ("llama-server", "cloudflared"):
+            self.fakes[name] = os.path.join(self.root, name + (".exe" if self.windows else ""))
+            shutil.copy(shell, self.fakes[name])
+        self.procs = []
+        self.addCleanup(self.kill_all)
+        self.server = self.run_fake("llama-server", "--port %d" % self.port)
+        self.cf = self.run_fake("cloudflared", "tunnel --url http://localhost:%d" % self.port)
+        with open(tunnel.TUNNEL_PID, "w") as fh:
+            fh.write("%d\n" % self.cf.pid)
+
+    def patch(self, obj, name, value):
+        p = unittest.mock.patch.object(obj, name, value)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def path(self, name):
+        return os.path.join(self.root, ".kiln", name)
+
+    def run_fake(self, name, args):
+        if self.windows:
+            argv = '"%s" /d /c "set /p x= & rem" %s' % (self.fakes[name], args)
+            kw = {"creationflags": subprocess.CREATE_NO_WINDOW}
+        else:
+            argv = [self.fakes[name], "-c", "while :; do sleep 0.2; done", name] + args.split()
+            kw = {}
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, **kw)
+        self.procs.append(p)
+        time.sleep(0.3)
+        return p
+
+    def kill_all(self):
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+            p.stdin.close()
+
+    def after(self, act):
+        """Watch, and once it is waiting for the server, act."""
+        waiting = threading.Event()
+        real = tunnel.wait_for_end
+
+        def wait(pid):
+            self.assertEqual(pid, self.server.pid)
+            waiting.set()
+            real(pid)
+        self.patch(tunnel, "wait_for_end", wait)
+        t = threading.Thread(target=tunnel.watch, args=(self.port,), daemon=True)
+        t.start()
+        self.assertTrue(waiting.wait(120))
+        time.sleep(0.5)
+        self.assertTrue(t.is_alive())
+        self.assertIsNone(self.cf.poll())
+        act()
+        t.join(120)
+        self.assertFalse(t.is_alive())
+        time.sleep(0.5)
+        return self.cf.poll() is not None
+
+    def crash(self):
+        self.server.kill()
+        self.server.wait()
+
+    def stop(self):
+        if self.windows:
+            subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                            os.path.join(self.root, "scripts", "windows", "kiln_server.ps1"),
+                            "-Port", str(self.port), "-Stop"], timeout=120,
+                           stdin=subprocess.DEVNULL)
+        else:
+            subprocess.run(["bash", "-c", ". scripts/unix/lib_server.sh; kiln_stop_server %d"
+                            % self.port], cwd=self.root, timeout=60)
+
+    def test_a_crash_closes_the_tunnel_and_unhooks_cursor(self):
+        self.assertTrue(self.after(self.crash))
+        self.assertEqual(self.hooks, ["stop"])
+
+    def test_a_server_stopped_on_purpose_leaves_it_to_whoever_did(self):
+        self.assertFalse(self.after(self.stop))
+        self.assertEqual(self.hooks, [])
+
+    def test_a_server_that_takes_over_keeps_the_tunnel(self):
+        def replace():
+            self.crash()
+            self.run_fake("llama-server", "--port %d" % self.port)
+        self.assertFalse(self.after(replace))
+        self.assertEqual(self.hooks, [])
+
+    def test_an_old_note_about_the_same_pid_is_not_about_this_server(self):
+        with open(tunnel.STOPPED, "w") as fh:
+            fh.write("%d\n" % self.server.pid)
+        old = time.time() - 60
+        os.utime(tunnel.STOPPED, (old, old))
+        self.assertTrue(self.after(self.crash))
+
+    def test_a_server_already_gone(self):
+        self.crash()
+        tunnel.watch(self.port)
+        self.cf.wait(timeout=10)
+        self.assertEqual(self.hooks, ["stop"])
+
+    @unittest.skipIf(sys.platform == "win32", "cursor_tunnel.sh is Unix only")
+    def test_a_tunnel_no_start_opened_is_left_and_not_watched(self):
+        os.remove(tunnel.TUNNEL_PID)
+        with unittest.mock.patch.object(tunnel.subprocess, "Popen") as popen:
+            tunnel.on_ready({"url": QUICK})
+        popen.assert_not_called()
+        self.assertFalse(self.after(self.crash))
+        self.assertEqual(self.hooks, [])
+
+    def test_the_ready_hook_as_a_start_runs_it(self):
+        # A process of its own, which the hook does not wait for.
+        shutil.copytree(os.path.join(ROOT, "kiln"), os.path.join(self.root, "kiln"),
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        script = os.path.join(self.root, "scripts", *(
+            ("windows", "start.bat") if self.windows else ("unix", "start.sh")))
+        with open(script, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertRegex(text, r"(?m)^(set )?PORT=8080$")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(text.replace("PORT=8080", "PORT=%d" % self.port))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KILN_")}
+        env.update(HOME=self.root, USERPROFILE=self.root, KILN_NO_CLIENTS="1")
+        r = subprocess.run([sys.executable, os.path.join(self.root, "kiln", "__main__.py"),
+                            "hooks", "ready", QUICK + "/v1"], cwd=self.root, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        time.sleep(1)
+        self.assertIsNone(self.cf.poll())
+        self.crash()
+        self.cf.wait(timeout=90)
+        # It still runs the stop hooks, from the folder this deletes.
+        for _ in range(100):
+            try:
+                shutil.rmtree(self.root)
+                break
+            except OSError:
+                time.sleep(0.2)
+        os.makedirs(self.root, exist_ok=True)
+
+    def test_the_hook_leaves_a_watcher_that_holds_no_terminal(self):
+        with unittest.mock.patch.object(tunnel.subprocess, "Popen") as popen:
+            tunnel.on_ready({"url": QUICK})
+        argv, kw = popen.call_args[0][0], popen.call_args[1]
+        self.assertEqual(argv[2:], ["tunnel", "watch", "8080"])
+        for name in ("stdin", "stdout", "stderr"):
+            self.assertEqual(kw[name], subprocess.DEVNULL)
+        self.assertTrue(kw.get("start_new_session") or kw.get("creationflags"))
+
+
 class NothingKillsByName(unittest.TestCase):
     """Every script goes through the rule above, on both platforms."""
 

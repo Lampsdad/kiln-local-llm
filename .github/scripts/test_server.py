@@ -382,9 +382,10 @@ class ShutdownHandler(Sandbox):
         server.wait(timeout=5)
         tunnel.wait(timeout=5)
 
-    def test_a_reused_tunnel_is_left_running(self):
+    def test_a_reused_tunnel_kiln_did_not_open_is_left_running(self):
         # start.sh on Linux leaves a tunnel that was already up, and sets
-        # CF_PID empty for it.
+        # CF_PID empty for it. One that a kiln start opened is closed by
+        # its PID in .kiln/tunnel.pid: see RealStart.
         server = self.spawn("server", "sleep", "300")
         tunnel = self.spawn("tunnel", "sleep", "300")
         r = self.lib('kiln_shutdown "$2" "$3"; echo notreached', str(server.pid), "")
@@ -501,11 +502,16 @@ class StartScripts(unittest.TestCase):
                 self.assertEqual(len(traps), 1)
                 # Single quotes, so the PIDs are read when Ctrl+C arrives.
                 self.assertEqual(lines[traps[0]],
-                                 "trap 'kiln_shutdown \"$SERVER_PID\" \"$CF_PID\"' INT TERM")
-                self.assertLess(launch, traps[0])
-                self.assertLess(traps[0], poll)
-                # The trap reads CF_PID before any tunnel exists.
-                self.assertLess(lines.index('CF_PID=""'), launch)
+                                 "trap 'kiln_shutdown \"$SERVER_PID\" \"$CF_PID\" \"$PORT\"' INT TERM")
+                # Before the old server goes, whose tunnel stays up.
+                stop = next(i for i, line in enumerate(lines)
+                            if line.startswith("kiln_stop_server "))
+                self.assertLess(traps[0], stop)
+                self.assertLess(stop, launch)
+                self.assertLess(launch, poll)
+                # The trap reads both before either exists.
+                self.assertLess(lines.index('SERVER_PID=""'), traps[0])
+                self.assertLess(lines.index('CF_PID=""'), traps[0])
 
     def test_each_platform_runs_the_one_script(self):
         for plat in ("linux", "fedora", "mac"):
@@ -816,6 +822,56 @@ class RealStart(Sandbox):
         time.sleep(0.3)
         self.assertEqual(self.tunnels(), tunnel)
         self.assertNotIn("stop", self.read("hooks"))
+
+    def test_ctrl_c_closes_a_tunnel_an_earlier_start_opened(self):
+        self.start("a")
+        self.start("b")
+        self.ended("a")
+        self.assertEqual(len(self.tunnels()), 1)
+        self.procs["b"].send_signal(signal.SIGINT)
+        self.assertEqual(self.ended("b")[0], 0)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertTrue(self.read("hooks").endswith("\nstop\n"))
+
+    def test_ctrl_c_while_loading_closes_the_last_ones_tunnel(self):
+        self.start("a")
+        os.remove(os.path.join(self.root, "launched"))
+        self.write("loading", "")
+        late = threading.Thread(target=self.start, args=("b",), daemon=True)
+        late.start()
+        for _ in range(200):
+            if self.read("launched") is not None:
+                break
+            time.sleep(0.1)
+        self.procs["b"].send_signal(signal.SIGINT)
+        self.assertEqual(self.ended("b")[0], 0)
+        late.join(10)
+        time.sleep(0.3)
+        self.assertEqual(self.tunnels(), [])
+
+    def test_ctrl_c_before_the_old_server_stops_leaves_it_and_its_tunnel(self):
+        self.start("a")
+        tunnel = self.tunnels()
+        r = subprocess.run(["bash", "-c", 'set -euo pipefail; . scripts/unix/lib_server.sh; '
+                            '. scripts/unix/lib_tunnel.sh; kiln_hooks() { echo HOOKS; }; '
+                            'kiln_shutdown "" "" %d' % self.port], cwd=self.root,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("HOOKS", r.stdout)
+        self.assertEqual(self.tunnels(), tunnel)
+        self.assertIsNone(self.procs["a"].poll())
+
+    def test_ctrl_c_leaves_a_tunnel_kiln_start_did_not_open(self):
+        cf = self.spawn("own tunnel", os.path.join(self.root, "bin", "cloudflared"),
+                        "tunnel", "--url", "http://127.0.0.1:%d" % self.port)
+        time.sleep(0.3)
+        self.start("a")
+        self.procs["a"].send_signal(signal.SIGINT)
+        self.assertEqual(self.ended("a")[0], 0)
+        time.sleep(0.3)
+        self.assertIsNone(cf.poll())
 
     def test_a_stop_is_not_a_crash(self):
         self.start("a")

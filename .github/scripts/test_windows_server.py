@@ -339,6 +339,11 @@ class OnlyKilnsServer(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.port = random.randint(50000, 59000)
         root = os.environ.get("SystemRoot", r"C:\Windows")
+        self.tmp = tmp.name
+        # A copy: it writes down what it stopped in its checkout's .kiln.
+        self.ps1 = os.path.join(tmp.name, "scripts", "windows", "kiln_server.ps1")
+        os.makedirs(os.path.dirname(self.ps1))
+        shutil.copyfile(SERVER, self.ps1)
         self.fake = os.path.join(tmp.name, "llama-server.exe")
         shutil.copyfile(os.path.join(root, "System32", "cmd.exe"), self.fake)
         self.procs = {}
@@ -363,7 +368,7 @@ class OnlyKilnsServer(unittest.TestCase):
 
     def script(self, *args):
         return subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                               "-File", SERVER, "-Port", str(self.port), *args],
+                               "-File", self.ps1, "-Port", str(self.port), *args],
                               stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=120)
 
@@ -388,6 +393,19 @@ class OnlyKilnsServer(unittest.TestCase):
         self.assertEqual(self.script().returncode, 1)
         self.assertEqual(self.script("-Stop").returncode, 1)
         self.assertEqual(self.alive(), ["longer", "next"])
+
+    def test_a_stop_is_written_down_and_list_names_the_server(self):
+        self.assertEqual(self.script("-List").stdout.split(), [])
+        self.spawn("next", "--port %d" % (self.port + 1))
+        self.spawn("kiln", "--port %d" % self.port)
+        pid = str(self.procs["kiln"].pid)
+        r = self.script("-List")
+        self.assertEqual((r.returncode, r.stdout.split()), (0, [pid]))
+        record = os.path.join(self.tmp, ".kiln", "stopped-servers")
+        self.assertFalse(os.path.exists(record))
+        self.assertEqual(self.script("-Stop").returncode, 0)
+        with open(record) as fh:
+            self.assertEqual(fh.read().split(), [pid])
 
     def test_equals_form_is_kilns_too(self):
         self.spawn("kiln", "--port=%d" % self.port)
