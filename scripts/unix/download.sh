@@ -8,6 +8,8 @@
 #    ./kiln.sh get --dry-run            # list the files and size only
 #    ./kiln.sh get --yes                # no question at a terminal
 set -euo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/../.."
 

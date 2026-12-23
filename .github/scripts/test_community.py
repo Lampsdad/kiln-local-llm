@@ -2,8 +2,10 @@
 goes through, the table built from reports, and where kiln hardware and
 kiln tui show it. Nothing here reaches the network, a GPU or a server.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import argparse
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -149,6 +151,9 @@ class Reports(unittest.TestCase):
             "another version": report(kiln_report=2),
             "a bad id": report(rid="../../etc"),
             "a bad date": report(date="yesterday"),
+            "a day that does not exist": report(date="9999-99-99"),
+            "a measured day that does not exist": report(
+                setups=[setup(measured="2026-02-30")]),
             "no gpu": report(gpu="<>"),
             "an unknown platform": report(platform="amiga"),
             "a kiln version with more in it": report(kiln="v1.4.1 + 2 commits"),
@@ -377,6 +382,41 @@ class Share(Sandbox):
         self.assertRegex(again, "^[0-9a-f]{16}$")
         self.assertNotEqual(again, first)
 
+    def test_an_id_it_cannot_use_is_said_and_not_replaced(self):
+        self.write(self.results, bench_doc())
+        real = open
+
+        def refused(path, *a, **kw):
+            if path == self.ids:
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, *a, **kw)
+
+        # There but not to be opened just now: a new one would count
+        # this machine twice.
+        self.write(self.ids, {"id": "0011223344556677"})
+        with mock.patch("builtins.open", refused):
+            code, out = self.share()
+        self.assertEqual(code, 1)
+        self.assertIn("Permission denied", out)
+        with open(self.ids, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {"id": "0011223344556677"})
+        # None yet, and nowhere to write it.
+        os.remove(self.ids)
+        with mock.patch.object(config, "write", side_effect=PermissionError(
+                13, "Permission denied", self.ids)):
+            code, out = self.share()
+        self.assertEqual(code, 1)
+        self.assertIn("Permission denied", out)
+        self.assertFalse(os.path.exists(self.saved))
+
+    def test_a_setup_that_loaded_and_failed_later_is_not_shared(self):
+        doc = bench_doc()
+        doc["results"][1].update(load_s=20.0, error="completion answered 500")
+        self.write(self.results, doc)
+        code, out = self.share("--json")
+        self.assertEqual(code, 0, out)
+        self.assertEqual({s["variant"] for s in json.loads(out)["setups"]}, {"9b"})
+
     def test_help_explains_the_preview_and_prefilled_link(self):
         with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
             share.main(["--help"])
@@ -452,6 +492,20 @@ class Maintainer(Sandbox):
                 with self.assertRaises(ValueError):
                     community_table.add(text, store)
         self.assertFalse(os.path.exists(store))
+
+    def test_a_date_still_to_come_is_refused(self):
+        # The latest date wins, so it would keep its machine's later
+        # reports out of the table for good.
+        store = os.path.join(self.dir, "reports.jsonl")
+        today = datetime.date.today()
+        for days, ok in ((0, True), (1, True), (3, False), (30000, False)):
+            text = json.dumps(report(date=str(today + datetime.timedelta(days=days))))
+            with self.subTest(days):
+                if ok:      # tomorrow, in another time zone
+                    self.assertTrue(community_table.add(text, store)[1])
+                else:
+                    with self.assertRaisesRegex(ValueError, "in the future"):
+                        community_table.add(text, store)
 
     def test_the_script_refuses_without_a_traceback(self):
         store = os.path.join(self.dir, "reports.jsonl")

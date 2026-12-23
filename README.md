@@ -174,7 +174,7 @@ Name any model by its variant id: `kiln get gemma-26b`, then
   [what abliteration costs](docs/models.md#what-abliteration-costs)
   before you tunnel one.
 - **Needs llama.cpp:** for Qwen4, Gemma 4, Inkling 2 Mini and Muse
-  Glimmer, `kiln get` stops before downloading onto an older build, and
+  Glimmer, `kiln get` upgrades an older build before it downloads, and
   `kiln start` refuses one. The 27B's MTP head needs b9180.
   [Updating](#updating-and-uninstalling) says how to upgrade.
 
@@ -277,10 +277,10 @@ key protects you on any shared network too.
 | `kiln key rotate` | throw it away and make a new one |
 | `kiln key set "MY-SECRET"` | use a passphrase you choose instead |
 
-`kiln key set` accepts anything on one line. Quote the key, as above,
-so the shell passes it whole. On Windows it also cannot contain a
-double quote. A new key takes effect on the next
-server start, and you paste it into Cursor again.
+`kiln key set` takes one line of plain ASCII letters, digits and signs,
+with no space at either end. Quote the key, as above, so the shell passes
+it whole. On Windows it also cannot contain a double quote. A new key
+takes effect on the next server start, and you paste it into Cursor again.
 
 To stay off the internet, set `KILN_NO_TUNNEL=1` before `kiln start`
 ([how](docs/reference.md#environment-variables)), or press `l` in the
@@ -310,8 +310,8 @@ build than the one you have, and asks first at a terminal.
    and `kiln pi --remove`.
 3. Take kiln off PATH: `kiln path --remove`.
 4. Delete the checkout. That removes `models/`, `llama-bin/`, `.kiln/`
-   (the app's Textual install, the feature switches and the usage
-   totals) and `api_key.txt`.
+   (the app's Textual install, your settings and the usage totals) and
+   `api_key.txt`.
 5. If setup installed cloudflared, remove it too: on Windows,
    `C:\Program Files (x86)\cloudflared`; on Linux,
    `~/.local/bin/cloudflared`, or `/usr/local/bin/cloudflared` on
@@ -334,7 +334,8 @@ Use `kiln doctor --no-inference` to leave a busy model alone, or
 **Out of memory at load.** On NVIDIA, kiln checks how much memory
 other apps are using before it starts the model. If the server exits
 with an allocation error, kiln tries up to two smaller windows and
-remembers the one that worked. Run [`kiln optimize`](docs/reference.md#kiln-optimize)
+remembers the one that worked, unless another app had taken the memory
+in the meantime. Run [`kiln optimize`](docs/reference.md#kiln-optimize)
 to see them. If the model still fails to load, close other GPU apps,
 start without the MTP head (`kiln start --no-mtp`), or get a smaller
 quant with `kiln get`.
@@ -372,6 +373,8 @@ More, and the FAQ: [docs/reference.md](docs/reference.md#troubleshooting).
   FAQ.
 - [docs/NOTES.md](docs/NOTES.md): why the tuned constants are what they
   are, and the measurements behind them.
+- [docs/user-stories/](docs/user-stories/README.md): what kiln promises,
+  story by story, with the test behind each promise.
 - [docs/SECURITY.md](docs/SECURITY.md) and
   [docs/CHANGELOG.md](docs/CHANGELOG.md).
 

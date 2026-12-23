@@ -42,13 +42,6 @@ _kiln_py="$KILN_PY"
 # An explicit VARIANT= always wins over both.
 if [ -z "${VARIANT:-}" ]; then
     case "${KILN_PICK:-}" in
-        hw)
-            if [ -n "$_kiln_py" ]; then
-                VARIANT="$("$_kiln_py" "$_kiln_root/kiln/__main__.py" hardware \
-                    --recommend 2>/dev/null | kiln_strip_cr |
-                    sed -n 's/^REC_FAMILY=//p' | head -1)"
-            fi
-            ;;
         disk)
             # Best family first, so a machine holding several starts
             # the one you would have picked by hand. The order is
@@ -73,6 +66,13 @@ if [ -z "${VARIANT:-}" ]; then
             fi
             ;;
     esac
+    # Nothing on disk to start: the model kiln get would download here,
+    # for start.sh to name.
+    if [ -z "${VARIANT:-}" ] && [ -n "${KILN_PICK:-}" ] && [ -n "$_kiln_py" ]; then
+        VARIANT="$("$_kiln_py" "$_kiln_root/kiln/__main__.py" hardware \
+            --recommend 2>/dev/null | kiln_strip_cr |
+            sed -n 's/^REC_FAMILY=//p' | head -1)"
+    fi
     : "${VARIANT:=base}"
 fi
 
@@ -119,6 +119,11 @@ if [ -z "$V_ID" ]; then
             V_UNCENSORED=1
             ;;
         *)
+            if [ -z "$_kiln_py" ]; then
+                echo "ERROR: without python3 on PATH kiln can start only base and ablit," >&2
+                echo "       not '${VARIANT}'." >&2
+                exit 1
+            fi
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
             echo "       Use qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b," >&2
             echo "       gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini," >&2

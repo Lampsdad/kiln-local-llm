@@ -11,6 +11,7 @@ that names a reference has a complete one. The server is a function
 here: a made-up model whose next-token distribution depends on the
 text before it.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import json
 import math
 import os

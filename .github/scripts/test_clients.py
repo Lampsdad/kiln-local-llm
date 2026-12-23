@@ -12,6 +12,7 @@ Hermetic: the configs live under a temporary directory, found through
 XDG_CONFIG_HOME and PI_CODING_AGENT_DIR; the server is a stand-in on a
 free port; the GPU probe is stubbed.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json

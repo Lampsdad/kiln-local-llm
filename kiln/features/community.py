@@ -40,8 +40,15 @@ SETUP_NUMBERS = ("ctx", "gen_tps", "prefill_tps", "deep_gen_tps", "accept_pct")
 
 
 def machine_id():
-    """This machine's report id: random, made the first time."""
-    rid = config.read(ID_FILE).get("id")
+    """This machine's report id: random, made the first time. OSError
+    when the file is there but cannot be opened, or cannot be written:
+    a new id would count this machine twice."""
+    try:
+        with open(ID_FILE, encoding="utf-8-sig") as fh:
+            doc = json.load(fh)
+    except (FileNotFoundError, ValueError, RecursionError):
+        doc = None
+    rid = doc.get("id") if isinstance(doc, dict) else None
     if isinstance(rid, str) and community.ID.match(rid):
         return rid
     rid = secrets.token_hex(8)
@@ -51,8 +58,9 @@ def machine_id():
 
 def measured(doc):
     """Each setup's latest clean speeds, then the setups of the latest
-    run that failed to load, which have none. A file from before speeds
-    were kept gives its one run."""
+    run that failed to load, which have none. One that loaded (load_s)
+    and failed later is neither. A file from before speeds were kept
+    gives its one run."""
     speeds = doc.get("speeds")
     if not isinstance(speeds, dict):
         speeds = {r.get("id"): dict(r, when=doc.get("when"))
@@ -61,7 +69,7 @@ def measured(doc):
     out = [dict(s, ok=True) for s in speeds.values() if isinstance(s, dict)]
     worked = {(s.get("variant"), s.get("quant"), bool(s.get("mtp"))) for s in out}
     for r in doc.get("results") or ():
-        if isinstance(r, dict) and r.get("error") and \
+        if isinstance(r, dict) and r.get("error") and "load_s" not in r and \
                 (r.get("variant"), r.get("quant"), bool(r.get("mtp"))) not in worked:
             out.append(dict(r, ok=False, when=doc.get("when")))
     return out
@@ -77,7 +85,7 @@ def setup_of(s):
     if s["ok"]:
         raw.update((k, s[k]) for k in SETUP_NUMBERS if s.get(k) is not None)
     when = str(s.get("when") or "")[:10]
-    if community.DATE.match(when):
+    if community.is_date(when):
         raw["measured"] = when
     try:
         return community.check_setup(raw)
@@ -195,7 +203,12 @@ def main(argv=None):
               "in kiln tui. Then kiln share prepares the report.")
         return 1
     try:
-        report, left = build(doc, machine_id())
+        rid = machine_id()
+    except OSError as e:
+        print("Could not use %s: %s" % (config.shown(ID_FILE), e.strerror or e))
+        return 1
+    try:
+        report, left = build(doc, rid)
     except ValueError as e:
         print("kiln share cannot make a report from %s: %s."
               % (os.path.basename(RESULTS_FILE), e))

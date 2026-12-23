@@ -278,7 +278,7 @@ def read(path=None):
         return {}, ""
     try:
         doc = json.loads(text)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         return {}, "not valid JSON: %s" % e
     if not isinstance(doc, dict):
         return {}, "not a JSON object"

@@ -10,6 +10,7 @@ would actually see go wrong.
 
 Hermetic: jobs run a Python one-liner rather than kiln.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import http.server
 import json
 import os
@@ -595,7 +596,8 @@ class Processes(unittest.TestCase):
         self.assertEqual(control.processes("linux", 8081), (False, False))
 
     def test_windows_asks_powershell_only_about_a_listed_exe(self):
-        listed = '"System","4"\n"cloudflared.exe","9"\n'
+        # The name winget can leave it with.
+        listed = '"System","4"\n"cloudflared-windows-amd64.exe","9"\n'
         calls = self.world(lambda argv: listed if argv[0] == "tasklist"
                            else "yes")
         self.assertEqual(control.processes("windows", 8080), (False, True))
@@ -1062,6 +1064,43 @@ class Output(unittest.TestCase):
         stale = j.view(0)
         self.assertTrue(stale["truncated"])
         self.assertEqual(stale["text"], "56789abcde")
+
+
+class Unlucky(unittest.TestCase):
+    def test_a_job_that_cannot_open_its_log_ends(self):
+        ctl = control.Control()
+        with mock.patch.object(control.tempfile, "mkstemp",
+                               side_effect=FileNotFoundError(2, "No such folder")):
+            job = ctl.spawn("get", "t", ["get"])
+        self.assertEqual(job.code, 127)
+        self.assertIn("could not run kiln", job._text)
+        self.assertIsNone(ctl.blocking("stopped"))
+
+    def test_nested_brackets_are_not_json(self):
+        self.assertIsNone(control.server.parse_json(b"[" * 100000))
+
+    def test_a_short_key_is_not_shown_and_the_disk_is_the_models_one(self):
+        slow = {"machine": {"vram_mib": 0}, "recommend": None,
+                "llama": {"installed": False}}
+        asked = []
+        with tempfile.TemporaryDirectory() as models, \
+                mock.patch.object(control.Control, "slow", lambda self: slow), \
+                mock.patch.object(control, "server_facts", lambda *a: {"state": "stopped"}), \
+                mock.patch.object(control, "client_facts", lambda *a: {}), \
+                mock.patch.object(control, "next_step", lambda *a: ""), \
+                mock.patch.object(control.plan, "MODELS_DIR", models), \
+                mock.patch.object(control.hardware, "detect_free_disk_mib",
+                                  lambda path: asked.append(path) or 2048):
+            ctl = control.Control()
+            shown = {}
+            for key in ("", "abcdefghij", "k" * 15, "abcdefghijklmnop"):
+                with mock.patch.object(control.server, "read_key", lambda: key):
+                    out = ctl.status()
+                shown[key] = out["key"]["masked"]
+                self.assertEqual(out["disk_free_gb"], 2)
+        self.assertEqual(shown, {"": "", "abcdefghij": "********", "k" * 15: "********",
+                                 "abcdefghijklmnop": "abcdef\u2026mnop"})
+        self.assertEqual(set(asked), {models})
 
 
 class Jobs(unittest.TestCase):

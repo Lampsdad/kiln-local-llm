@@ -31,6 +31,7 @@ fighting over one. Delete .kiln/ to remove it; the next `kiln tui`
 asks again.
 """
 
+import argparse
 import os
 import shutil
 import signal
@@ -93,9 +94,6 @@ def install():
     print(" It installs once, into %s inside this folder, and" % rel)
     print(" nowhere else. Delete that folder to remove it.")
     print()
-    if not sys.stdin.isatty():
-        print(" Run `kiln tui` from a terminal to install it.")
-        return False
     try:
         answer = input(" Install it now? [Y/n] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -139,10 +137,21 @@ def install():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    argparse.ArgumentParser(
+        prog="kiln tui",
+        description="Open kiln as a full-screen app: the status board, every "
+                    "everyday command on a key, and the benchmark. In it, ? "
+                    "lists the keys and q quits.").parse_args(argv)
     if sys.version_info < (3, 9):
         print(" kiln tui needs Python 3.9 or newer; this is %d.%d."
               % sys.version_info[:2])
         print(" Everything else in kiln still works on this Python.")
+        return 1
+    # Textual draws on whatever it is given, so into a pipe or a file it
+    # wrote escape codes and never ended.
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(" kiln tui needs a terminal, and this is not one. "
+              "kiln status prints the board.")
         return 1
 
     if usable_here():

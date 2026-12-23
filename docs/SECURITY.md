@@ -23,7 +23,8 @@ thing standing between an anonymous request and your GPU.
 - The file is locked to your account on every launch — `chmod 600` on
   Unix, `icacls /inheritance:r /grant:r` on Windows — so other accounts on
   a shared machine cannot read it. A key written before this behaviour
-  existed gets re-locked the next time you start the server.
+  existed gets re-locked the next time you start the server. On Windows,
+  `kiln key` says so when the file could not be locked.
 - `api_key.txt` is in `.gitignore`, and CI fails the build if it is ever
   tracked.
 - `kiln opencode` does not copy the key into OpenCode's config. It writes
@@ -42,7 +43,12 @@ thing standing between an anonymous request and your GPU.
   kiln commands, so nothing typed into it reaches a command line. Its
   benchmark starts every setup with the tunnel off (`KILN_NO_TUNNEL=1`)
   and stops the server when it finishes, so measuring never puts a
-  server on a public URL.
+  server on a public URL. `kiln bench` and `kiln quality` stop kiln's
+  server and close its tunnel before they measure.
+- The tunnel's address is read from cloudflared's log, and that log can
+  also hold the URL of a request that failed, which whoever sent it
+  chose. kiln takes the first address in the log, because cloudflared
+  writes its own there before it takes any request.
 - To start without the tunnel yourself, press `l` in `kiln tui`, or set
   `KILN_NO_TUNNEL=1` before `kiln start`. That removes the public URL.
   llama-server still listens on your LAN, behind the key.
@@ -54,7 +60,8 @@ thing standing between an anonymous request and your GPU.
   tokens), the date counting began, and how far into each of the last
   few logs they were counted: the log's inode with a hash of its first
   bytes, and an offset. No prompt or reply text is written there.
-  `.kiln/config.json` holds only the feature switches.
+  `.kiln/config.json` holds your settings: the feature switches, the
+  default model and the slot count.
 - The judge (`kiln enable judge`, off unless you turn it on) listens
   on `127.0.0.1:8081` only: not your LAN and not the tunnel. It answers
   only a request addressed to this machine that carries no `Origin`
@@ -68,14 +75,16 @@ thing standing between an anonymous request and your GPU.
 - On Windows, a WSL or Docker container that publishes the same port
   takes `127.0.0.1:8080` ahead of llama-server. The tunnel forwards to
   `localhost`, so it would publish that program instead of the model.
-  `kiln tui` warns when it sees this, and finds llama-server by the
-  machine's name instead.
+  `kiln start` asks what answers there first, and opens no tunnel when
+  it is not the model it started; without Python it cannot ask.
+  `kiln tui` warns too, and finds llama-server by the machine's name
+  instead. Nothing asks again once the tunnel is up.
 
 | Command | What it does |
 |---|---|
 | `kiln key show` | print it (generates it on first use) |
 | `kiln key rotate` | discard and regenerate |
-| `kiln key set "MY-SECRET"` | use a passphrase of your own |
+| `kiln key set "MY-SECRET"` | use a passphrase of your own, in plain ASCII |
 
 Rotating takes effect on the next server start, and you must paste the new
 value into Cursor. OpenCode picks it up on its next start, and pi on

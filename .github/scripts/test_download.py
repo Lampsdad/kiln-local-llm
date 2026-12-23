@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """download.py's checks that run before anything is fetched, and what it
 says once the download is done."""
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import os
@@ -272,6 +273,20 @@ class Plan(unittest.TestCase):
                 rc, out, fetched, _, _ = self.run_unix(terminal=True, answer=answer)
                 self.assertEqual((rc, len(fetched)), (0, 1), out)
 
+    def test_ctrl_d_at_the_question_is_a_no(self):
+        rc, out, fetched, installed, _ = self.run_unix(terminal=True, answer=None)
+        self.assertEqual((rc, fetched, installed), (1, [], []), out)
+        self.assertIn("Nothing was downloaded.", out)
+
+    def test_end_of_input_is_not_an_empty_line(self):
+        code = ("import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); "
+                "from kiln.core import download; print(repr(download.ask('')))")
+        for typed, want in (("", "None"), ("\n", "''"), ("n", "'n'")):
+            out = subprocess.run([sys.executable, "-c", code, ROOT], input=typed,
+                                 stdout=subprocess.PIPE, universal_newlines=True,
+                                 timeout=60).stdout
+            self.assertEqual(out.strip(), want)
+
     def test_yes_does_not_ask(self):
         rc, _, fetched, _, asked = self.run_unix(terminal=True, yes=True)
         self.assertEqual((rc, len(fetched), asked), (0, 1, []))
@@ -289,7 +304,7 @@ class Plan(unittest.TestCase):
 
     def test_both_previews_count_a_shared_projector_once(self):
         from kiln.core import hardware
-        shared = set()
+        shared = {}
         plan = dict.fromkeys(download.SIDE, "")
         projector = next(iter(hardware.MODELS["base"]["mmproj"].values()))
         plan.update(REC_MMPROJ_FILE=projector.remote, REC_MMPROJ_LOCAL=projector.local)
@@ -300,6 +315,140 @@ class Plan(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 need = download.show_plan(vid, quant, files, plan, shared)
             self.assertEqual(need, size + (projector.bytes if vid == "base" else 0))
+
+    def stopped(self, remote, size, aside=False, etag="e"):
+        """What huggingface_hub leaves of REMOTE when it is stopped."""
+        import base64
+        import hashlib
+        folder = os.path.join("models", *([".download"] if aside else []),
+                              ".cache", "huggingface", "download")
+        os.makedirs(folder, exist_ok=True)
+        name = base64.urlsafe_b64encode(hashlib.sha1(
+            (remote + ".metadata").encode()).digest()).decode()
+        with open(os.path.join(folder, "%s.%s.incomplete" % (name, etag)), "wb") as fh:
+            fh.write(b"x" * size)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def left(self, vid="qwen4-35b", quant="Q4_K", **plan):
+        from kiln.core import hardware
+        files = hardware.weights_files(hardware.MODELS[vid], quant)
+        return files, download.left_to_get(
+            vid, quant, files, dict(dict.fromkeys(download.SIDE, ""), **plan))[1:]
+
+    def test_a_stopped_download_holds_room_but_is_still_to_get(self):
+        from kiln.core import hardware
+        files, (need, held) = self.left()
+        self.assertEqual(held, 0)
+        self.stopped(files[1], 65536)
+        self.stopped("another-model.gguf", 65536)
+        self.assertEqual(self.left()[1], (need, 65536))
+        # Of two versions, only one is gone on from: the smaller, to be safe.
+        self.stopped(files[1], 4096, etag="older")
+        self.assertEqual(self.left()[1], (need, 4096))
+        # Once the file is whole, what is left of a partial counts no more.
+        with open(os.path.join("models", files[1]), "wb") as fh:
+            fh.write(b"GGUF")
+        self.assertEqual(self.left()[1], (need - 4, 0))
+        # One whose local name differs is fetched aside.
+        vid, eyes = next((v, x) for v, fam in hardware.MODELS.items()
+                         for x in fam["mmproj"].values() if x.local != x.remote)
+        self.stopped(eyes.remote, 8192, aside=True)
+        self.assertEqual(self.left(vid, hardware.MODELS[vid]["quants"][0][0],
+                                   REC_MMPROJ_FILE=eyes.remote,
+                                   REC_MMPROJ_LOCAL=eyes.local)[1][1], 8192)
+
+    @unittest.skipIf(os.name == "nt", "a file with a hole")
+    def test_a_hole_holds_no_room(self):
+        files, _ = self.left()
+        self.stopped(files[0], 0)
+        name = next(n for n in os.listdir("models/.cache/huggingface/download"))
+        os.truncate(os.path.join("models/.cache/huggingface/download", name), 10 ** 9)
+        self.assertLess(self.left()[1][1], 10 ** 6)
+
+    def test_a_partial_as_long_as_the_file_is_still_fetched(self):
+        rc, out, fetched, _, _ = self.run_unix()
+        self.assertEqual(len(fetched), 1, out)
+        with mock.patch.object(download, "unfinished", lambda *a: 10 ** 12):
+            rc, out, fetched, _, _ = self.run_unix()
+        self.assertEqual((rc, len(fetched)), (0, 1), out)
+        self.assertIn(" To download: ~6.6 GB", out)
+
+    def test_the_room_is_measured_where_models_is(self):
+        asked = []
+        usage = mock.Mock(free=10 ** 12)
+        with mock.patch.object(download.shutil, "disk_usage",
+                               lambda path: asked.append(path) or usage):
+            for want in (".", "models"):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertTrue(download.space_ok("1.0"))
+                    self.run_unix(preview=True)
+                self.assertEqual(asked, [want, want])
+                asked.clear()
+                os.makedirs("models", exist_ok=True)
+
+    def both(self, free, *flags):
+        """kiln get both: the exit code, what it said and what it fetched."""
+        real, fetched = download.kv, []
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(download, "kv", lambda *a: dict(real(*a), **(
+                    {"REC_QUANT": "UD-Q5_K_XL"} if a[0] == "--recommend" else {}))), \
+                mock.patch.object(download.shutil, "disk_usage",
+                                  lambda path: mock.Mock(free=free)), \
+                mock.patch.object(download, "at_terminal", lambda: False), \
+                mock.patch.object(download, "install_hub", lambda: 0), \
+                mock.patch.object(download, "fetch_unix",
+                                  lambda *a: fetched.append(a) or 0), \
+                contextlib.redirect_stdout(out):
+            os.environ.pop("QUANT", None)
+            rc = download.main(["download.py", "unix"] + list(flags) + ["both"])
+        out.flush()
+        return rc, out.buffer.getvalue().decode(), fetched
+
+    def test_both_is_weighed_as_one_before_the_first_is_fetched(self):
+        from kiln.core import hardware
+        sizes = [dict(hardware.MODELS[v]["quants"])["UD-Q5_K_XL"] for v in ("base", "ablit")]
+        room = max(sizes) + 5 * 10 ** 9
+        self.assertLess(room, sum(sizes))
+        rc, out, fetched = self.both(room, "--dry-run")
+        self.assertEqual((rc, fetched), (0, []), out)
+        self.assertEqual(out.count("[WARN] not enough free space"), 1, out)
+        self.assertIn("not enough free space for both", out)
+        rc, out, fetched = self.both(10 ** 12)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("not enough free space", out)
+        # The heads and projectors too, on a machine whose GPU has room.
+        self.assertEqual([a[1] for a in fetched if "UD-Q5_K_XL" in a[1]],
+                         [hardware.weights_file(hardware.MODELS[v], "UD-Q5_K_XL")
+                          for v in ("base", "ablit")])
+
+    def test_a_card_too_small_is_not_one_that_could_not_be_read(self):
+        env = {"V_ID": "base", "V_LABEL": "Qwen3.8-27B", "V_REPO": "r", "V_PREFIX": "p",
+               "V_QUANTS": "UD-Q5_K_XL"}
+        for probed, said in (("1", "no quant of Qwen3.8-27B fits this GPU"),
+                             ("0", "could not size this GPU")):
+            def kv(*args):
+                found = {"PROBED": probed, "VRAM_MIB": "8188"}
+                return found if "--family" in args else dict(found, REC_FAMILY="9b")
+            with mock.patch.dict(os.environ, env), mock.patch.object(download, "kv", kv), \
+                    mock.patch.object(download, "lines", lambda *a: []), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                os.environ.pop("QUANT", None)
+                self.assertEqual(download.unix(preview=True), 0)
+            self.assertIn(said, out.getvalue())
+            self.assertEqual("./kiln.sh get 9b" in out.getvalue(), probed == "1")
+
+    def test_hf_transfer_is_asked_for_only_where_it_installed(self):
+        for here in (False, True):
+            with mock.patch.dict(os.environ), \
+                    mock.patch.object(download.subprocess, "call", lambda *a, **k: 1), \
+                    mock.patch.object(download, "can_import",
+                                      lambda name: here or name == "huggingface_hub"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
+                self.assertEqual(download.install_hub(), 0)
+                self.assertEqual("HF_HUB_ENABLE_HF_TRANSFER" in os.environ, here)
 
     def test_split_preview_excludes_parts_already_present(self):
         from kiln.core import hardware
@@ -505,6 +654,18 @@ class Progress(unittest.TestCase):
         self.assertIn("mmproj-F16.gguf: 100%", err)
         self.assertIn("saved: %s (0.0 GB)" % os.path.join("models", "mmproj-gemma-4-F16.gguf"),
                       out)
+
+    def test_a_failed_fetch_says_why_in_words(self):
+        hub = ("def hf_hub_download(**kw):\n    try:\n"
+               "        raise OSError(28, 'No space left on device')\n"
+               "    except OSError:\n        raise RuntimeError('gave up\\nmore')\n")
+        rc, _, err = self.fetch(hub, "w.gguf", "w.gguf")
+        self.assertEqual(rc, 1)
+        self.assertEqual(err, "ERROR: w.gguf was not downloaded: gave up\n"
+                              "       It began with: [Errno 28] No space left on device\n")
+        rc, _, err = self.fetch("def hf_hub_download(**kw):\n    raise KeyboardInterrupt\n",
+                                "w.gguf", "w.gguf")
+        self.assertEqual((rc, err), (130, ""))
 
     def test_tqdm_itself_draws_it(self):
         try:

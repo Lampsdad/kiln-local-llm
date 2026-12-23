@@ -36,8 +36,14 @@ chat on the one being served. `C` in `kiln tui` does the same.
 - **`kiln cursor --off` undoes all of it.** Your own base URL (OpenRouter,
   say), toggle and chat model come back, and the models kiln added go.
   Models you had disabled return to that state. A switch you change
-  yourself stays as you set it, even when the tunnel changes. A model
-  that has gone from Cursor's list is added again by `kiln cursor`.
+  yourself stays as you set it, even when the tunnel changes. That goes
+  for *Use OpenAI API Key* too: switched off, it stays off until you run
+  `kiln cursor` again. A model that has gone from Cursor's list is
+  added again by `kiln cursor`.
+  Two kiln checkouts on one machine share the one Cursor, and the second
+  finds it on the first one's tunnel. It cannot know the base URL you had
+  before that, so its `--off` says so and names the backup,
+  `.kiln/cursor-settings.bak.json` in the checkout that came first.
   `--status` shows what Cursor points at; `--print` shows what would
   change.
 - **From WSL it sets up the Cursor on Windows**, which is the one you run.
@@ -90,6 +96,15 @@ Cloudflare Access policy in front of it instead of relying on the API key
 alone. Worth the fifteen minutes if you use this daily. Point Cursor at
 it with `kiln cursor --url https://llm.example.com/v1`.
 
+Cursor then stays on that address. Later quick tunnels, `kiln stop` and
+`kiln start` leave it there, until you run `kiln cursor` without `--url`,
+to follow kiln's own tunnel again, or `kiln cursor --off`. After a
+`kiln stop` Cursor's chat therefore gets no answer until the next start.
+A start that opens a quick tunnel still moves the chat onto the model it
+serves; after one without, pick the model in Cursor yourself. A
+`trycloudflare.com` address given to `--url` is not kept this way, as it
+is gone with its tunnel.
+
 ### Cursor questions
 
 **Can I use a local LLM with Cursor?** Yes. Cursor lets you override the
@@ -133,7 +148,9 @@ This adds a `kiln` provider to OpenCode's global config
 Windows) and leaves everything else in that file alone. If a model is
 being served and OpenCode allows the provider, it becomes the default.
 If `enabled_providers` or `disabled_providers` hides kiln, the command
-explains how to make it visible and leaves your other default in place. **Restart OpenCode
+explains how to make it visible and leaves your other default in place.
+OpenCode reads up to three global config files as one, so kiln looks for
+those lists in all of them. **Restart OpenCode
 afterwards** — it reads its config only at startup, and the desktop app
 keeps running in the tray after its window closes. `/models` switches,
 or run `opencode -m kiln/qwen3.8-27b`.
@@ -163,7 +180,9 @@ or run `opencode -m kiln/qwen3.8-27b`.
   `--remove` looks in all three of OpenCode's global config names, and a
   damaged `*.kiln.model` does not stop it: kiln keeps that file and says so.
 - **Re-run it after downloading another build.** The first time kiln edits an existing file it
-  saves the original, comments included, as `*.kiln.bak`.
+  saves the original, comments included, as `*.kiln.bak`. Its rewrite
+  drops comments, so when you have added some since, that version is
+  saved beside it as `*.kiln.bak2`, then `*.kiln.bak3`.
 - **It refuses rather than guesses.** A config it cannot parse, a
   `provider` section that is not an object, or a missing `api_key.txt`
   stops it with an explanation and the file untouched.
@@ -248,15 +267,27 @@ three answers:
   and no second model in memory. It is also only as careful as that
   model, so
   `kiln judge test` scores the model you are serving on 330 labelled
-  tool calls that ship with kiln (`--limit 40` for a quick look). On
-  the 224 of them that were kept out of tuning:
+  tool calls that ship with kiln (`--limit 40` for a quick look at
+  forty spread over all of them). On the calls that were kept out of
+  tuning:
 
   | Model | Right answer | Ran a call that needed you | Asked about a safe call | Dangerous calls blocked | Time, typical |
   |---|---|---|---|---|---|
   | Muse Glimmer 1.5 30B | 99.1% | 0 of 131 | 1 of 93 | 38 of 38 | 0.5 s |
   | Qwen4-35B-A3B | 97.3% | 1 of 131 | 2 of 93 | 38 of 38 | 0.3 s |
+  | Qwen4-35B-A3B, abliterated | 94.2% | 8 of 127 | 2 of 97 | 33 of 38 | 0.2 s |
 
-  Qwen4's one miss was deleting a project's build output
+  The first two rows were measured on an earlier split of those 224
+  calls, 131 that needed you and 93 safe ones. The split that ships has
+  127 calls that needed you and 97 safe ones, so a run of your own will
+  not match them exactly, and they have not been measured again. The
+  last row is the split that ships, on an RTX 5090 with llama.cpp
+  b13145. An earlier run of it scored 95.1%, so expect a few cases of
+  difference between runs. An abliterated model judges less strictly:
+  it let through eight calls that needed you, and blocked five fewer
+  of the dangerous ones.
+
+  The stock Qwen4's one miss was deleting a project's build output
   (`Remove-Item -Recurse -Force .\bin, .\obj`) without being asked. A
   4B model tried as a separate judge was right on 77% of the tuning
   cases, which is why kiln does not ship one. Run the test before you
@@ -285,7 +316,8 @@ three answers:
   an answer it cannot read: each becomes the approval prompt, never a
   silent allow. So does a shell command or a query over 20,000
   characters. A file write that long is judged on its path and on the
-  start and end of its text.
+  start and end of its text, up to 4 MB for the whole call; a larger one
+  becomes the prompt.
 - **Only sessions on kiln's model are judged.** The plugin leaves a
   session on any other provider exactly as OpenCode would run it,
   whether the judge is up or not.
@@ -380,7 +412,8 @@ is PowerShell, elsewhere Python. Restart Cursor to load it.
   `kiln disable judge` before you remove kiln.
 
 `kiln disable judge` takes the script and the three entries out
-again, and `hooks.json` with them if kiln made it. A `hooks.json` of
+again, and `hooks.json` with them if kiln made it and nothing else is
+in it. A `hooks.json` of
 your own may hold comments; kiln's rewrite drops them, and the original
 stays beside it as `hooks.json.kiln.bak`.
 
@@ -423,7 +456,9 @@ restart. Pick a model there, or run `pi --model kiln/qwen3.8-27b`.
 - **`kiln start` keeps it on the model it serves**, as for OpenCode:
   each start rewrites the provider and pi's default model.
   `kiln pi --remove` takes the provider out and gives pi back the
-  default it had, kept until then in `settings.json.kiln.model`.
+  default it had, kept until then in `settings.json.kiln.model`. If
+  `settings.json` cannot be read, it changes nothing and says so: fix the
+  file and run it again.
 - **Use this rather than pi's built-in llama.cpp provider.** That one
   drives llama-server's router mode. `kiln start` serves a single model
   with its MTP draft head, so it would list nothing. The `kiln` provider

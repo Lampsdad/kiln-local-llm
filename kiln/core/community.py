@@ -18,6 +18,7 @@ RTX 4060 Ti comes with 8 or 16), model, quant and draft setting,
 counted over machines (a report's random id), each machine's latest
 figures only. A range is never shown from one machine.
 """
+import datetime
 import json
 import math
 import os
@@ -43,6 +44,17 @@ NUMBERS = {
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}\Z")
 ID = re.compile(r"[0-9a-f]{8,32}\Z")
 VERSION = re.compile(r"v\d+(?:\.\d+){1,3}\Z")
+
+
+def is_date(text):
+    """A day that exists, as YYYY-MM-DD."""
+    if not isinstance(text, str) or not DATE.match(text):
+        return False
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def gpu_name(raw):
@@ -125,7 +137,7 @@ def check_setup(raw):
         raise ValueError("a setup that worked has no speed")
     measured = raw.get("measured")
     if measured not in (None, ""):
-        if not isinstance(measured, str) or not DATE.match(measured):
+        if not is_date(measured):
             raise ValueError("bad date")
         out["measured"] = measured
     build = _build(raw.get("llama_build"))
@@ -142,7 +154,7 @@ def validate(raw):
     rid, date = raw.get("id"), raw.get("date")
     if not isinstance(rid, str) or not ID.match(rid):
         raise ValueError("bad id")
-    if not isinstance(date, str) or not DATE.match(date):
+    if not is_date(date):
         raise ValueError("bad date")
     gpu = gpu_name(raw.get("gpu"))
     if not gpu:

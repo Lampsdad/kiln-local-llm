@@ -1,4 +1,5 @@
 """Automatic launch sizing and recovery. No real model, device or process control."""
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -148,6 +149,19 @@ class Recovery(Sandbox):
         sample["used_mib"] = 500
         self.assertEqual(opt.launch(files, 131072, 1)[1], 131072)
 
+    def test_the_slots_a_window_was_sized_for_are_the_slots_it_opens(self):
+        # One slot fits 131072 tokens, two 126976. Counted again from
+        # that, it is room for one.
+        model = self.root / "Qwen3.8-27B-UD-Q5_K_XL.gguf"
+        model.touch()
+        self.patch(hardware, "detect_gpu", lambda: (32768, "GPU", "nvidia"))
+        self.patch(hardware, "gpu_now", lambda: {"total_mib": 32768, "used_mib": 8000})
+        self.patch(hardware, "llama_build", lambda exe: 10000)
+        self.patch(plan, "planned_ctx",
+                   lambda fam, files, vram, slots=1: 131072 if slots == 1 else 126976)
+        out = self.command("--plan", str(model), "", "", "176128", "2")
+        self.assertIn("OPT_CTX=126976\nOPT_SLOTS=2\n", out)
+
     def test_unknown_build_and_gpu_do_not_teach(self):
         self.patch(hardware, "detect_gpu", lambda: (0, "", "unknown"))
         self.patch(hardware, "llama_build", lambda exe: 0)
@@ -180,6 +194,15 @@ class LastChoice(Sandbox):
         (self.root / ".kiln").mkdir(parents=True, exist_ok=True)
         Path(opt.LAST).write_text("[1, 2]")
         self.assertEqual(opt.last(), {})
+
+    def test_a_smaller_window_does_not_replace_one_that_worked(self):
+        args = ("e" * 64, "test.gguf", 100, 131072)
+        opt.remember(*args, 131072, 2)
+        opt.remember(*args, 98304, 1)
+        self.assertEqual([r["ctx"] for r in opt.profiles()], [131072])
+        # A new build starts over.
+        opt.remember("e" * 64, "test.gguf", 101, 131072, 98304, 1)
+        self.assertEqual([r["ctx"] for r in opt.profiles()], [98304])
 
 
 class Restore(Sandbox):
@@ -248,9 +271,12 @@ class Launcher(Sandbox):
 hardware.llama_build = lambda exe: 12345
 hardware.detect_gpu = lambda: (32768, "GPU", "nvidia")
 def sample():
+    with open("events") as fh:
+        later = "measure" in fh.read()
     with open("events", "a") as fh:
         print("measure", file=fh)
-    return {"total_mib": 32768, "used_mib": int(os.environ.get("BUSY_MIB", 50))}
+    busy = later and os.environ.get("BUSY_LATER") or os.environ.get("BUSY_MIB", 50)
+    return {"total_mib": 32768, "used_mib": int(busy)}
 hardware.gpu_now = sample
 
 '''
@@ -296,7 +322,7 @@ kiln_stop_server() { echo stopped >> events; }
 kiln_wait_healthy() { wait "$2"; }
 kiln_shutdown() { exit 1; }""",
             "lib_select": """MODEL=models/test.gguf; V_ALIAS=test
-CTX=131072; SLOTS=2; ACTIVE_MTP=""; MMPROJ=""
+CTX=131072; SLOTS=2; ACTIVE_MTP=""; MMPROJ=""; MIN_CTX=98304
 FIT_ARGS=(--ctx-size "$CTX")
 kiln_model_args() { :; }
 kiln_slot_args() { SLOT_ARGS=(--parallel "$SLOTS"); }""",
@@ -323,6 +349,7 @@ set "MODEL=models\test.gguf"
 set "LOG=server.log"
 set "PORT=8080"
 set "CORES=0"
+set "MIN_CTX=98304"
 set "PROBE_MTP="
 set "PROBE_MMPROJ="
 call :slot_args
@@ -361,8 +388,8 @@ exit /b 0
     def test_retry_then_reuse_with_the_right_slot_count(self):
         rc, events = self.start(100000)
         self.assertEqual(rc, 0, self.out)
-        self.assertEqual(events[:5], ["stopped", "measure", "131072 2", "98304 1", "ready"],
-                         self.out)
+        self.assertEqual(events[:6], ["stopped", "measure", "131072 2", "measure",
+                                      "98304 1", "ready"], self.out)
         self.assertEqual(events.count("ready"), 1)
         row, = json.loads(self.state.read_text())["profiles"]
         self.assertEqual((row["ctx"], row["slots"]), (98304, 1))
@@ -384,6 +411,8 @@ exit /b 0
         self.assertTrue(8192 <= ctx < 131072)
         self.assertEqual(slots, 1)
         self.assertEqual(events[3], "ready")
+        self.assertEqual("small window for an agent" in self.out,
+                         ctx < 98304, self.out)
         self.assertEqual(self.last(), {"model": "test.gguf", "planned": 131072,
                                        "window": ctx, "slots": 1, "why": "busy",
                                        "vram_mib": 32768, "used_mib": 28000})
@@ -393,11 +422,22 @@ exit /b 0
         self.assertEqual((self.last()["why"], self.last()["window"], self.last()["used_mib"]),
                          ("full", 131072, 0))
 
+    def test_a_passing_squeeze_is_not_remembered(self):
+        # Another program takes memory after the window was chosen.
+        rc, events = self.start(100000, BUSY_LATER="3584")
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(events[:6], ["stopped", "measure", "131072 2", "measure",
+                                      "98304 1", "ready"], self.out)
+        self.assertFalse(self.state.exists())
+        rc, events = self.start(131072)
+        self.assertEqual(rc, 0, self.out)
+        self.assertEqual(events[2:4], ["131072 2", "ready"], self.out)
+
     def test_limit_no_success_no_save(self):
         rc, events = self.start(0)
         self.assertNotEqual(rc, 0, self.out)
-        self.assertEqual(events, ["stopped", "measure", "131072 2", "98304 1", "73728 1"],
-                         self.out)
+        self.assertEqual(events, ["stopped", "measure", "131072 2", "measure", "98304 1",
+                                  "measure", "73728 1"], self.out)
         self.assertIn("Still out of memory", self.out)
         self.assertFalse(self.state.exists())
 

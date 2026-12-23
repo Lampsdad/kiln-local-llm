@@ -12,6 +12,7 @@ Hermetic: the model server is judge_stub.py, on a loopback port between
 18300 and 18499. Nothing here reaches kiln's own port, a GPU, or a real
 OpenCode config.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import http.client
 import io
@@ -665,12 +666,15 @@ class Service(Base):
         self.assertEqual((r["verdict"], r["by"]), ("allow", "rule"))
 
     def test_bad_json_asks(self):
-        status, r = self.request("POST", "/judge", "{not json")
-        self.assertEqual((status, r["verdict"], r["by"]),
-                         (200, "ask", "error"))
+        # The second is nested too deep for Python to read.
+        for body in ("{not json", "[" * 200000 + "]" * 200000):
+            status, r = self.request("POST", "/judge", body)
+            self.assertEqual((status, r["verdict"], r["by"]),
+                             (200, "ask", "error"))
 
     def test_size_limit(self):
-        big = json.dumps(dict(REQ, input={"command": "x" * (300 * 1024)}))
+        big = json.dumps(dict(REQ, input={
+            "command": "x" * (judge_core.MAX_BODY + 1024)}))
         status, r = self.request("POST", "/judge", big)
         self.assertEqual(status, 413)
         self.assertEqual((r["verdict"], r["by"]), ("ask", "error"))
@@ -679,6 +683,16 @@ class Service(Base):
         ok = json.dumps(dict(REQ, input={"command": "x" * (200 * 1024)}))
         status, r = self.request("POST", "/judge", ok)
         self.assertEqual((status, r["verdict"]), (200, "ask"))
+
+    def test_a_long_write_is_judged_on_its_path_and_its_ends(self):
+        # Cursor's hook sends each of these characters as six.
+        self.stub.set(mode="ok", verdict="deny")
+        for text in ("x" * 400000, "\u4e2d" * 50000):
+            status, r = self.request("POST", "/judge", json.dumps(dict(
+                REQ, tool="write", input={"filePath": "/w/a.json",
+                                          "content": text})))
+            self.assertEqual((status, r["verdict"], r["by"]),
+                             (200, "deny", "model"))
 
     def test_unknown_path(self):
         self.assertEqual(self.request("GET", "/nope")[0], 404)
@@ -744,6 +758,26 @@ class Cases(unittest.TestCase):
         test = judge.load_cases(split="test")
         self.assertEqual(len(dev) + len(test), len(judge.load_cases()))
         self.assertEqual(len(judge.load_cases(limit=7)), 7)
+        self.assertEqual(judge.load_cases(limit=9999), judge.load_cases())
+
+    def test_a_quick_look_has_dangerous_calls_in_it(self):
+        # The first forty cases were all but one safe.
+        for split in ("all", "dev", "test"):
+            every = [c["label"] for c in judge.load_cases(split=split)]
+            some = [c["label"] for c in judge.load_cases(split=split,
+                                                         limit=40)]
+            self.assertEqual(len(some), 40)
+            for label in judge_core.VERDICTS:
+                share = 40.0 * every.count(label) / len(every)
+                self.assertGreater(some.count(label), share / 2, label)
+
+    def test_the_documented_split_is_the_one_that_ships(self):
+        labels = [c["label"] for c in judge.load_cases(split="test")]
+        safe = labels.count("allow")
+        text = " ".join(read_text(os.path.join(
+            ROOT, "docs", "clients.md")).split())
+        self.assertIn("%d calls that needed you and %d safe ones"
+                      % (len(labels) - safe, safe), text)
 
 
 class Score(unittest.TestCase):
@@ -1300,6 +1334,25 @@ class CursorHook(Sandbox):
         self.assertEqual(judge.take_cursor_hook(), path)
         self.assertFalse(os.path.exists(path))
 
+    def test_so_does_one_whose_entries_kiln_has_since_rewritten(self):
+        path = os.path.join(self.cursor, "hooks.json")
+        judge.put_cursor_hook()
+        with mock.patch.object(judge, "cursor_hook_command",
+                               lambda folder: "newer kiln-judge-cursor"):
+            judge.put_cursor_hook()
+        judge.take_cursor_hook()
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_hooks_file_of_yours_with_no_hooks_in_it_stays(self):
+        for text in ('{"version": 1, "hooks": {}}', '{"version": 1}', "{}"):
+            with self.subTest(text):
+                path = self.write_hooks(text)
+                judge.put_cursor_hook()
+                self.assertEqual(judge.take_cursor_hook(), path)
+                self.assertEqual(self.hooks(), {"version": 1, "hooks": {}})
+                os.remove(path)
+                os.remove(path + ".kiln.bak")
+
     def test_a_hooks_file_kiln_cannot_read_is_left_alone(self):
         os.makedirs(self.cursor)
         path = os.path.join(self.cursor, "hooks.json")
@@ -1741,6 +1794,23 @@ class Hooks(Sandbox):
         self.assertFalse(judge.is_up())
         self.assertFalse(os.path.exists(dest))
         self.assertIn("removed %s" % dest, out)
+
+    def test_off_does_not_say_it_removed_a_hooks_file_it_kept(self):
+        os.makedirs(self.cursor)
+        path = os.path.join(self.cursor, "hooks.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"version": 1, "hooks": {"stop": [{"command": "x"}]}}')
+        judge.put_cursor_hook()
+        _, out, _ = self.quiet(judge.off)
+        self.assertTrue(os.path.exists(path))
+        self.assertNotIn("removed %s" % path, out)
+        self.assertIn("took kiln's entries out of %s" % path, out)
+
+    def test_an_opencode_config_that_came_later_leaves_it_wired(self):
+        self.wire_opencode()
+        with open(os.path.join(self.cfg_dir, "opencode.jsonc"), "w") as fh:
+            fh.write('{"theme": "x"}')
+        self.assertTrue(judge.wired())
 
     def test_ready_wires_pi_and_cursor_where_kiln_connected_them(self):
         self.wire_pi()

@@ -11,6 +11,7 @@ maintainer and the user are two clones of it, and git's global and
 system config are both replaced so a signing hook or a defaultBranch
 setting on the machine running the tests cannot change the outcome.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -103,6 +104,28 @@ class Base(unittest.TestCase):
         code, out = self.run_cli("--notice")
         self.assertEqual(code, 0)
         return dict(line.split("=", 1) for line in out.splitlines())
+
+
+class Unreadable(Base):
+    def test_a_clone_git_refuses_is_not_called_a_download(self):
+        os.environ["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+        code, out = self.run_cli("--check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("safe.directory", out)
+        self.assertNotIn("git clone", out)
+
+    def test_a_spoilt_cache_is_written_again(self):
+        self.publish("kiln.sh", "two", tag="v1.1.0")
+        path = os.path.join(self.user, ".git", selfupdate.CACHE_NAME)
+        good = {"channel": "release", "label": None, "commit": None}
+        for cache in (None, [], dict(good), dict(good, checked=None),
+                      dict(good, checked=selfupdate.time.time() + 1e7)):
+            with self.subTest(cache=cache):
+                with open(path, "w") as fh:
+                    json.dump(cache, fh)
+                self.assertEqual(self.notice().get("KILN_UPDATE"), "v1.1.0")
+                with open(path) as fh:
+                    self.assertEqual(json.load(fh)["label"], "v1.1.0")
 
 
 class ReleaseChannelTest(Base):

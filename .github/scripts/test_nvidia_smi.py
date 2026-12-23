@@ -11,6 +11,7 @@ Hermetic: nvidia-smi and curl are stubs on PATH. curl answers the
 release list from a fixture and fails every download, so the test
 reads the choice from what the installer prints before downloading.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import json
 import os
 import stat
@@ -72,7 +73,16 @@ esac
     def choose(self):
         work = os.path.join(self.dir, "repo")
         os.makedirs(work, exist_ok=True)
-        env = {"PATH": self.bin + ":/usr/bin:/bin", "HOME": self.dir}
+        # The programs in /usr/bin, without this machine's own nvidia-smi.
+        tools = os.path.join(self.dir, "tools")
+        if not os.path.isdir(tools):
+            os.makedirs(tools)
+            for folder in ("/usr/bin", "/bin"):
+                for name in os.listdir(folder):
+                    link = os.path.join(tools, name)
+                    if name != "nvidia-smi" and not os.path.lexists(link):
+                        os.symlink(os.path.join(folder, name), link)
+        env = {"PATH": self.bin + ":" + tools, "HOME": self.dir}
         r = subprocess.run(
             ["bash", "-c", '. "$1"; kiln_install_llama_bin auto', "-", LIB],
             cwd=work, env=env, capture_output=True, text=True, timeout=60)

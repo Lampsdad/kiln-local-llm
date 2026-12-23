@@ -7,6 +7,10 @@
 ::  stub that opens the Store and prints nothing, so check that it
 ::  answers.
 ::
+::  The .exe is named: pyenv-win puts a python.bat first on PATH, and
+::  a batch file run without call never comes back, so kiln ended
+::  there without a word.
+::
 ::  %PY_EXE% must be used UNQUOTED inside a for/f backquote: cmd
 ::  re-parses that command line, and a quoted program name followed
 ::  by further quoted arguments breaks the re-parse silently -- no
@@ -14,7 +18,7 @@
 ::  safe.
 :: ============================================================
 set "PY_EXE="
-for %%P in (python python3 py) do (
+for %%P in (python.exe python3.exe py.exe) do (
     if not defined PY_EXE (
         %%P -c "import sys" >nul 2>&1 && set "PY_EXE=%%P"
     )

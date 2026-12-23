@@ -11,6 +11,7 @@ could not read back.
 Hermetic: every run happens in a temporary directory, so the real
 api_key.txt is never read. Skipped on Windows, which has its own library.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import re
 import shutil
@@ -254,6 +255,21 @@ class KilnKey(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
         self.assertTrue(key_bytes(self.dir) == b"keep-me")
 
+    def test_refuses_what_kiln_could_not_send(self):
+        # llama-server compares bytes; an HTTP client drops an outer space
+        # and has its own idea of an accented letter.
+        self.write_key("keep-me")
+        for args in ([" lead"], ["trail "], [" "], ["k\u00e9y"], ["tab\t"], ["bell\a"]):
+            with self.subTest(args=args):
+                done = self.kiln("key", "set", *args)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("plain ASCII", done.stderr)
+                self.assertTrue(key_bytes(self.dir) == b"keep-me")
+        done = self.kiln("key", "set", "correct", "horse", "battery")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("Put quotes around", done.stderr)
+        self.assertTrue(key_bytes(self.dir) == b"keep-me")
+
     def test_set_without_a_value_is_refused(self):
         done = self.kiln("key", "set")
         self.assertEqual(done.returncode, 1)
@@ -287,6 +303,9 @@ class KilnKey(unittest.TestCase):
         self.assertFalse(new == b"old-key")
         self.assertTrue(re.match(rb"^[0-9a-f]{48}$", new) is not None)
         self.assertEqual(mode(self.key_file), 0o600)
+        # Until then it takes the old one, which may be the leaked one.
+        self.assertIn("restart the server to load it", done.stdout)
+        self.assertNotIn("restart the server", self.kiln("key").stdout)
 
     def test_the_start_scripts_read_back_what_was_set(self):
         value = "it's $HOME \"x\" ! \\ end"

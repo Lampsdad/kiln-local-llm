@@ -86,14 +86,20 @@ def remember(key, model, build, limit, ctx, slots):
         return
     row = dict(key=key, model=os.path.basename(model), platform=platform.environment(),
                build=build, limit=limit, ctx=ctx, slots=slots)
-    rows = [r for r in profiles() if r["key"] != key]
+    rows = profiles()
+    # A larger window that worked on this same card is not given up for
+    # one opened after a passing shortage.
+    if any(r["key"] == key and r["build"] == build and r["ctx"] > ctx for r in rows):
+        return
+    rows = [r for r in rows if r["key"] != key]
     config.write({"profiles": ([row] + rows)[:MAX_PROFILES]}, PATH)
 
 
 def launch(files, ctx, slots, facts=None):
     """Return the ceiling for today's load, a known-good window under
     that ceiling, and the identity to remember after the server answers.
-    facts, a dict, is given the card's memory and what was in use."""
+    facts, a dict, is given the card's memory, what was in use and the
+    slots a window cut down for it was sized for."""
     gpu = hardware.detect_gpu()
     vram, _, vendor = gpu
     sample = hardware.gpu_now() if vendor == "nvidia" else None
@@ -109,6 +115,8 @@ def launch(files, ctx, slots, facts=None):
         sized = whole if count == 1 else plan.planned_ctx(fam, files, budget, count)
         # Leave the final decision to llama.cpp even on a busy card.
         limit = min(ctx, max(MIN_WINDOW, sized))
+        if facts is not None:
+            facts["slots"] = count
     build = hardware.llama_build(control.llama_binary())
     key = ""
     if build and vram:
@@ -126,6 +134,17 @@ def launch(files, ctx, slots, facts=None):
                     and row["ctx"] % hardware.CTX_BLOCK == 0):
                 return limit, row["ctx"], key, build
     return limit, limit, key, build
+
+
+def under_new_pressure(doc):
+    """Whether other apps hold clearly more VRAM than when --plan looked.
+    doc is LAST. Asked once the failed server has gone."""
+    vram, used = doc.get("vram_mib"), doc.get("used_mib")
+    if type(vram) is not int or type(used) is not int:
+        return False
+    before = available(vram, {"total_mib": vram, "used_mib": used})
+    # 256 MiB: a desktop's own use goes up and down by less.
+    return available(vram, hardware.gpu_now()) < before - 256
 
 
 def fitting_slots(ctx, slots):
@@ -216,7 +235,10 @@ def main(argv=None):
                 return 0
             facts = {}
             limit, window, key, build = launch((model, draft, mm), ctx, slots, facts)
-            opened = fitting_slots(window, slots) if window < ctx else slots
+            # A window sized here was sized for a number of slots. Counted
+            # again from the smaller result, it could come out one short.
+            opened = (slots if window == ctx else facts["slots"] if window == limit
+                      else fitting_slots(window, slots))
             note(dict(facts, model=os.path.basename(model), planned=ctx,
                       window=window, slots=opened,
                       why="remembered" if window < limit else
@@ -234,6 +256,11 @@ def main(argv=None):
                 note(dict(doc, window=window, slots=opened, why="retry",
                           planned=doc.get("planned") or int(ctx)))
                 emit_window(window, opened)
+                if under_new_pressure(doc):
+                    # The key is for the card as --plan saw it. Remembered
+                    # there, the smaller window would outlast the app that
+                    # took the memory. Without a key nothing is saved.
+                    print("OPT_KEY=")
             elif memory_failure(log):
                 print("Still out of memory. Close other GPU apps, try kiln start --no-mtp "
                       "or choose a smaller quant with kiln get.", file=sys.stderr)

@@ -6,6 +6,7 @@
 ::  Sourced, not run:   call "%~dp0lib_api_key.bat"
 ::  Sets:  API_KEY       the key itself
 ::         API_KEY_FILE  path to hand to --api-key-file
+::         API_KEY_PRIVATE  1 when only this account can read that file
 ::
 ::  Why a key at all: the Cloudflare quick-tunnel URL is public,
 ::  and llama-server also binds 0.0.0.0. Without a key, anyone
@@ -43,8 +44,14 @@ powershell -NoProfile -Command "$b = New-Object byte[] 24; [System.Security.Cryp
 :: other account on the box can read the key. Applied on every
 :: run, not just at creation, so keys written before this existed
 :: get locked down too. Idempotent, quiet, and not worth aborting
-:: a launch over if it fails.
-icacls "%API_KEY_FILE%" /inheritance:r /grant:r "%USERNAME%:F" >nul 2>&1
+:: a launch over if it fails; kiln key says so then.
+:: Granted to the account's SID. A bare name may not be found (Entra ID),
+:: or may be a local account's when a domain has one of the same name.
+set "API_KEY_PRIVATE="
+set "KEY_OWNER=%USERNAME%"
+for /f "tokens=2 delims=," %%S in ('%SystemRoot%\System32\whoami.exe /user /fo csv /nh 2^>nul') do set "KEY_OWNER=*%%~S"
+icacls "%API_KEY_FILE%" /inheritance:r /grant:r "%KEY_OWNER%:F" >nul 2>&1
+if not errorlevel 1 set "API_KEY_PRIVATE=1"
 
 set "API_KEY="
 if exist "%API_KEY_FILE%" set /p API_KEY=<"%API_KEY_FILE%"

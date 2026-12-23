@@ -26,9 +26,10 @@ $bin  = Join-Path $env:USERPROFILE ".local\bin"
 $shim = Join-Path $bin "kiln.cmd"
 # Marks a kiln.cmd as ours. Anything else by that name is left alone.
 $tag  = "rem kiln path shim"
-# cmd reads a batch file in the console's OEM code page, so that is
-# what a non-ASCII path in the shim has to be written in.
-$oem  = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
+# cmd reads a batch file in the console's code page, so that is what a
+# non-ASCII path in the shim has to be written in. Not the one that goes
+# with the user's regional format: it can be another, or none at all.
+$oem  = [Console]::OutputEncoding
 
 function Test-SameDir([string]$a, [string]$b) {
     $x = [Environment]::ExpandEnvironmentVariables($a.Trim().Trim('"')).TrimEnd('\')
@@ -124,7 +125,9 @@ $text = "@echo off`r`n" +
         "$tag. kiln path wrote this; kiln path --remove deletes it.`r`n" +
         "`"$target`" %*`r`n"
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
-[IO.File]::WriteAllText($shim, $text, $oem)
+# As bytes: WriteAllText starts a UTF-8 file with a byte order mark, and
+# cmd takes that for part of the first command.
+[IO.File]::WriteAllBytes($shim, $oem.GetBytes($text))
 Write-Host "[OK] kiln command: $shim"
 Write-Host "     runs $root\kiln.bat"
 

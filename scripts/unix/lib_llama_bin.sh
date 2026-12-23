@@ -157,10 +157,18 @@ kiln_install_llama_bin() {
         # A driver that does not match its libraries makes nvidia-smi exit
         # non-zero. Under pipefail that would end setup here with no message.
         cuda="$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA \(UMD \)\{0,1\}Version: \([0-9][0-9.]*\).*/\2/p' | head -1)" || true
+        # A driver that is down now, after a kernel update say, is no
+        # reason to swap a working CUDA build for a Vulkan one.
+        if [ -z "$cuda" ] && [ "$update" = 1 ] && [ -f llama-bin/libggml-cuda.so ]; then
+            echo "ERROR: the NVIDIA driver did not answer nvidia-smi, so kiln cannot tell which"
+            echo "       CUDA build it takes. llama-bin/ was left as it was. Fix the driver"
+            echo "       (a restart often does), then run kiln update again."
+            return 1
+        fi
         if [ -z "$cuda" ]; then
             echo "WARNING: could not read the driver's CUDA version from nvidia-smi, so this"
             echo "         installs the Vulkan build, or the CPU one. If nvidia-smi fails, fix the"
-            echo "         driver and run setup again for the CUDA build."
+            echo "         driver and run kiln update for the CUDA build."
         fi
     fi
 

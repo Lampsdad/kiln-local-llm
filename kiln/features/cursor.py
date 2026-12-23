@@ -23,7 +23,8 @@ this checkout before anything changes, and `kiln cursor --off` puts
 them back -- a base URL of your own, for OpenRouter say, included, and
 a model you had switched off -- and takes out the models it added. A
 chat model you pick, or a switch you flip, yourself while kiln's is up
-is left alone.
+is left alone; so is "Use OpenAI API Key" once you switch it off, until
+you run `kiln cursor` again.
 
 CURSOR HAS TO BE CLOSED
 -----------------------
@@ -47,7 +48,8 @@ The tunnel is the same whichever side the server is on.
 
 Usage:
     cursor.py                 point Cursor at the tunnel, and follow it
-    cursor.py --url URL       use this address, a named tunnel of yours
+    cursor.py --url URL       use this address, a named tunnel of yours,
+                              and stay on it, whatever kiln start opens
     cursor.py --print         show what would change, change nothing
     cursor.py --status        what Cursor points at now
     cursor.py --off           put Cursor's own settings back, stop following
@@ -337,6 +339,12 @@ def kilns(data, rec):
                            or host_of(base).endswith(".trycloudflare.com"))
 
 
+def stays(url):
+    """True for an address a later start must not replace: one of your
+    own. A quick tunnel's is gone with the tunnel."""
+    return not host_of(url).endswith(".trycloudflare.com")
+
+
 def chat_model(ai):
     """The model Cursor's chat starts on, or ""."""
     cfg = ai.get("modelConfig") if isinstance(ai, dict) else None
@@ -376,21 +384,31 @@ def unpick(ai, rec):
         ai["modelConfig"][CHAT] = prior
 
 
-def connect(data, rec, url, models, serving=""):
+def connect(data, rec, url, models, serving="", follow=False):
     """Point the settings at url, list models, and start the chat on the
     model being served. Records what they were first, unless they
     already point at kiln: a second tunnel must not replace the record
-    of your own settings with kiln's. Returns what came of it: whether
-    the chat is on the served model, and whether that model is switched
-    off in Cursor."""
+    of your own settings with kiln's. follow is kiln start's: it leaves
+    "Use OpenAI API Key" off if you switched it off. Returns what came
+    of it: whether the chat is on the served model, whether that model is
+    switched off in Cursor, and whether the key is."""
     ai = data.setdefault("aiSettings", {})
     if not isinstance(ai, dict):
         raise Refused("Cursor's aiSettings is not an object.")
+    note_key_switch(data, rec)
     if not kilns(data, rec):
         rec["prior"] = {"useOpenAIKey": bool(data.get("useOpenAIKey")),
                         "openAIBaseUrl": data.get("openAIBaseUrl") or ""}
+    elif not rec.get("prior"):
+        # Another checkout had it first, and knows what was there.
+        rec["unknown"] = True
+    key_off = bool(follow and rec.get("key_off")
+                   and not data.get("useOpenAIKey"))
+    if not key_off:
+        rec.pop("key_off", None)
+        rec.pop("key_was", None)
     data["openAIBaseUrl"] = url
-    data["useOpenAIKey"] = True
+    data["useOpenAIKey"] = not key_off
 
     added = set(rec.get("added") or [])
     listed = [m for m in (ai.get("userAddedModels") or [])
@@ -421,25 +439,60 @@ def connect(data, rec, url, models, serving=""):
     rec["added"] = sorted(added)
     rec["url"] = url
     on = serving in enabled and serving not in disabled
-    if serving in models and on:
+    # With the key off Cursor would refuse a model of kiln's.
+    if serving in models and on and not key_off:
         pick(ai, rec, serving)
     return {"chat": bool(serving) and chat_model(ai) == serving,
-            "off": serving in models and not on}
+            "off": serving in models and not on, "key_off": key_off}
+
+
+def note_key_switch(data, rec):
+    """Remember that you switched "Use OpenAI API Key" off while Cursor
+    was on kiln's address: kiln had switched it on."""
+    if not (rec.get("url") and kilns(data, rec)):
+        return
+    if data.get("useOpenAIKey"):
+        key_on(rec)
+    elif not rec.get("key_off"):
+        rec["key_off"] = True
+        if rec.get("prior"):
+            rec["key_was"] = rec["prior"].get("useOpenAIKey")
+            rec["prior"]["useOpenAIKey"] = False
+
+
+def key_on(rec):
+    """You switched it back on: --off gives back what it was at first."""
+    rec.pop("key_off", None)
+    was = rec.pop("key_was", None)
+    if was is not None and rec.get("prior"):
+        rec["prior"]["useOpenAIKey"] = was
 
 
 def disconnect(data, rec, drop_models=False):
     """Give back the base URL, toggle and chat model Cursor had before
     kiln, if they are still kiln's; one you have set since is left
-    alone."""
+    alone. Returns {"url": what became of the base URL}: "back",
+    "unknown" when this checkout never saw your own, or "left" when it is
+    neither kiln's nor the one you had."""
+    note_key_switch(data, rec)
+    prior = rec.get("prior") or {}
+    was = prior.get("openAIBaseUrl") or ""
+    url = "back"
     if kilns(data, rec):
-        prior = rec.get("prior") or {}
         data["useOpenAIKey"] = bool(prior.get("useOpenAIKey"))
-        data["openAIBaseUrl"] = prior.get("openAIBaseUrl") or ""
+        data["openAIBaseUrl"] = was
+        if not prior or rec.get("unknown") and not was:
+            url = "unknown"
+    elif rec.get("unknown") and not data.get("openAIBaseUrl"):
+        url = "unknown"
+    elif prior and (data.get("openAIBaseUrl") or "") != was:
+        url = "left"
     ai = data.get("aiSettings")
     unpick(ai, rec)
     if drop_models and isinstance(ai, dict):
         give_back_models(ai, rec)
     rec["url"] = ""
+    return {"url": url}
 
 
 def give_back_models(ai, rec):
@@ -474,15 +527,15 @@ def make(change, data, rec):
     """change made to data and rec, two dicts."""
     if change["op"] == "connect":
         return connect(data, rec, change["url"], change["models"],
-                       change.get("serving", ""))
-    disconnect(data, rec, change.get("off", False))
-    return True
+                       change.get("serving", ""), change.get("follow", False))
+    return disconnect(data, rec, change.get("off", False))
 
 
 def perform(change, queued=False):
-    """Make a change now, and return what connect says of it. The record
-    is saved inside the transaction, before the commit, so a failed save
-    leaves Cursor untouched.
+    """Make a change now, and return what connect or disconnect says of
+    it. The record is saved inside the transaction, before the commit, so
+    a failed save leaves Cursor untouched. A failed commit puts the record
+    back: it is all there is of the settings Cursor had.
 
     queued is the waiter's (apply_pending). It and a change made here
     can meet: the transaction lets one in at a time, and the queued one
@@ -501,7 +554,13 @@ def perform(change, queued=False):
             forget(PENDING)
         return result
 
-    result = edit(db, fn)
+    before = load_record()
+    try:
+        result = edit(db, fn)
+    except Exception:
+        if before and load_record() != before:
+            save_record(before)
+        raise
     if result and change.get("off"):
         forget(RECORD)
     return result
@@ -713,6 +772,7 @@ def switched_off(model):
 
 
 def cmd_connect(db, url, dry, wait):
+    asked = bool(url)
     tunnel, facts = live_server() if not url else ("", served())
     url = normalize(url) if url else tunnel
     models = model_names(facts)
@@ -736,10 +796,16 @@ def cmd_connect(db, url, dry, wait):
         return 0
 
     rec["db"] = db
+    rec.pop("pinned", None)
+    if asked and stays(url):
+        rec["pinned"] = url
     if not url:
         # Following needs no tunnel today: the next kiln start fills it in.
         lines = key_step(rec, True)
         save_record(rec)
+        # You changed your mind about a --off that waits for Cursor.
+        if util.read_json(PENDING).get("off"):
+            forget(PENDING)
         say(["No tunnel is up, and Cursor can reach the model only through",
              "one. kiln will point Cursor at it when you next run",
              "`kiln start`."] + ([""] + lines if lines else []))
@@ -777,9 +843,14 @@ def cmd_connect(db, url, dry, wait):
         print()
         say(lines)
     print()
-    say(["From now on kiln start points Cursor at each new tunnel and the",
-         "model it serves, and kiln stop turns the override off. `kiln",
-         "cursor --off` undoes all of it."])
+    if rec.get("pinned"):
+        say(["Cursor stays on this address through every start and stop.",
+             "`kiln cursor` without --url has it follow kiln's own tunnel",
+             "again, and `kiln cursor --off` undoes all of it."])
+    else:
+        say(["From now on kiln start points Cursor at each new tunnel and the",
+             "model it serves, and kiln stop turns the override off. `kiln",
+             "cursor --off` undoes all of it."])
     print()
     return 0
 
@@ -788,27 +859,42 @@ def cmd_follow(url):
     rec = load_record()
     if not rec or not rec.get("db"):
         return 0
+    queued = util.read_json(PENDING)
+    if queued.get("off"):
+        # You asked for your own settings back; that Cursor was open then
+        # does not make a start or a stop the newer wish.
+        apply(dict(queued, db=local_path(queued["db"])), wait=False)
+        return 0
+    pinned = rec.get("pinned")
+    if url is None and pinned:
+        return 0
     if url is None:
         apply({"op": "disconnect", "db": local_path(rec["db"])}, wait=False)
         return 0
-    url = normalize(url)
+    url = pinned or normalize(url)
     db = local_path(rec["db"])
     info = served()
     serving = plan.served_alias(info)
     change = {"op": "connect", "db": db, "url": url,
-              "models": model_names(info), "serving": serving}
+              "models": model_names(info), "serving": serving,
+              # One you asked for, still waiting, turns the key on.
+              "follow": (queued.get("op") != "connect"
+                         or queued.get("follow", False))}
     lines = key_step(rec, False)
     if lines:
         save_record(rec)
     made = apply(change, wait=False)
     result = made or foresee(change)
-    what = "this tunnel" + (" and %s" % serving if result["chat"] else "")
+    what = (host_of(pinned) if pinned else "this tunnel") + (" and %s" % serving if result["chat"] else "")
     if not made:
         say(["Cursor is open: it will use %s once you quit" % what,
              "and reopen it."])
     else:
         say(["Cursor now points at %s." % what])
-    if result["off"]:
+    if result.get("key_off"):
+        say(wrap("You switched \"Use OpenAI API Key\" off in Cursor, so "
+                 "kiln left it off. `kiln cursor` turns it on again."))
+    elif result["off"]:
         say(wrap(switched_off(serving)))
     say(lines)
     return 0
@@ -821,9 +907,23 @@ def cmd_off(db, wait):
         return 0
     db = local_path(rec.get("db") or db)
     change = {"op": "disconnect", "db": db, "off": True}
-    if not apply(change, wait):
+    made = apply(change, wait)
+    if not made:
         print(" Cursor is open, so its settings go back the moment it "
               "closes.")
+    elif made["url"] == "unknown":
+        say(wrap("kiln no longer follows the tunnel, and its address is out "
+                 "of Cursor. Cursor was already on a tunnel when this "
+                 "checkout first connected it, so the base URL you had "
+                 "before is not known here. Look for openAIBaseUrl in the "
+                 "other checkout's .kiln/cursor-settings.bak.json, or in "
+                 "this one's:"))
+        print(" " + BACKUP)
+    elif made["url"] == "left":
+        say(wrap("kiln no longer follows the tunnel. Cursor's base URL was "
+                 "changed since kiln set it, so it was left as it is. The "
+                 "settings from before kiln are in:"))
+        print(" " + BACKUP)
     else:
         print(" Cursor has its own settings back, and kiln no longer "
               "follows the tunnel.")
@@ -851,7 +951,9 @@ def cmd_status(db):
     chat = chat_model(data.get("aiSettings"))
     print("  %-10s %s%s" % ("chat", chat or "-", "  (kiln's pick)"
                             if chat and chat == rec.get("picked") else ""))
-    print("  %-10s %s" % ("following", "yes" if rec.get("db") else "no"))
+    print("  %-10s %s" % ("following", "no, it stays on %s"
+                          % host_of(rec["pinned"]) if rec.get("pinned")
+                          else "yes" if rec.get("db") else "no"))
     if pending:
         print("  %-10s %s" % ("waiting", "to %s once Cursor closes"
                               % pending["op"]))
@@ -893,7 +995,7 @@ def main(argv=None):
         if args.apply_pending:
             return apply_pending()
 
-        db = args.db or find_db()
+        db = util.from_caller(args.db) if args.db else find_db()
         if not db:
             print("kiln: Cursor was not found. Install it, open it once,"
                   " and run this again.", file=sys.stderr)
@@ -992,6 +1094,22 @@ def diagnose(ctx):
     return "ok", "Saved override matches, public route and Cursor key untested", ""
 
 
+def open_tunnel():
+    """The address of kiln's quick tunnel, ending /v1, or "" when its
+    cloudflared is not running. Not on Windows, where start.bat keeps no
+    cloudflared.url."""
+    from kiln.core import control
+    plat = control.platform_id()
+    if not control.processes(plat, control.server_port(plat))[1]:
+        return ""
+    try:
+        with open(os.path.join(ROOT, "cloudflared.url"),
+                  encoding="utf-8") as fh:
+            return fh.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def next_hint(ctx):
     """The status board's last hint, once OpenCode and pi have had theirs.
     kiln.sh also says when Cursor is set up, and when it has no tunnel."""
@@ -1003,6 +1121,10 @@ def next_hint(ctx):
         return {"verb": "cursor", "text": "connect Cursor to the server"}
     if ctx["front"] != "sh":
         return None
+    rec = load_record()
+    if rec.get("pinned"):
+        return {"note": "Server is up. Cursor stays on %s."
+                        % host_of(rec["pinned"])}
     error = os.path.join(STATE, "tunnel-error")
     if os.path.isfile(error):
         # The start's tunnel failed (Cloudflare 429, say): Cursor points
@@ -1015,6 +1137,12 @@ def next_hint(ctx):
         return {"note": "Server is up, but there is no tunnel for Cursor: "
                         + why.decode("utf-8", "replace"),
                 "verb": "start", "text": "restart to try for a tunnel"}
+    url = open_tunnel()
+    if not url:
+        return {"note": "Server is up, but there is no tunnel for Cursor.",
+                "verb": "start", "text": "restart to open one"}
+    if url != (util.read_json(PENDING) if waiting() else rec).get("url"):
+        return {"verb": "cursor", "text": "point Cursor at the tunnel"}
     return {"note": "Server is up. Cursor follows its tunnel."}
 
 

@@ -17,6 +17,7 @@ line still being written is read once, whole; a log replaced or
 truncated is read again from its start, and only a new server run
 starts a new session; the readable lines echo nothing but numbers.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import re
 import sys

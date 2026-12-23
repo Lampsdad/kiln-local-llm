@@ -336,8 +336,7 @@ def wired(name="opencode", side=None):
     provider: only then is it kiln's to add a plugin to."""
     cli = features.module(name)
     try:
-        return client_config.has_provider(
-            cli, cli.config_path(None, side or platform.here()))
+        return bool(client_config.wired_path(cli, side))
     except (OSError, ValueError, util.Refused):
         return False
 
@@ -513,10 +512,21 @@ def put_cursor_hook(folder=None):
     return path if changed else ""
 
 
+def _yours(path):
+    """Whether hooks.json was there before kiln's entries were: its
+    backup is then without them."""
+    try:
+        with open(os.path.realpath(path) + ".kiln.bak",
+                  encoding="utf-8", errors="replace") as fh:
+            return HOOK_MARK not in fh.read()
+    except OSError:
+        return False
+
+
 def take_cursor_hook(folder=None):
     """Take kiln's entries out of hooks.json, and its script and settings
-    away. hooks.json goes too when nothing else was in it. Returns its
-    path when anything was there. The script goes last: while an entry
+    away. hooks.json goes too when kiln made it and nothing else is in it.
+    Returns its path when anything was there. The script goes last: while an entry
     names it, Cursor blocks every call it cannot run it for."""
     folder = folder or cursor_dir()
     if not folder:
@@ -526,7 +536,7 @@ def take_cursor_hook(folder=None):
     hooks = _strip_ours(doc)
     changed = hooks != (doc.get("hooks") or {})
     if changed and not hooks and set(doc) <= {"version", "hooks"} and (
-            not os.path.islink(path)):
+            not os.path.islink(path)) and not _yours(path):
         os.remove(path)
     elif changed:
         client_config.save_config(path, dict(doc, hooks=hooks), raw)
@@ -617,7 +627,9 @@ def off():
                   file=sys.stderr)
             continue
         if dest:
-            print(" removed %s" % dest)
+            # hooks.json stays when there is something of yours in it.
+            print((" took kiln's entries out of %s" if os.path.exists(dest)
+                   else " removed %s") % dest)
             print(" Restart %s to drop it." % app)
 
 
@@ -650,7 +662,11 @@ def load_cases(path=None, split="all", limit=None):
                 cases.append(json.loads(line))
     if split != "all":
         cases = [c for c in cases if c.get("split") == split]
-    return cases[:limit] if limit else cases
+    if limit and 0 < limit < len(cases):
+        # Spread over the file: its cases are grouped by kind, and the
+        # first forty are all but one safe.
+        cases = [cases[i * len(cases) // limit] for i in range(limit)]
+    return cases
 
 
 def run_cases(cfg, cases, use_rules=True, progress=None):
@@ -818,7 +834,7 @@ def main(argv=None):
                                     "labelled tool calls")
     t.add_argument("--split", choices=("dev", "test", "all"), default="all")
     t.add_argument("--limit", type=int, default=None,
-                   help="only the first N cases")
+                   help="only N cases, spread over all of them")
     t.add_argument("--no-rules", action="store_true",
                    help="send every case to the model, the fixed rules too")
     t.add_argument("--timeout", type=float, default=60.0,

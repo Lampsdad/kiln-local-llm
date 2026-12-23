@@ -83,9 +83,9 @@ All of kiln's Python is in `kiln/`, in three layers:
 
 ```
 kiln/core/       what serving a model needs: hardware (the registry and
-                 sizing), download, server, control, plan, platform,
-                 paths, config, usage, tools, util, and features (the
-                 registry)
+                 sizing), download, server, control, plan, board,
+                 community, platform, paths, links, config, usage, tools,
+                 util, and features (the registry)
 kiln/backends/   what one engine's files and output mean: gguf.py, and
                  llamacpp/serverlog.py for llama-server's log
 kiln/features/   everything that can be turned off: the clients, the
@@ -252,7 +252,31 @@ whole suite on each Python version. On macOS and Windows, extra runners
 take groups of slow files listed in `run_tests.py`. New files go to
 the main group automatically. Each process gets a private temporary
 directory. Keep test fixtures independent of execution order and avoid
-fixed ports or writes to the shared checkout.
+fixed ports or writes to the shared copy.
+
+**The tests run in a private copy.** Every test file, and `run_tests.py`,
+imports `hermetic` before anything else. It copies the checkout to a
+temporary folder without your models, key, `llama-bin/` or `.kiln/`,
+gives the tests a home of their own, and runs the same command there, so
+no test can reach your settings or those of Cursor, OpenCode and pi.
+Uncommitted changes are copied too. Programs on PATH are not hidden: a
+test that needs `nvidia-smi` missing hides it itself. `test_layers.py`
+fails when a new test file does not import it first.
+
+To run one file, or one test, name it from the scripts folder:
+
+```bash
+cd .github/scripts
+python3 -m unittest test_switch
+python3 -m unittest test_story_b.Switching.test_force_does_not_wait_for_a_reply
+```
+
+**The story tests** check what kiln promises its users. `test_story_a.py`
+(setup, downloads, the key, updates) and `test_story_b.py` (start, stop,
+switch, clients, the judge) run `./kiln.sh` itself with stand-in programs,
+on macOS and Linux. When you change something a user can see, change the
+criterion in [user-stories/acceptance.md](user-stories/acceptance.md) and
+its test with it.
 
 `kiln tui` runs kiln commands rather than reimplementing them. A new
 verb reaches it through `build_args` in `kiln/core/control.py`, the one

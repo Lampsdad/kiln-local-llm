@@ -19,6 +19,8 @@
 #  3,646 tok/s on a 4K prompt (b11669).
 # ============================================================
 set -euo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/../.."
 
@@ -47,7 +49,12 @@ echo
 if [ "$PLATFORM" = mac ]; then
     :
 elif command -v nvidia-smi &>/dev/null; then
-    echo "[OK] NVIDIA GPU detected: $(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
+    # It prints its error where the name would be, so ask how it ended.
+    if GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null)"; then
+        echo "[OK] NVIDIA GPU detected: ${GPU_NAME%%$'\n'*}"
+    else
+        echo "WARNING: nvidia-smi is here, but the NVIDIA driver did not answer it."
+    fi
 elif [ "$PLATFORM" = fedora ]; then
     echo "WARNING: nvidia-smi not found. Install the NVIDIA driver first."
     echo "         Continuing with the Vulkan build, or CPU if that is missing."
@@ -65,7 +72,9 @@ else
 fi
 
 # ── cloudflared ──────────────────────────────────────────────
-if command -v cloudflared &>/dev/null; then
+# ~/.local/bin, where this puts it on Linux, joins PATH at the next login.
+if command -v cloudflared &>/dev/null ||
+   { [ "$PLATFORM" = linux ] && [ -x "${HOME}/.local/bin/cloudflared" ]; }; then
     echo "[OK] cloudflared already installed."
 elif [ "$PLATFORM" = mac ] && command -v brew &>/dev/null; then
     # homebrew-core has it. Cloudflare's own tap moved it there.

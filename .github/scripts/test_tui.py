@@ -14,6 +14,7 @@ Hermetic: the controller is a fake with a canned status, jobs run a
 Python one-liner, and the benchmark runner is replaced by one that
 reports made-up results straight away.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import asyncio
 import contextlib
 import io
@@ -67,6 +68,30 @@ class Bootstrap(unittest.TestCase):
         self.assertTrue(tui.VENV.startswith(os.path.join(tui.ROOT, ".kiln")))
         self.assertTrue(tui.VENV.endswith("venv-" + sys.platform))
         self.assertTrue(tui.venv_python().startswith(tui.VENV))
+
+    def test_help_is_printed_on_any_python_with_nothing_installed(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "version_info", (3, 8, 0, "final", 0)), \
+                mock.patch.object(tui, "usable_here") as looked, \
+                mock.patch.object(tui, "install") as installed, \
+                contextlib.redirect_stdout(out), \
+                self.assertRaises(SystemExit) as end:
+            tui.main(["--help"])
+        self.assertEqual(end.exception.code, 0)
+        self.assertIn("usage: kiln tui", out.getvalue())
+        looked.assert_not_called()
+        installed.assert_not_called()
+
+    def test_without_a_terminal_it_says_so_and_does_not_open(self):
+        for stdin, stdout in ((io.StringIO(), Terminal()), (Terminal(), io.StringIO())):
+            with self.subTest(stdin=stdin.isatty()), \
+                    mock.patch.object(sys, "stdin", stdin), \
+                    mock.patch.object(tui, "usable_here") as looked, \
+                    contextlib.redirect_stdout(stdout):
+                self.assertEqual(tui.main([]), 1)
+            looked.assert_not_called()
+            self.assertIn("needs a terminal", stdout.getvalue())
+            self.assertEqual(len(stdout.getvalue().splitlines()), 1)
 
     def test_old_python_is_told_rather_than_crashing(self):
         saved = sys.version_info
@@ -384,7 +409,9 @@ class App(unittest.TestCase):
         app = self.tui_app.KilnApp(ctl)
 
         async def go():
-            async with app.run_test(size=size) as pilot:
+            # With notices, which a test run leaves out unless asked: drawing
+            # one is what a bad notice breaks.
+            async with app.run_test(size=size, notifications=True) as pilot:
                 for _ in range(50):
                     await pilot.pause(0.05)
                     if app.status:
@@ -701,10 +728,10 @@ class App(unittest.TestCase):
         self.assertEqual(self.tui_app.redact("x", ""), "x")
         # A short key of your own, and a key file with a key a line.
         self.assertEqual(self.tui_app.redact("key: mysecret", "mysecret"),
-                         "key: my\u2026")
+                         "key: ********")
         both = self.tui_app.redact("%s or hunter22" % key, key + "\nhunter22\n")
         self.assertNotIn(key, both)
-        self.assertTrue(both.endswith("WXYZ or hu\u2026"))
+        self.assertTrue(both.endswith("WXYZ or ********"))
         # Too short to tell from ordinary text.
         self.assertEqual(self.tui_app.redact("a1b a1b", "a1b"), "a1b a1b")
         # kiln key set takes any one line, spaces and all: masked whole,
@@ -722,8 +749,60 @@ class App(unittest.TestCase):
             await pilot.press("s")
             await pilot.pause(0.1)
             self.assertNotIsInstance(app.screen, self.tui_app.Confirm)
+            # Nor is b told to download what is there.
+            st["models"][1]["min_build"] = 12600
+            await pilot.press("b")
+            await pilot.pause(0.1)
+            self.assertIn("need a newer llama.cpp", self.notices(app)[-1])
         _, ctl = self.drive(go, FakeControl(st))
         self.assertEqual(ctl.requests, [])
+
+    @staticmethod
+    def notices(app):
+        """What the app has said in notices that still show."""
+        return [n.message for n in app._notifications]
+
+    def test_a_notice_is_shown_as_it_is_written(self):
+        # A path can hold brackets, and [/x] ends a tag that never began.
+        ctl = FakeControl()
+
+        def refused(variant):
+            raise PermissionError(13, "Permission denied", "/home/a [/x] [dev]/config.json")
+        ctl.set_default = refused
+
+        async def go(app, pilot):
+            from textual.widgets._toast import Toast
+            await pilot.press("f")
+            await pilot.pause(0.3)
+            self.assertTrue(app.is_running)
+            self.assertIn("[/x] [dev]", self.notices(app)[-1])
+            toast = list(app.screen.query(Toast))[-1]
+            self.assertIn("[/x] [dev]", str(toast.render()))
+            # The benchmark screen's own notices take another way there.
+            await pilot.press("b")
+            await pilot.pause(0.1)
+            app.screen.notify("in [/y] too")
+            await pilot.pause(0.3)
+            self.assertIn("in [/y] too", self.notices(app))
+        self.drive(go, ctl)
+
+    def panel(self, app, name):
+        """A side panel's text, as it is drawn."""
+        box = app.query_one(name)
+        return "\n".join("".join(s.text for s in box.render_line(y)).rstrip()
+                         for y in range(box.outer_size.height))
+
+    def test_a_start_without_the_tunnel_is_not_said_to_open_one(self):
+        async def go(app, pilot):
+            await pilot.pause(0.2)
+            self.assertIn("opens with the server", self.panel(app, "#server"))
+            await pilot.press("l")
+            await pilot.pause(0.2)
+            said = self.panel(app, "#server")
+            self.assertNotIn("opens with the server", said)
+            self.assertIn("off for the next start", said)
+            self.assertIn("tunnel off", said)
+        self.drive(go)
 
     def test_kiln_no_tunnel_in_the_shell_is_shown_and_kept(self):
         with mock.patch.dict(os.environ, {"KILN_NO_TUNNEL": "1"}):
@@ -1304,11 +1383,54 @@ class App(unittest.TestCase):
         self.assertEqual([r["variant"] for r in ctl.requests], ["base"])
         self.assertEqual(self.tui_app.offered(), set())
 
-    def run_offer(self, st, error=None):
+    def test_a_state_file_of_the_wrong_shape_offers_again(self):
+        for text in ('{"bench_offered": [{}]}', '{"bench_offered": [1, "a"]}',
+                     '{"bench_offered": 5}', "[]", "[" * 100000):
+            with self.subTest(text[:30]):
+                with open(self.tui_app.STATE_FILE, "w") as fh:
+                    fh.write(text)
+                self.tui_app.remember_offer("base")
+                self.assertIn("base", self.tui_app.offered())
+
+    def test_a_benchmark_file_of_the_wrong_shape_does_not_stop_the_app(self):
+        bench = self.bench
+        bench.load = self.saved[0]
+        path = os.path.join(self.tmp.name, "b.json")
+        good = {"id": "base", "variant": "base", "label": "Qwen3.8-27B",
+                "quant": "UD-Q5_K_XL", "mtp": True, "ctx": 114688,
+                "gen_tps": 85.0, "when": "2026-12-01 10:00"}
+        docs = [
+            {"results": [good], "speeds": {"base": dict(good, gen_tps=None)}},
+            {"results": [good], "speeds": {"base": 7}},
+            {"results": [good], "speeds": {"base": dict(good, when=20261201)}},
+            {"results": [good], "speeds": {}, "chosen": "base"},
+            {"results": [good, dict(good, gen_tps=[1]), 5], "machine": [],
+             "quality_history": [3, {"variant": "base"}]},
+            {"results": [{"gen_tps": 85.0}]},
+            {"results": [good, good], "when": 5}]
+
+        async def go(app, pilot):
+            self.assertIsNotNone(app.status)
+            await pilot.press("b")
+            await pilot.pause(0.1)
+            self.assertIsInstance(app.screen, self.tui_app.BenchScreen)
+            await pilot.press("p")
+            await pilot.pause(0.1)
+            self.assertTrue(app.is_running)
+        with mock.patch.object(bench, "RESULTS_FILE", path), \
+                mock.patch.object(self.tui_app, "copy_native"):
+            for doc in docs:
+                with self.subTest(json.dumps(doc)[:200]):
+                    with open(path, "w") as fh:
+                        json.dump(doc, fh)
+                    self.drive(go)
+
+    def run_offer(self, st, error=None, press=None):
         """Start the 27B from st, say yes to benchmarking it first, and
         let a fake run finish. What was measured, and the controller."""
         self.tui_app.OFFER_BENCH = True
         ran = []
+        pressed = threading.Event()
 
         class FakeRunner:
             def __init__(self, ctl, chosen, depth, emit, fidelity=False):
@@ -1319,6 +1441,8 @@ class App(unittest.TestCase):
                 pass
 
             def run(self):
+                if press:
+                    pressed.wait(20)
                 results = [{"id": c.id, "variant": c.variant,
                             "label": c.label, "quant": c.quant,
                             "mtp": c.mtp, "no_mtp": c.no_mtp, "ctx": c.ctx,
@@ -1337,6 +1461,11 @@ class App(unittest.TestCase):
                 await pilot.pause(0.05)
                 if ran:
                     break
+            if press:
+                await pilot.press(press)
+                await pilot.pause(0.1)
+                self.assertIsInstance(app.screen, self.tui_app.Help)
+                pressed.set()
             await pilot.pause(0.2)
             self.screen_after = app.screen
         _, ctl = self.drive(go, FakeControl(st))
@@ -1355,6 +1484,13 @@ class App(unittest.TestCase):
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
                                          "quant": "UD-Q5_K_XL", "no_mtp": False, "local": False}])
         self.assertEqual(self.tui_app.offered(), {"base"})
+
+    def test_help_open_when_the_benchmark_ends_does_not_keep_its_screen(self):
+        ran, ctl = self.run_offer(canned_status(), press="question_mark")
+        self.assertEqual(ran, [["base", "base-nomtp"]])
+        self.assertNotIsInstance(self.screen_after, self.tui_app.Help)
+        self.assertNotIsInstance(self.screen_after, self.tui_app.BenchScreen)
+        self.assertEqual([r["action"] for r in ctl.requests], ["start"])
 
     def test_a_model_that_fails_its_benchmark_is_not_started(self):
         ran, ctl = self.run_offer(canned_status(), error="out of memory")
@@ -1785,6 +1921,47 @@ class App(unittest.TestCase):
         self.assertEqual(self.chosen, ["base-nomtp"])
         self.assertEqual(ctl.requests, [{"action": "start", "variant": "base",
                                          "quant": "UD-Q5_K_XL", "no_mtp": True, "local": False}])
+
+    def test_a_choice_that_cannot_be_saved_still_starts(self):
+        doc = {"when": "2026-12-01 10:00", "depth": "quick", "machine": {}, "results": [
+            {"id": "base", "variant": "base", "label": "Qwen3.8-27B",
+             "quant": "UD-Q5_K_XL", "mtp": True, "no_mtp": False,
+             "ctx": 114688, "gen_tps": 85.0}]}
+        self.bench.load = lambda: doc
+
+        def refused(sid):
+            raise PermissionError(13, "Permission denied", "kiln-benchmark.json")
+        self.bench.choose = refused
+
+        async def go(app, pilot):
+            await pilot.press("b")
+            await pilot.pause(0.1)
+            await pilot.press("a")
+            await pilot.pause(0.1)
+            await pilot.press("y")
+            await pilot.pause(0.3)
+            self.assertTrue(app.is_running)
+            self.assertTrue(any("The default was not saved" in n
+                                for n in self.notices(app)), self.notices(app))
+        _, ctl = self.drive(go)
+        self.assertEqual([r["action"] for r in ctl.requests], ["start"])
+
+    def test_the_key_is_masked_on_the_benchmark_screen(self):
+        # With no tunnel to open, a start prints the key whole.
+        key = "0123456789abcdef0123456789abcdef"
+
+        async def go(app, pilot):
+            await pilot.press("b")
+            await pilot.pause(0.1)
+            app.screen.feed("    API key: " + key[:9])
+            app.screen.feed(key[9:] + "\n")
+            await pilot.pause(0.1)
+            said = "\n".join(line.text for line in
+                             app.screen.query_one("#bench-log").lines)
+            self.assertIn("API key: 012345\u2026cdef", said)
+            self.assertNotIn(key, said)
+        with mock.patch.object(self.tui_app.server, "read_key", return_value=key):
+            self.drive(go)
 
     def test_no_quitting_from_a_dialog_over_a_running_benchmark(self):
         class SlowRunner:
@@ -2240,6 +2417,38 @@ class App(unittest.TestCase):
                 if height >= 40:
                     self.assertGreaterEqual(lines, ui.DASH_LINES, where)
                 self.assertLessEqual(box.region.bottom, height - 1, where)
+                self.assertEqual(app.screen.max_scroll_y, 0, where)
+        self.drive(go, FakeControl(canned_status("ready")), size=(120, 40))
+
+    def test_fidelity_lines_give_way_to_the_numbers(self):
+        # With both setups checked, Estimated speed is ten rows of a
+        # 30-row terminal, and Run statistics had one line left.
+        from test_serverlog import MTP_OFF, MTP_ON, STARTUP
+        self.serve_log(STARTUP + MTP_OFF + MTP_ON)
+        self.gpu_answering(self.GPU)
+        self.with_reference()
+        self.bench.load = lambda: self.fidelity_doc()
+        ui = self.tui_app
+
+        async def go(app, pilot):
+            self.assertTrue(await self.until(
+                pilot, lambda: self.replies(app) == 2 and app.gpu))
+            for width, height, whole in ((120, 44, True), (120, 30, False),
+                                         (90, 30, False), (120, 36, False),
+                                         (90, 44, True)):
+                await pilot.resize_terminal(width, height)
+                await self.until(pilot, lambda: (
+                    "agreement" in self.speed_text(app)[1]) == whole, 3)
+                await pilot.pause(0.4)
+                text = self.speed_text(app)[1]
+                stats = app.query_one("#stats").content_size.height
+                where = "%dx%d, %d lines: %s" % (width, height, stats, text)
+                self.assertIn("240 t/s generating", text, where)
+                self.assertEqual("agreement" in text, whole, where)
+                self.assertGreaterEqual(stats, 4, where)
+                if whole:
+                    self.assertGreaterEqual(stats, ui.DASH_LINES, where)
+                # The panel is as tall as what it says.
                 self.assertEqual(app.screen.max_scroll_y, 0, where)
         self.drive(go, FakeControl(canned_status("ready")), size=(120, 40))
 
@@ -2743,6 +2952,14 @@ class App(unittest.TestCase):
                       [t.plain for t in view(snap, now=now)])
         self.assertIn("Agents   4 slots", [
             t.plain for t in view(snap, now=now, slots=4, suggest=4)])
+
+    def test_the_window_line_reads_a_damaged_optimizer_file(self):
+        for planned, used in (("a", "b"), (None, None), ([], {}), (float("nan"), True)):
+            with self.subTest(planned=planned):
+                parts, _, _ = self.tui_app.window_parts({"ctx": 131072, "optimize": {
+                    "last": {"window": 131072, "why": "busy", "planned": planned,
+                             "used_mib": used}}})
+                self.assertEqual(parts[0], "128K")
 
     def test_the_window_line_says_what_the_optimizer_did(self):
         parts = self.tui_app.window_parts
