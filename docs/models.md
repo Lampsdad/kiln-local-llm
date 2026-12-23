@@ -203,8 +203,10 @@ measured on CUDA, so it is not picked off it.
 
 `kiln hardware` runs this calculation for your own card. Here it is run
 ahead of time for common ones (`python kiln/__main__.py hardware --table`).
-The last table is what kiln recommends for each card across both Qwen
-lines, the same one the README shows.
+The last table is what `kiln hardware` picks for each card, and what a
+bare `kiln get` downloads. On 32 GB and up the
+[README](../README.md#which-model-your-card-gets) recommends getting
+[Muse Glimmer 1.5](#muse-glimmer-15-opt-in) by name instead.
 
 **Qwen3.8-27B** (with MTP q8_0 + vision f16)
 
