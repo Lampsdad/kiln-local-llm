@@ -16,9 +16,9 @@ Kiln should wait for the editor to close, apply only the latest pending change, 
 
 ## Reproduction and recommended fix
 
-The 33 tests in `python3 -B .github/scripts/test_cursor.py Connecting Following TheChat WhileCursorIsOpen -v` passed. The [disconnect test](../../.github/scripts/test_cursor.py#L119) checks the URL, enabled list and additions. It does not compare the disabled list.
+The 33 tests in `python3 -B .github/scripts/test_cursor.py Connecting Following TheChat WhileCursorIsOpen -v` passed. The [disconnect test](https://github.com/Lampsdad/kiln-local-llm/blob/4f2182b1449dec422819be90812bb3dcbf0001cd/.github/scripts/test_cursor.py#L119) checks the URL, enabled list and additions. It does not compare the disabled list.
 
-I repeated the [fixture](../../.github/scripts/test_cursor.py#L32) with `qwen3.8-27b` also in `userAddedModels`. After connecting and running `--off`, the model remained listed **and enabled**. It had started listed and disabled. [Connection](../../kiln/features/cursor.py#L394) clears the disabled flag, while [disconnect](../../kiln/features/cursor.py#L430) removes only entries Kiln added.
+I repeated the [fixture](https://github.com/Lampsdad/kiln-local-llm/blob/4f2182b1449dec422819be90812bb3dcbf0001cd/.github/scripts/test_cursor.py#L32) with `qwen3.8-27b` also in `userAddedModels`. After connecting and running `--off`, the model remained listed **and enabled**. It had started listed and disabled. [Connection](https://github.com/Lampsdad/kiln-local-llm/blob/4f2182b1449dec422819be90812bb3dcbf0001cd/kiln/features/cursor.py#L394) clears the disabled flag, while [disconnect](https://github.com/Lampsdad/kiln-local-llm/blob/4f2182b1449dec422819be90812bb3dcbf0001cd/kiln/features/cursor.py#L430) removes only entries Kiln added.
 
 Track which pre-existing toggles Kiln changed and restore them when the user has left them alone. Until then, recheck previously disabled models after disconnecting.
 

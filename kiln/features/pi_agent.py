@@ -253,7 +253,7 @@ def agent_dir(side=None):
 
 def config_path(override, side=None):
     if override:
-        return os.path.abspath(os.path.expanduser(override))
+        return util.from_caller(override)
     return os.path.join(agent_dir(side), "models.json")
 
 
@@ -319,25 +319,24 @@ def put(path, block, alias, notes):
 def take_out(path, notes):
     """Remove the kiln provider from the models.json at path and, while a
     kiln model is the default in settings.json, put back the default it
-    displaced. False when there was no kiln provider."""
+    displaced. False when there was no kiln provider. settings.json goes
+    first, and one that cannot be read stops it: with the provider gone, a
+    second --remove would find nothing to do."""
     doc, raw = load_config(path)
     providers = doc.get("providers")
     if not isinstance(providers, dict) or PROVIDER_ID not in providers:
         return False
+    settings = settings_path(path)
+    mine, was = load_settings(settings)
+    if client_config.give_back(settings, mine, MODEL_KEYS, on_kiln, notes):
+        client_config.save_config(settings, mine, was, private=True)
+        if mine.get("defaultModel"):
+            notes.append("pi starts on %s/%s again."
+                         % (mine.get("defaultProvider"), mine["defaultModel"]))
     # "providers" stays, even empty: pi requires it.
     del providers[PROVIDER_ID]
     client_config.save_config(path, doc, raw, private=True)
-    settings = settings_path(path)
-    try:
-        doc, raw = load_settings(settings)
-        if client_config.give_back(settings, doc, MODEL_KEYS, on_kiln, notes):
-            client_config.save_config(settings, doc, raw, private=True)
-            if doc.get("defaultModel"):
-                notes.append("pi starts on %s/%s again."
-                             % (doc.get("defaultProvider"), doc["defaultModel"]))
-        client_config.forget_displaced(settings, MODEL_KEYS, notes)
-    except Refused as e:
-        notes.append("pi may still start on a kiln model: %s" % e)
+    client_config.forget_displaced(settings, MODEL_KEYS, notes)
     return True
 
 

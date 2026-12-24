@@ -11,6 +11,7 @@ served while none was open.
 
 Hermetic: every file is in a temporary folder, and the clock is a fake.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import json
 import os
 import sys
@@ -117,6 +118,17 @@ class Session(unittest.TestCase):
     def test_an_event_kind_must_be_known(self):
         with self.assertRaises(ValueError):
             usage.event("prompt-text", 0, text="no")
+
+
+class Nested(unittest.TestCase):
+    def test_a_file_of_brackets_is_no_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "usage.json")
+            with open(path, "w") as fh:
+                fh.write("[" * 100000)
+            doc, why = usage.read(path)
+        self.assertEqual(doc, {})
+        self.assertIn("not valid JSON", why)
 
 
 class AllTime(unittest.TestCase):

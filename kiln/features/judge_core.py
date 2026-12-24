@@ -33,7 +33,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERDICTS = ("allow", "ask", "deny")
-MAX_BODY = 256 * 1024          # bytes accepted on POST /judge
+MAX_BODY = 4 * 1024 * 1024     # bytes accepted on POST /judge
 DRAIN_MAX = 8 * 1024 * 1024    # bytes of a larger one read and dropped
 MAX_REPLY = 2 * 1024 * 1024    # bytes accepted from the model server
 REQUEST_FIELDS = ("client", "tool", "input", "resources", "cwd", "user",
@@ -1030,7 +1030,7 @@ def make_server(cfg, host="127.0.0.1", port=8081, token=None):
                 return
             try:
                 req = json.loads(body.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 req = None
             if req is None:
                 reply = {"verdict": "ask",

@@ -44,6 +44,8 @@ if errorlevel 1 set "FAILED=llama.cpp"
 :cloudflared
 set "CF_DIR=C:\Program Files (x86)\cloudflared"
 set "CF_EXE=%CF_DIR%\cloudflared.exe"
+:: One on PATH will do, as from winget. start.bat looks there too.
+if not exist "%CF_EXE%" for %%I in (cloudflared.exe) do if not "%%~$PATH:I"=="" set "CF_EXE=%%~$PATH:I"
 
 if exist "%CF_EXE%" (
     echo [OK] cloudflared already installed.
@@ -63,6 +65,8 @@ if exist "%CF_EXE%" (
         rem !CF_EXE!, not %CF_EXE%: the path holds "(x86)", and a ) that
         rem is expanded before the block is parsed closes the block.
         echo Place cloudflared.exe at: !CF_EXE!
+        echo Only an Administrator prompt can write to that folder. Run kiln
+        echo setup from one, or put cloudflared.exe in a folder on your PATH.
         if defined FAILED (set "FAILED=!FAILED! and cloudflared") else set "FAILED=cloudflared"
     )
 )

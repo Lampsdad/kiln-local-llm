@@ -210,7 +210,7 @@ def expected(ref, variant, quant, size=None):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p = argparse.ArgumentParser(prog="fidelity.py", description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("score", "record"):
         s = sub.add_parser(name)

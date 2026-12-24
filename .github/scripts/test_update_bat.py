@@ -15,6 +15,7 @@ fails unless a test asks for it not to, and nothing touches the
 network. When the extraction is asked to work too, it puts a copy of
 the stub in llama-bin as the new llama-server.exe.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import shutil
 import subprocess
@@ -280,6 +281,17 @@ class Update(unittest.TestCase):
         code, out = self.update(STUB_DOWNLOAD="ok")
         self.assertEqual(code, 1, out)
         self.assertEqual(self.listing(), [])
+
+    def test_a_first_install_without_the_cuda_runtime_is_not_complete(self):
+        # The cudart zip that did not arrive. kiln setup reads the code.
+        code, out = self.update(STUB_DOWNLOAD="ok", STUB_EXTRACT="ok")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the CUDA runtime could not be downloaded", out)
+        self.assertEqual(self.listing(), ["llama-bin"])
+        # With no NVIDIA driver to ask there is no GPU to miss it.
+        shutil.rmtree(os.path.join(self.root, "llama-bin"))
+        code, out = self.update(driver="", STUB_DOWNLOAD="ok", STUB_EXTRACT="ok")
+        self.assertEqual(code, 0, out)
 
     def test_the_dlls_are_the_ones_for_the_cuda_version_picked(self):
         cuda12 = ("ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")

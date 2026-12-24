@@ -1,4 +1,5 @@
 """Switch between fake local servers. No installed models or live services touched."""
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -251,6 +252,36 @@ class Switching(Sandbox):
             get.side_effect = [answer]
             with self.assertRaisesRegex(ValueError, "force"):
                 sw.wait_idle(facts(OLD), 0)
+
+    def test_a_server_too_busy_to_answer_is_waited_for(self):
+        # /slots is answered between two batches of a long prompt.
+        done = (200, json.dumps([{"is_processing": False}]).encode())
+        get = self.patch(server, "get", mock.Mock(side_effect=[(0, b""), (0, b""), done]))
+        up = self.patch(server, "listening", mock.Mock(return_value=True))
+        with mock.patch.object(sw.time, "sleep"), contextlib.redirect_stdout(io.StringIO()):
+            sw.wait_idle(facts(OLD), 5)
+            self.assertEqual(get.call_count, 3)
+            get.side_effect = [(0, b"")]
+            with self.assertRaisesRegex(ValueError, "still busy"):
+                sw.wait_idle(facts(OLD), 0)
+            get.side_effect = [(0, b"")]
+            with self.assertRaisesRegex(ValueError, "cancelled"):
+                sw.wait_idle(facts(OLD), 60, wanted=lambda: False)
+            # One that says no, or has gone, is not worth the wait.
+            up.return_value = False
+            for up.return_value, answer in ((True, (404, b"")), (True, (501, b"{}")),
+                                            (False, (0, b""))):
+                get.side_effect = [answer]
+                with self.assertRaisesRegex(ValueError, "Cannot check"):
+                    sw.wait_idle(facts(OLD), 60)
+
+    def test_older_names_and_a_missing_quant(self):
+        sw.remember(OLD, None)
+        self.assertIn("Already serving base", self.cli("stock", "--no-mtp"))
+        text = self.cli("base", "--quant", "UD-Q4_K_XL", rc=1)
+        self.assertIn("QUANT=UD-Q4_K_XL kiln get base" if sw.POSIX else
+                      "kiln get base and pick UD-Q4_K_XL", text)
+        self.load.assert_not_called()
 
     def test_no_history_or_hooks_on_double_failure_and_close_abandoned_tunnel(self):
         def fail(*args):

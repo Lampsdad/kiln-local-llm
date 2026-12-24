@@ -33,7 +33,7 @@ import time
 from kiln.core import control, features, util
 from kiln.core.paths import ENTRY, ROOT
 
-# What the board checks on Windows, and the only place start.bat looks.
+# Where kiln setup puts it on Windows. start.bat looks on PATH too.
 CF_EXE_WINDOWS = r"C:\Program Files (x86)\cloudflared\cloudflared.exe"
 CF_LOGS = ("cloudflared-err.log", "cloudflared.log")
 # Why the last start got no tunnel, in words; each start clears it.
@@ -46,13 +46,20 @@ TUNNEL = re.compile(r"https://(?!api\.)[-a-z0-9]+(?:\.[-a-z0-9]+)*"
 
 def installed(plat):
     if plat == "windows":
-        return os.path.isfile(CF_EXE_WINDOWS)
-    return shutil.which("cloudflared") is not None
+        return os.path.isfile(CF_EXE_WINDOWS) or shutil.which("cloudflared") is not None
+    # Setup on Linux puts it in ~/.local/bin, which start.sh adds to PATH.
+    # The user's own PATH may not have it before the next login.
+    return (shutil.which("cloudflared") is not None or plat == "linux" and
+            os.access(os.path.expanduser("~/.local/bin/cloudflared"), os.X_OK))
 
 
 def log_url(name):
-    """(the last quick-tunnel address in cloudflared's log NAME, or "",
-    and when the log was written)."""
+    """(the first quick-tunnel address in cloudflared's log NAME, or "",
+    and when the log was written).
+
+    The first: every tunnel starts a new log, and cloudflared names its
+    address there before it takes a request. Later it logs the URL of each
+    request that fails, and whoever sent that chose what the URL says."""
     path = os.path.join(ROOT, name)
     try:
         mtime = os.path.getmtime(path)
@@ -60,7 +67,7 @@ def log_url(name):
             hits = TUNNEL.findall(fh.read())
     except OSError:
         return "", -1.0
-    return (hits or [""])[-1], mtime
+    return (hits or [""])[0], mtime
 
 
 def tunnel_url():

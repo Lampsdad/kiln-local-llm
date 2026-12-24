@@ -92,6 +92,7 @@ Use `kiln get --dry-run` on Windows or `./kiln.sh get --dry-run` on
 macOS and Linux to preview the files and estimated download size without
 installing packages or updating llama.cpp.
 On macOS and Linux a normal download asks for confirmation at a terminal.
+Ctrl+D means no, and `kiln get both` asks once, with the total of the two.
 Use `--yes` to skip the download question, and the one about upgrading
 llama.cpp for a model that needs a newer build. Scripts with closed input
 run unattended.
@@ -218,8 +219,9 @@ Once the server is ready, kiln keeps up to 32 successful settings in
 `.kiln/optimize.json`. A recovered window applies only to a matching
 platform, GPU, backend, build, model files, slot settings and memory
 budget. When other apps release memory and a larger window fits, kiln
-tries the larger estimate again. Unknown hardware or build numbers skip
-saving. To skip optimization for one start, set `KILN_NO_OPTIMIZE=1`.
+tries the larger estimate again. A window that shrank because another
+app took memory during the load is not saved. Unknown hardware or build
+numbers skip saving. To skip optimization for one start, set `KILN_NO_OPTIMIZE=1`.
 The TUI benchmark does this for every trial.
 
 What the last start chose, and why, is kept in
@@ -660,6 +662,8 @@ terminal: Activity gives up rows first, then the Models list, down to
 one row. While a model serves, Activity stops giving up rows at six
 lines of Run statistics, and the Models list gives up its rows
 before those (at 120x30 that is five or six lines, where it was two).
+The panel's fidelity lines go first where there is no room for both; the
+benchmark screen (`b`) still has them.
 The list scrolls and keeps the chosen model in view. The panel stays
 on screen down to 24 rows; under 28, the bottom of Activity can run
 off it.
@@ -694,7 +698,7 @@ the stock model, so measuring both tells you nothing about your GPU.
 |---|---|
 | Context | the window the server actually opened |
 | Load | seconds from start to serving |
-| Prefill t/s | how fast it reads an 8K-token prompt |
+| Prefill t/s | how fast it reads an 8K-token prompt (a slightly shorter one where the window is only 8K) |
 | Gen t/s | how fast it writes, which is the speed you notice in Cursor |
 | MTP accept | the share of drafted tokens the model kept (headed DFlash accept for Muse Glimmer) |
 | Agreement | with verification enabled, how often the setup picks the same next token as its named reference |
@@ -875,7 +879,7 @@ lasts until you close that window. In cmd, `set KILN_NO_TUNNEL=1`, then
 | `KILN_BACKEND` | `cuda` sizes every model for CUDA, and any other value for another backend. It overrides what kiln reads from the build in `llama-bin/`. |
 | `KILN_NO_UPDATE_CHECK=1` | The status board stops asking GitHub once a day whether there is a newer release. |
 | `NO_COLOR` | Turns off colour on the Windows status board and CLI. |
-| `QUANT` | macOS and Linux: the quant `kiln get` downloads and `kiln start` loads, such as `UD-Q4_K_XL`. Name the model too, with `VARIANT` or as an argument. |
+| `QUANT` | The quant `kiln start` loads, such as `UD-Q4_K_XL`, and on macOS and Linux also the one `kiln get` downloads. Name the model too, with `VARIANT` or as an argument. |
 | `VARIANT` | macOS and Linux: the model `kiln get` downloads and `kiln start` runs, by variant id (`base`, `gemma-26b`, ...), as an argument does. |
 | `PI_CODING_AGENT_DIR` | Where pi keeps `models.json`, if not `~/.pi/agent/`. `kiln pi` writes there. |
 
@@ -948,6 +952,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `lib_ui.bat` | ANSI palette for the CLI. Degrades to empty strings under `NO_COLOR`. |
 | `kiln_server.ps1` | Finds or stops kiln's own llama-server, the one on kiln's port, and no other `llama-server.exe`. Behind `kiln stop`, the status board and `start.bat`. |
 | `kiln_tunnel.ps1` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared.exe`. Behind `kiln stop` and `start.bat`. |
+| `kiln_key_acl.ps1` | Makes `api_key.txt` readable only by your account, and checks that it is. Run by `lib_api_key.bat`. |
 | `kiln_path.ps1` | Puts `kiln` on PATH: a `kiln.cmd` shim in `%USERPROFILE%\.local\bin`, and that folder on the user PATH. Behind `kiln path` and `kiln setup`. |
 
 **Python** (`kiln/`)
@@ -974,7 +979,7 @@ release, so old paths keep working.
 | `core/community.py` | The community table: what a `kiln share` report may hold and the checks a posted one passes, the table built from accepted reports (`community.json`), and the lines `kiln hardware` and `kiln tui` show from it. |
 | `core/platform.py` | Windows, WSL, Linux or macOS, and from WSL the Windows side: each side's home folder, environment and paths. |
 | `core/paths.py` / `core/util.py` | Where the checkout and its files are; small helpers the features share. |
-| `core/features.py` / `core/config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, its TUI keys and the features it needs. The same file holds the default model (`kiln default`). |
+| `core/features.py` / `core/config.py` | The feature switches: `kiln features`, `kiln enable`, `kiln disable`, kept in `.kiln/config.json`. Each feature module declares itself with `FEATURE = Feature(...)`: its verbs, the hooks the start and stop scripts run (`hooks ready` before the tunnel, `hooks ready URL` after it, `hooks stop`), its board rows and Next hint, its TUI keys and the features it needs. The same file holds the default model (`kiln default`) and the slot count (`kiln slots`). |
 | `core/usage.py` | The dashboard's numbers, in a shape any engine can produce: requests, tokens, speeds, MTP and context, for the session and for all time (`.kiln/usage.json`). |
 | `backends/gguf.py` | Reads a GGUF file's tensors from its header, for the bytes a token reads (the benchmark's bandwidth estimate). |
 | `backends/llamacpp/serverlog.py` | Reads llama-server's `server.log` as it is written, for the dashboard: each request's timings as usage events, and the readable log. |
@@ -1019,7 +1024,9 @@ release, so old paths keep working.
 
 **Windows:** Windows 10/11, NVIDIA GPU with a CUDA 13 driver, Python 3.8+
 (3.9+ for the full-screen app that bare `kiln` opens), and git, which
-`kiln self-update` needs.
+`kiln self-update` needs. Setup puts cloudflared in
+`C:\Program Files (x86)\cloudflared`, which takes an Administrator prompt,
+unless there is already one on your PATH.
 **macOS:** macOS 13.3+, which llama.cpp's builds require. Apple Silicon runs on
 Metal. Intel runs on the CPU: llama.cpp's Intel build has no Metal. Python 3.8+
 (the Xcode Command Line Tools include one), `curl`. Without Homebrew,
@@ -1035,7 +1042,7 @@ Disk: Qwen4-35B-A3B's weights take 33–59 GB; `Q4_K`, kiln's pick on a
 weights plus 4 GB for the MTP head and vision projector). Other models'
 weights take 3–10 GB (the distills), 4–35 GB (Gemma 4) and 18–28 GB
 (Inkling 2 Mini). Muse Glimmer 1.5 is 19 GB with its drafter and
-projector. On Windows, `kiln get` checks free space before it starts.
+projector. `kiln get` compares that with the free space before it starts.
 
 ---
 

@@ -4,6 +4,8 @@
 # kiln.sh start runs it, and start_mac.sh / start_linux.sh /
 # start_fedora.sh run it for their platform.
 set -euo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/../.."
 PLATFORM="${1:-}"
@@ -18,6 +20,8 @@ esac
 # family in kiln/core/hardware.py (9b, gemma-26b, ...).
 # With no VARIANT set, resolve it from what is on disk -- see the
 # KILN_PICK block in lib_variants.sh.
+# QUANT as it was given: lib_select.sh fills it in when it was not.
+ASKED_QUANT="${QUANT:-}"
 KILN_PICK=disk . "$SCRIPT_DIR/lib_variants.sh"
 
 # Resolves MODEL / MTP / MMPROJ / FIT_ARGS against the weights
@@ -38,13 +42,13 @@ if [ ! -f "$BINARY" ]; then
     exit 1
 fi
 if [ ! -f "$MODEL" ]; then
-    echo "ERROR: $MODEL not found. Run: VARIANT=${V_ID} ./kiln.sh get"
+    echo "ERROR: $MODEL not found. Run: VARIANT=${V_ID} ${ASKED_QUANT:+QUANT=$ASKED_QUANT }./kiln.sh get"
     exit 1
 fi
 # As a full disk leaves it. Here, before anything that serves is stopped.
 if [ -n "${MODEL_EMPTY:-}" ]; then
     echo "ERROR: $MODEL is empty (0 bytes), so it cannot be loaded."
-    echo "       To download it again: VARIANT=${V_ID} ./kiln.sh get"
+    echo "       To download it again: VARIANT=${V_ID} ${ASKED_QUANT:+QUANT=$ASKED_QUANT }./kiln.sh get"
     exit 1
 fi
 
@@ -81,6 +85,10 @@ fi
 SERVER_PID=""
 CF_PID=""
 trap 'kiln_shutdown "$SERVER_PID" "$CF_PID" "$PORT"' INT TERM
+# A closed terminal. The shell in it can send a second HUP, which would
+# end the stop hooks half way, and with nowhere to print an echo fails.
+trap 'trap "" HUP; exec </dev/null >/dev/null 2>&1
+      kiln_shutdown "$SERVER_PID" "$CF_PID" "$PORT"' HUP
 
 # Linux leaves the tunnel up across restarts, for a stable URL. Not
 # for a start that is to have none: left until the new server had
@@ -131,6 +139,11 @@ kiln_optimize() {
             echo "Using a previously working window of $OPT_CTX tokens and $OPT_SLOTS slot(s)."
         else
             echo "VRAM in use. Adjusting to $OPT_CTX tokens and $OPT_SLOTS slot(s)."
+        fi
+        # The context kiln is for (hardware.py). An agent's first prompt
+        # may not fit in less.
+        if [ "$OPT_CTX" -lt "${MIN_CTX:-0}" ]; then
+            echo "That is a small window for an agent. Close other GPU apps${ACTIVE_MTP:+, or try kiln start --no-mtp}."
         fi
         CTX="$OPT_CTX"
         SLOTS="$OPT_SLOTS"
@@ -192,6 +205,9 @@ kiln_launch_server() {
         ${EXTRA[@]+"${EXTRA[@]}"} \
         --log-file     "$LOG" &
     SERVER_PID=$!
+    # Numbers come round again after a restart of WSL or a container. A
+    # record with this one is about an earlier server.
+    if kiln_was_stopped "$SERVER_PID"; then rm -f "$KILN_STOPPED"; fi
 }
 
 while :; do
@@ -214,11 +230,15 @@ while :; do
         break
     fi
     wait "$SERVER_PID" || true
+    # Whoever stopped it looks after the tunnel.
+    if [ -z "${KILN_SWITCH_LOAD:-}" ] && kiln_was_stopped "$SERVER_PID"; then
+        echo "Stopped while loading."
+        exit 1
+    fi
     if [ -z "$OPT_LIMIT" ] || ! kiln_optimize --retry "$LOG" "$CTX" "$SLOTS" "$RETRIES"; then
         echo "ERROR: llama-server exited unexpectedly. Check $LOG for details."
-        # A switch goes back to the last model, on the tunnel it had, and
-        # a start that took over from this one keeps the tunnel too.
-        if [ -z "${KILN_SWITCH_LOAD:-}" ] && ! kiln_was_stopped "$SERVER_PID"; then
+        # A switch goes back to the last model, on the tunnel it had.
+        if [ -z "${KILN_SWITCH_LOAD:-}" ]; then
             if kiln_close_tunnel "$PORT" 2>/dev/null; then kiln_hooks stop; fi
         fi
         exit 1
@@ -281,10 +301,12 @@ tunnel_banner() {
         echo
         echo " API key (paste into Cursor's OpenAI API Key field):"
         echo "   $API_KEY"
-        echo
-        echo " The tunnel URL is public. Requests without the key are rejected."
+        if [ -n "$TUNNEL_URL" ]; then
+            echo
+            echo " The tunnel URL is public. Requests without the key are rejected."
+        fi
     fi
-    if [ ! -f .kiln/cursor.json ] && kiln_feature_on cursor; then
+    if [ ! -f "$KILN_TUNNEL_ERROR" ] && [ ! -f .kiln/cursor.json ] && kiln_feature_on cursor; then
         echo
         echo "$pad\`kiln cursor\` sets Cursor up, and keeps it on each new tunnel."
     fi
@@ -301,7 +323,8 @@ else
     # start whether it was given 127.0.0.1 or localhost.
     CF_HOST=localhost
     if [ "$PLATFORM" = linux ]; then CF_HOST=127.0.0.1; fi
-    cloudflared tunnel --url "http://$CF_HOST:$PORT" >"$CF_LOG" 2>&1 &
+    # An update would restart it on a new address, which nothing here reads.
+    cloudflared tunnel --no-autoupdate --url "http://$CF_HOST:$PORT" >"$CF_LOG" 2>&1 &
     CF_PID=$!
     # A URL left from an earlier tunnel is for a process that is gone.
     rm -f ./cloudflared.url

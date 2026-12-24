@@ -11,6 +11,8 @@
 #    kiln_path.sh --remove   undo
 # ============================================================
 set -euo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
 
 ROOT="$(cd -P "$(dirname "$0")/../.." && pwd -P)"
 BIN="${HOME}/.local/bin"

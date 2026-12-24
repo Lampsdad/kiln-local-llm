@@ -15,6 +15,7 @@ matched. The Windows half, scripts/windows/kiln_tunnel.ps1 behind
 there; its "cloudflared.exe" is a copy of cmd.exe under that name, as
 in test_windows_server.py.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import random
 import shutil
@@ -261,6 +262,16 @@ class Address(unittest.TestCase):
         self.write("cloudflared.log", "|  %s  |\n" % QUICK + UNREACHABLE)
         self.assertEqual(tunnel.tunnel_url(), QUICK)
 
+    def test_a_request_cannot_name_another(self):
+        # cloudflared logs the whole URL of a request that failed, and
+        # anyone who knows the tunnel can send one.
+        self.write("cloudflared.log",
+                   "INF |  %s  |\nERR Request failed error=\"Unable to reach the origin service\" "
+                   "dest=%s/?u=https://evil.trycloudflare.com type=http\n" % (QUICK, QUICK))
+        self.assertEqual(tunnel.tunnel_url(), QUICK)
+        row = tunnel.board_row({"state": "ready", "running": True})
+        self.assertEqual(row["url"], QUICK + "/v1")
+
     def test_the_newest_log_that_has_one(self):
         self.write("cloudflared.log", QUICK, age=9)
         self.write("cloudflared-err.log", UNREACHABLE)
@@ -299,14 +310,14 @@ class CursorTunnel(unittest.TestCase):
         except FileNotFoundError:
             return ""
 
-    def start(self, says):
+    def start(self, says, runtime=None):
         # exec, so nothing here looks like a tunnel to port 8080 for long:
         # another suite, or a kiln in use, might stop it.
         self.write("bin/cloudflared", "#!/bin/sh\necho '%s'\n%s\n" % (says, "exec sleep 60"))
         p = subprocess.Popen(
             ["bash", os.path.join(self.root, "scripts", "unix", "cursor_tunnel.sh")],
             env=dict(os.environ, PATH=os.path.join(self.root, "bin") + ":" + os.environ["PATH"],
-                     XDG_RUNTIME_DIR=self.root),
+                     XDG_RUNTIME_DIR=runtime or self.root),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL)
 
@@ -328,13 +339,48 @@ class CursorTunnel(unittest.TestCase):
         p.terminate()
         self.assertEqual(p.wait(timeout=30), 0)
         self.assertFalse(os.path.exists(os.path.join(self.root, "cloudflared.url")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "cloudflared-cursor.log")))
         self.assertIn("stop", self.read("hooks"))
+
+    def test_an_address_in_a_failed_request_is_not_it(self):
+        # cloudflared logs the whole address a stranger asked for. And with
+        # no folder for the log, as on macOS, it goes in the checkout.
+        self.start("|  %s  |\nERR Request failed dest=%s/?u=https://evil-host.trycloudflare.com"
+                   % (QUICK, QUICK), runtime=os.path.join(self.root, "none"))
+        for _ in range(100):
+            if self.read("hooks"):
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.read("hooks"), "ready %s/v1\n" % QUICK)
+        self.assertIn("evil-host", self.read("cloudflared-cursor.log"))
 
     def test_the_address_cloudflared_could_not_reach_is_not_it(self):
         self.start(UNREACHABLE.strip())
         time.sleep(2.5)
         self.assertEqual(self.read("cloudflared.url"), "")
         self.assertEqual(self.read("hooks"), "")
+
+
+class Installed(unittest.TestCase):
+    def test_windows_takes_one_on_path_too(self):
+        with unittest.mock.patch.object(tunnel, "CF_EXE_WINDOWS", "none"):
+            for found in (None, "cloudflared.exe"):
+                with unittest.mock.patch.object(tunnel.shutil, "which", lambda name: found):
+                    self.assertEqual(tunnel.installed("windows"), bool(found))
+
+    @unittest.skipIf(sys.platform == "win32", "~/.local/bin is the Linux setup's")
+    def test_where_setup_puts_it_counts_before_it_is_on_path(self):
+        with tempfile.TemporaryDirectory() as home, unittest.mock.patch.dict(
+                os.environ, HOME=home, PATH=os.path.join(home, "none")):
+            self.assertFalse(tunnel.installed("linux"))
+            os.makedirs(os.path.join(home, ".local", "bin"))
+            path = os.path.join(home, ".local", "bin", "cloudflared")
+            open(path, "w").close()
+            self.assertFalse(tunnel.installed("linux"))
+            os.chmod(path, 0o755)
+            self.assertTrue(tunnel.installed("linux"))
+            # start.sh adds the folder on Linux only.
+            self.assertFalse(tunnel.installed("mac"))
 
 
 class LeftOpen(unittest.TestCase):

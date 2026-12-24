@@ -12,6 +12,7 @@ The static checks read the .bat files, and the download checks run
 download.py; both run anywhere. The rest run batch lines under cmd.exe,
 so they need Windows and are skipped elsewhere.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import os

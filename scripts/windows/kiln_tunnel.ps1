@@ -16,8 +16,10 @@ param([int]$Port = 8080, [switch]$Stop)
 
 $pattern = "\btunnel\b.*--url\s+http://(localhost|127\.0\.0\.1):$Port(\s|$)"
 # Another account's processes, a service's included, come back with
-# no CommandLine, so they never match.
-$ours = @(Get-CimInstance Win32_Process -Filter "Name = 'cloudflared.exe'" -ErrorAction SilentlyContinue |
+# no CommandLine, so they never match. The name may go on after
+# cloudflared: winget can keep the program under its download's
+# name, cloudflared-windows-amd64.exe, behind a link.
+$ours = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'cloudflared%.exe'" -ErrorAction SilentlyContinue |
           Where-Object { $_.CommandLine -match $pattern })
 if ($Stop -and $ours.Count) {
     $ids = @($ours | ForEach-Object { $_.ProcessId })

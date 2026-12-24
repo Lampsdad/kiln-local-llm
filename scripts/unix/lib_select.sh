@@ -140,14 +140,20 @@ SLOTS_SET=1
 SLOTS_SUGGESTED=1
 SESSION_CTX=0
 CACHE_RAM=""
+MIN_CTX=0
 
 if [ -n "$_sel_py" ] && [ -f "$_sel_entry" ] && [ -f "$MODEL" ]; then
     kiln_read_kv CTX TIER_LABEL REC_SAME REC_FAMILY REC_QUANT REC_CTX \
-                 SLOTS SLOTS_SET SLOTS_SUGGESTED SESSION_CTX CACHE_RAM \
+                 SLOTS SLOTS_SET SLOTS_SUGGESTED SESSION_CTX CACHE_RAM MIN_CTX \
         < <("$_sel_py" "$_sel_entry" hardware --size-model "$MODEL" \
-                --mtp "$MTP" --mmproj "$MMPROJ" 2>/dev/null || true)
+                --mtp "$MTP" --mmproj "$MMPROJ" || true)
 fi
 case "$SLOTS" in ''|*[!0-9]*) SLOTS=1 ;; esac
+# One it could not read has been said by now, and each python this start
+# runs from here would say it again.
+if [ -n "${KILN_MIN_CTX:-}" ] && [ "${MIN_CTX:-0}" -gt 0 ]; then
+    export KILN_MIN_CTX="$MIN_CTX"
+fi
 
 if [ "${CTX:-0}" -gt 0 ] 2>/dev/null; then
     FIT_ARGS=(--ctx-size "$CTX")
@@ -291,10 +297,13 @@ kiln_model_args() {
         echo "MTP speculative decoding: unavailable (need llama.cpp b9180+)"
     elif [ -n "$MTP" ]; then
         echo "$draft speculative decoding: unavailable (this llama.cpp has no $spec_type)"
-    elif [ "$spec_type" = draft-mtp ]; then
-        echo "MTP speculative decoding: off (no MTP head for this build)"
+    elif [ -z "${V_MTP_FILES:-}" ]; then
+        echo "$draft speculative decoding: off (this model has none)"
+    elif [ "${KILN_NO_MTP:-0}" = 1 ]; then
+        echo "$draft speculative decoding: off (--no-mtp)"
     else
-        echo "$draft speculative decoding: off (no $draft drafter for this build)"
+        echo "$draft speculative decoding: off (no $draft file in models/)"
+        echo "  ./kiln.sh get $V_ID downloads it where the GPU has room."
     fi
     if [ -n "$MMPROJ" ]; then
         EXTRA+=(--mmproj "$MMPROJ")

@@ -155,7 +155,9 @@ def check_machine(add):
         add("Hardware", "fail" if env == "windows" else "warn",
             "Could not read GPU memory", "Check the GPU driver and run kiln hardware")
     ram = hardware.detect_ram_mib()
-    free = hardware.detect_free_disk_mib(ROOT)
+    # models/ can be a link to another disk.
+    free = hardware.detect_free_disk_mib(
+        plan.MODELS_DIR if os.path.isdir(plan.MODELS_DIR) else ROOT)
     if ram or free:
         add("RAM and disk", "ok", ", ".join(s for s in (
             "%d MiB system RAM" % ram if ram else "",
@@ -307,11 +309,13 @@ def diagnose(inference=True, emit=None):
     running, tunnel = control.processes(plat, port)
     key = server.read_key()
     live = check_server(add, port, running, key)
-    check_files(add, live, vram, free_vram, disk, llama)
     # A tunnel is expected while the model loads, as in a switch, and one
     # to a server that refuses this key still has a server behind it.
     state = ("ready" if live else "loading" if running or any(
         c["fix"] == WAIT_FOR_SERVER for c in checks) else "stopped")
+    # What a loading model holds is its own, not another program's.
+    check_files(add, live, vram, None if state == "loading" else free_vram,
+                disk, llama)
     left_open = tunnel and state == "stopped"
     if left_open:
         add("tunnel", "warn", "A public tunnel is open with no working kiln server behind it",

@@ -15,9 +15,11 @@ and kiln rm stay in kiln/core/tools.py.
 """
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from kiln.core.tools import DASH, RULE, Stop, call, captured, name, paths, say
@@ -162,8 +164,11 @@ def bench(win, check):
     # This machine's own: users paste the report into hardware issues.
     rep.put(" Host: %s %s" % (platform.system(), platform.machine()))
     if shutil.which("nvidia-smi"):
-        gpu = captured(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
-        rep.put(" GPU: " + gpu.split(b"\n")[0].decode(errors="replace").strip())
+        out = captured(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
+        # With its driver down nvidia-smi prints an error here instead. A
+        # card with no memory of its own says [N/A].
+        gpu = re.search(r"^.+, *(\d+ MiB|\[.+\])(?=\s*$)", out.decode(errors="replace"), re.M)
+        rep.put(" GPU: " + (gpu.group(0).strip() if gpu else "nvidia-smi did not answer"))
     if win:
         out = captured([r"llama-bin\llama-server.exe", "--version"], stderr=subprocess.STDOUT)
         for line in out.decode(errors="replace").replace("\r", "").split("\n"):
@@ -250,19 +255,15 @@ def quality(win, check):
 
     if not have(corpus):
         print("Downloading wikitext-2 evaluation corpus...")
-        if win:
-            os.environ["KILN_PS_FILE"] = os.environ.get("TEMP", "") + "\\wikitext2.zip"
-            call("powershell -NoProfile -Command \"$ProgressPreference='SilentlyContinue'; "
-                 "Invoke-WebRequest -Uri '%s' -OutFile $env:KILN_PS_FILE; Expand-Archive "
-                 "-LiteralPath $env:KILN_PS_FILE -DestinationPath 'models' -Force\"" % CORPUS_URL)
-        else:
-            os.makedirs("models", exist_ok=True)
-            for cmd in (["curl", "-fsSL", "-o", "/tmp/wikitext2.zip", CORPUS_URL],
-                        ["unzip", "-oq", "/tmp/wikitext2.zip", "-d", "models"],
-                        ["rm", "-f", "/tmp/wikitext2.zip"]):
-                rc = call(cmd)
-                if rc:
-                    return rc
+        # A folder of its own: under a fixed name in /tmp, another user
+        # of this machine could put a link or a zip of theirs there first.
+        tmp = tempfile.mkdtemp(prefix="kiln-")
+        try:
+            rc = fetch_corpus(win, os.path.join(tmp, "wikitext2.zip"))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if rc:
+            return rc
         if not have(corpus):
             say(" ERROR: could not obtain the corpus. Place a plain-text file at:", "   " + corpus)
             return 1
@@ -271,15 +272,26 @@ def quality(win, check):
     rep.put(RULE, " Qwen3.8-27B quantization quality (KL-divergence vs Q8_0)")
     rep.date()
     rep.put(" Corpus: wikitext-2 test, 100 chunks", RULE, "")
-    scoring = ["-f", corpus, "--kl-divergence-base", base]
+    text = ["-f", corpus, "--kl-divergence-base"]
     tail = ["--chunks", "100", "-ngl", "99", "-fa", "1", "-c", "4096"]
     if have(base):
         print("[1] Reference logits already present, reusing " + base)
     else:
         print("[1] Generating reference logits from Q8_0 (this is the slow part)...")
-        if call([tool, "-m", ref] + scoring + tail):
-            print(" ERROR: reference pass failed.")
-            return 1
+        # Under another name until it is whole: a pass cut short left a
+        # file that every later run scored against.
+        part = base + ".part"
+        try:
+            if call([tool, "-m", ref] + text + [part] + tail) or not have(part):
+                print(" ERROR: reference pass failed.")
+                return 1
+            os.replace(part, base)
+        finally:
+            # It is many gigabytes, and nothing can use it.
+            try:
+                os.remove(part)
+            except OSError:
+                pass
     step = 2
     # IQ4_XS and Q3_K_XL are what kiln picks on a 24 GB card, so a 24 GB
     # user gets a populated report rather than an empty one.
@@ -287,7 +299,7 @@ def quality(win, check):
         if have(fix(QWEN % q)):
             print("[%d] Scoring %s ..." % (step, name(QWEN % q)))
             rep.put("", DASH, " " + name(QWEN % q), DASH)
-            rep.run([tool, "-m", fix(QWEN % q)] + scoring + ["--kl-divergence"] + tail)
+            rep.run([tool, "-m", fix(QWEN % q)] + text + [base, "--kl-divergence"] + tail)
             step += 1
     rep.put(*READ_QUALITY.split("\n"))
     say("", RULE, " Done. Results in " + rep.path, "",
@@ -295,6 +307,20 @@ def quality(win, check):
         " once you have decided on a quant.", RULE)
     show(rep.path)
     return 0
+
+
+def fetch_corpus(win, archive):
+    """Download the corpus as archive and unpack it into models. The exit
+    code of the step that failed, on Unix; Windows carried on."""
+    if win:
+        os.environ["KILN_PS_FILE"] = archive
+        call("powershell -NoProfile -Command \"$ProgressPreference='SilentlyContinue'; "
+             "Invoke-WebRequest -Uri '%s' -OutFile $env:KILN_PS_FILE; Expand-Archive "
+             "-LiteralPath $env:KILN_PS_FILE -DestinationPath 'models' -Force\"" % CORPUS_URL)
+        return 0
+    os.makedirs("models", exist_ok=True)
+    return (call(["curl", "-fsSL", "-o", archive, CORPUS_URL])
+            or call(["unzip", "-oq", archive, "-d", "models"]))
 
 
 def main(argv):

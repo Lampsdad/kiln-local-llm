@@ -129,7 +129,12 @@ def preflight(target):
     fam = hardware.MODELS[v]
     files = plan.on_disk(v)
     if not files or q not in hardware.installed_quants(v, plan.MODELS_DIR):
-        raise ValueError("Missing or incomplete weights for %s. Run kiln get %s." % (v, v))
+        # A plain get takes the quant for this card, not the one asked for.
+        raise ValueError("Missing or incomplete weights for %s. Run %s." % (
+            "%s %s" % (v, q) if q else v,
+            "kiln get %s" % v if not q else
+            "QUANT=%s kiln get %s" % (q, v) if POSIX else
+            "kiln get %s and pick %s" % (v, q)))
     weights = os.path.join(plan.MODELS_DIR, hardware.weights_file(fam, q))
     head = "" if target.no_mtp else files[1]
     try:
@@ -159,13 +164,17 @@ def wait_idle(srv, seconds, wanted=lambda: True):
     while True:
         status, body = server.get(srv["local_url"][:-3] + "/slots", server.read_key())
         slots = server.parse_json(body)
-        if (status != 200 or not isinstance(slots, list) or not slots
-                or not all(isinstance(s, dict) and isinstance(s.get("is_processing"), bool)
-                           for s in slots)):
-            raise ValueError("Cannot check active replies. Use --force only if it is safe "
-                             "to interrupt them.")
-        if not any(s["is_processing"] for s in slots):
-            return
+        # llama-server answers /slots between two batches, and one batch of
+        # a long prompt can take longer than the probe waits. No answer from
+        # a server that still takes connections is a busy one.
+        if status or not server.listening(srv["port"]):
+            if (status != 200 or not isinstance(slots, list) or not slots
+                    or not all(isinstance(s, dict) and isinstance(s.get("is_processing"), bool)
+                               for s in slots)):
+                raise ValueError("Cannot check active replies. Use --force only if it is safe "
+                                 "to interrupt them.")
+            if not any(s["is_processing"] for s in slots):
+                return
         if not wanted():
             raise ValueError("Switch cancelled.")
         left = end - time.monotonic()
@@ -434,7 +443,7 @@ def main(argv=None):
                 if not target:
                     raise ValueError("No previous model saved yet.")
             else:
-                v = args.variant
+                v = hardware.VARIANT_ALIASES.get(args.variant, args.variant)
                 if v not in hardware.MODELS:
                     raise ValueError("Unknown variant. Run kiln switch to list installed models.")
                 q = args.quant or os.environ.get("QUANT") or hardware.on_disk(v, plan.MODELS_DIR)

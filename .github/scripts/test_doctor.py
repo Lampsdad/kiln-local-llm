@@ -1,4 +1,5 @@
 """kiln doctor against a temporary checkout and an ephemeral loopback server."""
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 from http.server import BaseHTTPRequestHandler
 import io
@@ -17,7 +18,7 @@ from test_gguf import write_gguf
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.dont_write_bytecode = True
-from kiln.core import config, control, features, hardware, plan, server  # noqa: E402
+from kiln.core import config, control, hardware, plan, server  # noqa: E402
 from kiln.features import cursor, doctor, opencode, pi_agent, tunnel  # noqa: E402
 
 KEY = "private test value"
@@ -76,7 +77,7 @@ class Doctor(unittest.TestCase):
         self.patch(cursor, "PENDING", str(root / "pending.json"))
         self.patch(cursor, "RECORD", str(root / "record.json"))
         self.patch(tunnel, "TUNNEL_ERROR", str(root / "tunnel-error"))
-        self.patch(opencode, "config_path", lambda _: str(root / "opencode.jsonc"))
+        self.patch(opencode, "config_paths", lambda *_: [str(root / "opencode.jsonc")])
         self.patch(pi_agent, "config_path", lambda _: str(root / "models.json"))
         self.patch(control, "processes", lambda *args: (False, False))
         self.patch(control, "llama_facts", lambda: dict(installed=True, build="13500", mtp=True))
@@ -215,6 +216,19 @@ class Doctor(unittest.TestCase):
         self.assertEqual(report["next"], "Wait and retry kiln doctor")
         self.assertIn("loading", self.rows["Server"]["detail"])
         self.assertEqual(len(self.seen), 1)
+
+    def test_a_loading_model_is_not_other_programs_memory(self):
+        # Loading, it holds the memory it needs, so little is free.
+        self.patch(hardware, "gpu_now", lambda: {"used_mib": 16380})
+        self.patch(plan, "planned_ctx", lambda variant, files, vram: 100000 if vram > 4000 else 0)
+        self.responses["/health"] = 503, {"error": {"message": "Loading model"}}
+        self.report()
+        self.assertNotIn("Fit", self.rows)
+        # Before it listens, only its process says so.
+        self.patch(server, "listening", lambda _: False)
+        self.patch(control, "processes", lambda *args: (True, False))
+        self.report()
+        self.assertNotIn("Fit", self.rows)
 
     def test_a_server_failure_comes_before_a_fit_or_disk_warning(self):
         self.patch(plan, "planned_ctx", lambda *args: 0)

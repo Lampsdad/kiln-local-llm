@@ -6,6 +6,7 @@
 ::  Sourced, not run:   call "%~dp0lib_api_key.bat"
 ::  Sets:  API_KEY       the key itself
 ::         API_KEY_FILE  path to hand to --api-key-file
+::         API_KEY_PRIVATE  1 when only this account can read that file
 ::
 ::  Why a key at all: the Cloudflare quick-tunnel URL is public,
 ::  and llama-server also binds 0.0.0.0. Without a key, anyone
@@ -37,14 +38,11 @@ set "KILN_PS_FILE=%API_KEY_FILE%"
 powershell -NoProfile -Command "$b = New-Object byte[] 24; [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); ($b | ForEach-Object { $_.ToString('x2') }) -join '' | Set-Content -LiteralPath $env:KILN_PS_FILE -Encoding ascii -NoNewline"
 
 :have_key
-:: The Unix twin does chmod 600; this is the Windows equivalent.
-:: /inheritance:r drops the ACEs inherited from the folder, then
-:: the current user is granted back explicitly -- otherwise every
-:: other account on the box can read the key. Applied on every
-:: run, not just at creation, so keys written before this existed
-:: get locked down too. Idempotent, quiet, and not worth aborting
-:: a launch over if it fails.
-icacls "%API_KEY_FILE%" /inheritance:r /grant:r "%USERNAME%:F" >nul 2>&1
+:: Removing inheritance leaves other explicit grants in place. Replace
+:: the access list and verify it before reporting the file as private.
+set "API_KEY_PRIVATE="
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%~dp0kiln_key_acl.ps1" >nul 2>&1
+if not errorlevel 1 set "API_KEY_PRIVATE=1"
 
 set "API_KEY="
 if exist "%API_KEY_FILE%" set /p API_KEY=<"%API_KEY_FILE%"

@@ -390,7 +390,8 @@ def processes(plat, port):
                     "-Port", str(port)])
         return proc is not None and proc.returncode == 0
     return (ours('"llama-server.exe"', "kiln_server.ps1"),
-            ours('"cloudflared.exe"', "kiln_tunnel.ps1"))
+            # winget can keep it as cloudflared-windows-amd64.exe.
+            ours('"cloudflared', "kiln_tunnel.ps1"))
 
 
 def roots(plat, port):
@@ -796,7 +797,14 @@ class Job:
         return self.code is None
 
     def start(self, command, on_finish, env=None):
-        fd, self.log_path = tempfile.mkstemp(prefix="kiln-job-", suffix=".log")
+        try:
+            fd, self.log_path = tempfile.mkstemp(prefix="kiln-job-", suffix=".log")
+        except OSError as e:
+            # The temporary folder has gone. A job that never ended would
+            # leave every later one refused as busy.
+            self._append("could not run kiln: %s\n" % e, final=True)
+            self._finish(127, on_finish)
+            return
         full = dict(os.environ, NO_COLOR="1", TERM="dumb",
                     PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
         full.update(env or {})
@@ -991,11 +999,15 @@ class Control:
         out.update({
             "clients": clients,
             "platform": self.plat,
-            "disk_free_gb": round(hardware.detect_free_disk_mib(ROOT) / 1024),
+            # models/ can be a link to another disk.
+            "disk_free_gb": round(hardware.detect_free_disk_mib(
+                plan.MODELS_DIR if os.path.isdir(plan.MODELS_DIR) else ROOT) / 1024),
             "models": models,
             "server": srv,
             "key": {"present": bool(key),
-                    "masked": key[:6] + "\u2026" + key[-4:] if key else ""},
+                    "masked": "" if not key else
+                    key[:6] + "\u2026" + key[-4:]
+                    if len(key) >= server.SHORT_KEY else "********"},
             "next": next_step(self.plat, slow["llama"], models,
                               srv["state"], rec, clients,
                               srv.get("tunnel_error", ""),

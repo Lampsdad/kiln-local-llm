@@ -6,6 +6,7 @@ clean deletes only when DELETE is typed. rm asks first, keeps what
 another model on disk uses, and leaves a model being served alone.
 kiln bench and kiln quality are kiln/features/sweep.py: test_sweep.py.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -57,6 +58,14 @@ class Clean(Sandbox):
             rc, out = self.clean(win, "")
             self.assertEqual(rc, 0, out)
             self.assertTrue(out.endswith("files are present.\n" + "\n" * win), out)
+
+    def test_the_free_space_is_that_of_the_disk_models_is_on(self):
+        os.makedirs("models", exist_ok=True)
+        asked = []
+        with mock.patch.object(tools.shutil, "disk_usage",
+                               lambda p: asked.append(p) or mock.Mock(free=1 << 30)):
+            self.quiet(tools.clean, False)
+        self.assertEqual(set(asked), {"models"})
 
     def test_anything_but_delete_keeps_the_file(self):
         self.old_file()
@@ -379,6 +388,18 @@ class Default(Sandbox):
     def default(self, *args, win=False):
         rc, out = self.quiet(tools.default, win, list(args))
         return rc, out.split("\n")
+
+    def test_a_setting_that_cannot_be_saved_says_so(self):
+        for tool, value in (("default", "9b"), ("slots", "2")):
+            err = io.StringIO()
+            with self.subTest(tool), mock.patch.object(
+                    config.tempfile, "mkstemp",
+                    side_effect=PermissionError(13, "Permission denied")), \
+                    contextlib.redirect_stderr(err), \
+                    mock.patch.object(tools.sys, "stdout", mock.Mock()):
+                self.assertEqual(tools.main(["tools", tool, "unix", value]), 1)
+            self.assertRegex(err.getvalue(), r"\Akiln: could not save .*config\.json: "
+                                             r"Permission denied\n\Z")
 
     def test_with_none_set_it_says_what_starts(self):
         self.assertEqual(self.default(), (0, [

@@ -15,6 +15,7 @@ processes, so they run only there. Their llama-server.exe is a copy of
 cmd.exe under that name, waiting for a line on stdin. It starts no
 children, so stopping it leaves nothing running behind.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import random
 import shutil

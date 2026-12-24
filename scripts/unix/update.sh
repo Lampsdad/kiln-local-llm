@@ -13,6 +13,8 @@
 #  wherever kiln was typed, so every path here is the repo's.
 # ============================================================
 set -euo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/../.."
 

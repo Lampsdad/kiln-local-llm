@@ -297,6 +297,13 @@ if not defined HAD_OLD (
     echo  Delete %BACKUP%\ once you no longer need it.
 )
 echo ============================================================
+:: Without it llama-server runs and finds no GPU, so kiln setup must not
+:: call that complete. Only on a PC whose NVIDIA driver answered above.
+if defined KILN_CUDA_MAJOR if not exist "llama-bin\cudart64_*.dll" (
+    echo  ERROR: the CUDA runtime could not be downloaded, so the server
+    echo  cannot use the GPU yet. Run kiln update again to fetch it.
+    pause & exit /b 1
+)
 pause
 exit /b 0
 
