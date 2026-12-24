@@ -49,17 +49,15 @@ def cases(suite):
             yield item
 
 
-def run_part(module, index, count):
-    # Discover in the child: several modules change os.environ and sys.path
-    # on import. Only split suites with independent per-test fixtures.
-    suite = unittest.defaultTestLoader.loadTestsFromName(module)
+def partition(suite, module, index, count):
     # Keep server tests that inspect the same processes together. Reserve
     # a worker for each long resize or batch-script loop, then distribute
     # the remaining cases round-robin. No test depends on its position.
     solo = {
         "test_server": ("OnlyOurs",),
         "test_tui": ("test_estimated_speed_keeps_its_place_as_the_terminal_shrinks",
-                     "test_estimated_speed_keeps_its_place_before_download"),
+                     "test_estimated_speed_keeps_its_place_before_download",
+                     "test_estimated_speed_keeps_its_place_with_others_speeds"),
         "test_windows_cli": ("test_key_set_stores_the_key_exactly_as_typed",),
     }.get(module, ())[:count - 1]
     part = unittest.TestSuite()
@@ -69,13 +67,34 @@ def run_part(module, index, count):
             name = type(test).__name__
         else:
             name = test.id().rsplit(".", 1)[-1]
-        if name in solo:
+        # PowerShell hook invocations dominate the Windows judge suite.
+        # Keep the shared service fixtures together in the first process.
+        if module == "test_judge" and count > 1:
+            slot = 0
+            if type(test).__name__ == "CursorHookScript":
+                slot = 1 + position % (count - 1)
+                position += 1
+        elif name in solo:
             slot = solo.index(name)
         else:
             slot = len(solo) + position % (count - len(solo))
             position += 1
         if slot == index:
             part.addTest(test)
+    return part
+
+
+def run_part(module, index, count):
+    # Discover in the child: several modules change os.environ and sys.path
+    # on import. Only split suites with independent per-test fixtures.
+    suite = unittest.defaultTestLoader.loadTestsFromName(module)
+    if module == "test_judge" and count > 1 and module in sys.modules:
+        # Separate port pools. Most ports are needed by the service tests.
+        judge = sys.modules[module]
+        ports = judge.PORTS
+        hooks = ports[-60:]
+        judge.PORTS = ports[:-60] if index == 0 else hooks[index - 1::count - 1]
+    part = partition(suite, module, index, count)
     result = unittest.TextTestRunner(verbosity=2).run(part)
     return int(not result.wasSuccessful())
 
@@ -83,11 +102,12 @@ def run_part(module, index, count):
 def batches(modules, jobs):
     # Start slow suites first. Everything else (including new files) runs
     # whole, in its own process, just as in a serial run.
-    parts = {"test_tui": 6}
     if sys.platform == "win32":
-        parts.update(test_selfupdate=3, test_windows_cli=5)
+        parts = {"test_judge": 4, "test_tui": 7, "test_selfupdate": 3,
+                 "test_windows_cli": 5}
     else:
-        parts.update(test_server=2, test_selfupdate=2)
+        parts = {"test_tui": 7, "test_server": 5, "test_tunnel": 2,
+                 "test_selfupdate": 2}
     if jobs > 1:
         priority = {name: i for i, name in enumerate(parts)}
         modules.sort(key=lambda m: priority.get(m, len(parts)))
@@ -166,23 +186,32 @@ def main():
         print("FAIL no tests found for %s in %s" % (args.group, HERE))
         return 1
 
-    failed = []
+    failed, timings = [], []
     work = batches(modules, args.jobs)
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         pending = {pool.submit(run, cmd): label for label, cmd in work}
         for future in concurrent.futures.as_completed(pending):
             label = pending[future]
             result, seconds = future.result()
+            timings.append((seconds, label))
             print("== %s" % label, flush=True)
             sys.stdout.buffer.write(result.stdout)
             if result.returncode:
-                failed.append(label)
+                # Preserve the assertion details even if a long successful
+                # suite finishes last and pushes them out of the log tail.
+                reports = result.stdout.split(b"=" * 70)
+                failed.append((label, [r[-3000:] for r in reports[1:] or reports]))
             status = "FAILED (exit %d)" % result.returncode if result.returncode else "ok"
             print("== %s: %s (%.2fs)" % (label, status, seconds), flush=True)
 
+    print("\nLongest test runs:")
+    for seconds, label in sorted(timings, reverse=True)[:5]:
+        print("  %6.2fs  %s" % (seconds, label))
+    for name, reports in failed:
+        print("  FAIL %s" % name, flush=True)
+        for report in reports:
+            sys.stdout.buffer.write(report)
     print("\n%d test files, %d failures" % (len(modules), len(failed)))
-    for name in failed:
-        print("  FAIL %s" % name)
     return int(bool(failed))
 
 

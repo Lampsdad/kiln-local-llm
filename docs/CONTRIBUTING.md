@@ -129,8 +129,9 @@ adds:
   when it is off.
 
 A feature can span several modules. `sweep.py` and `fidelity.py`
-belong to `bench`, and `tui_app.py` to `tui`. Only the module named in
-the registry declares `FEATURE`; every other module in `kiln/features/`
+belong to `bench`. The `tui` feature owns `tui_app.py`, `tui_bench.py`,
+`tui_activity.py` and `tui_widgets.py`. Only the module named in
+the registry declares `FEATURE`. Every other module in `kiln/features/`
 is listed with its feature in `OWNED_BY` in
 `.github/scripts/test_layers.py`.
 
@@ -142,9 +143,10 @@ is listed with its feature in `OWNED_BY` in
    the TUI rows.
 3. If it has a command line, add it to `MODULES` in `kiln/__main__.py`.
 4. For each verb, add a branch to `kiln.sh` and to
-   `scripts/windows/kiln.bat` that checks the feature is on
-   (`need_feature`) before it runs, and add the verb to both help
-   texts.
+   `scripts/windows/kiln.bat` that runs it through
+   `kiln/__main__.py run`, which checks the feature is on first
+   (`need_feature` does, for a verb with work to do before Python
+   runs it), and add the verb to both help texts.
 5. Say what turning it off changes, in the table under
    [Turning features off](reference.md#turning-features-off).
 
@@ -177,15 +179,15 @@ Both script families are maintained in parallel — a change to
 
 ## Adding a model variant
 
-`MODELS` in `kiln/core/hardware.py` is the only place that knows what a
+`MODELS` in `kiln/core/models.py` is the only place that knows what a
 build *is*: repo, filename prefix, Cursor alias, quant ladder with byte
 sizes, MTP head, vision projector, sampling, draft length, minimum
 llama.cpp build and, where it matters, ubatch, a default reasoning
 effort (`effort`) and, for a publisher that splits each quant into
 parts, how many (`split`). A split quant keeps its published names in
 `models/`: llama-server is given part 1 and finds the others by name.
-`kiln get` fetches part 1 last, so its presence means the quant is
-whole, and every size counts all the parts. `lib_variants.bat` and
+`kiln get` fetches part 1 last. Discovery checks that every part is
+present and nonempty, and sizing counts all parts. `lib_variants.bat` and
 `lib_variants.sh` read it, and everything else is variant-blind. A new
 variant is an entry there, plus its place in `DISK_ORDER`, and in
 `FAMILY_ORDER` or `SIBLINGS` if kiln may pick or suggest it. The Gemma 4
@@ -252,6 +254,11 @@ take groups of slow files listed in `run_tests.py`. New files go to
 the main group automatically. Each process gets a private temporary
 directory. Keep test fixtures independent of execution order and avoid
 fixed ports or writes to the shared checkout.
+
+The runner lists the five longest test runs at the end of the log.
+When splitting a suite, keep shared fixtures together and reserve
+separate ports for concurrent services. Compare the complete test names
+and skip counts with a serial run before changing the worker groups.
 
 `kiln tui` runs kiln commands rather than reimplementing them. A new
 verb reaches it through `build_args` in `kiln/core/control.py`, the one
