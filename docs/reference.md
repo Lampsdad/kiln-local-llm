@@ -952,6 +952,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `lib_ui.bat` | ANSI palette for the CLI. Degrades to empty strings under `NO_COLOR`. |
 | `kiln_server.ps1` | Finds or stops kiln's own llama-server, the one on kiln's port, and no other `llama-server.exe`. Behind `kiln stop`, the status board and `start.bat`. |
 | `kiln_tunnel.ps1` | Finds or stops kiln's own Cloudflare tunnel, the one forwarding to kiln's port, and no other `cloudflared.exe`. Behind `kiln stop` and `start.bat`. |
+| `kiln_key_acl.ps1` | Makes `api_key.txt` readable only by your account, and checks that it is. Run by `lib_api_key.bat`. |
 | `kiln_path.ps1` | Puts `kiln` on PATH: a `kiln.cmd` shim in `%USERPROFILE%\.local\bin`, and that folder on the user PATH. Behind `kiln path` and `kiln setup`. |
 
 **Python** (`kiln/`)

@@ -702,8 +702,11 @@ class H(http.server.BaseHTTPRequestHandler):
         pass
 if "--help" in sys.argv:
     sys.exit(0)
+# Decide before announcing this launch. The test can then clear the
+# marker for the replacement without letting this server become ready.
+loading = os.path.exists("loading")
 open("launched", "a").close()
-while os.path.exists("loading"):
+while loading:
     time.sleep(0.1)
 srv = http.server.HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -843,6 +846,7 @@ class RealStart(Sandbox):
             if self.read("launched") is not None:
                 break
             time.sleep(0.1)
+        self.assertIsNotNone(self.read("launched"), self.read("b.out"))
         os.remove(os.path.join(self.root, "loading"))
         self.assertIn("Press Ctrl+C", self.start("c"))
         self.assertEqual(self.ended("b")[0], 1)

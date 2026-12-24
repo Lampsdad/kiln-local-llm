@@ -661,7 +661,7 @@ class Progress(unittest.TestCase):
                "    except OSError:\n        raise RuntimeError('gave up\\nmore')\n")
         rc, _, err = self.fetch(hub, "w.gguf", "w.gguf")
         self.assertEqual(rc, 1)
-        self.assertEqual(err, "ERROR: w.gguf was not downloaded: gave up\n"
+        self.assertEqual(err.replace("\r\n", "\n"), "ERROR: w.gguf was not downloaded: gave up\n"
                               "       It began with: [Errno 28] No space left on device\n")
         rc, _, err = self.fetch("def hf_hub_download(**kw):\n    raise KeyboardInterrupt\n",
                                 "w.gguf", "w.gguf")

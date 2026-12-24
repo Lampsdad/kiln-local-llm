@@ -68,13 +68,14 @@ As the owner of some card, I want to know what it can run before I download it, 
 
 | # | Criterion | Checked by | Result |
 |---|---|---|---|
-| 1 | 12, 16, 24, 32 and 48 GB cards get the model, quant, MTP, vision and context in the README's table | Hardware.test_each_card_gets_what_the_readme_table_says | Pass |
+| 1 | 12, 16, 24, 32 and 48 GB cards get the model, quant, MTP, vision and context in the README's table; a model in bold there, by name | Hardware.test_each_card_gets_what_the_readme_table_says | Pass |
 | 2 | An 8 GB card gets the 4B distill | Hardware.test_an_8_gb_card_gets_the_4b | Pass |
 | 3 | An AMD card of 48 GB gets the 27B, not Qwen4 | Hardware.test_an_amd_card_of_48_gb_gets_the_27b | Pass |
 | 4 | A 64 GB Mac (simulated) gets the 27B | Hardware.test_a_mac_with_64_gb_gets_the_27b | Pass |
 | 5 | `get --dry-run` lists the size `hardware` gave | Hardware.test_get_downloads_exactly_what_hardware_said | Pass |
 | 6 | `KILN_MIN_CTX=32K` on 24 GB buys a better quant | Hardware.test_a_lower_context_bar_buys_a_better_quant | Pass |
 | 7 | With no GPU, `hardware` promises no download it did not name | Hardware.test_with_no_gpu_it_does_not_promise_a_download_it_did_not_name | **Fixed**: it said "no fit", then that `get` "downloads exactly this" |
+| 8 | With no model named, 32 and 48 GB cards get the default the README names under the table | Hardware.test_big_cards_get_the_default_the_readme_names | Pass |
 
 ### A4. Downloading
 

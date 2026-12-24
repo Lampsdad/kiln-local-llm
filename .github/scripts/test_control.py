@@ -445,8 +445,18 @@ class Proxy(unittest.TestCase):
         # see its own server, and the proxy got the key.
         from kiln.core import server
         from kiln.features import bench
+        # Closing the socket with unread request data can reset a Windows
+        # connection before the client receives the HTTP response.
+        received = []
+
+        class Local(Stub):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                received.append(self.path)
+                self.send_error(501)
+
         urls = []
-        for handler in (Proxied, Stub):
+        for handler in (Proxied, Local):
             httpd = start_server(handler)
             self.addCleanup(httpd.server_close)
             self.addCleanup(httpd.shutdown)
@@ -459,7 +469,8 @@ class Proxy(unittest.TestCase):
             self.assertEqual(server.get(real + "/health", KEY)[0], 200)
             with self.assertRaises(bench.Failed) as caught:
                 bench._post(real + "/completion", {}, KEY)
-        self.assertIn("501", str(caught.exception))     # the stub has no POST
+        self.assertIn("501", str(caught.exception))
+        self.assertEqual(received, ["/completion"])
         self.assertEqual(Proxied.seen, [])
 
 

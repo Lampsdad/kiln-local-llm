@@ -145,8 +145,10 @@ class StaticChecks(unittest.TestCase):
 
     def test_the_key_file_is_granted_to_a_sid_in_one_place(self):
         lib = read("scripts", "windows", "lib_api_key.bat")
-        self.assertIn("whoami.exe /user /fo csv /nh", lib)
-        self.assertIn('/grant:r "%KEY_OWNER%:F" >nul 2>&1\n'
+        acl = read("scripts", "windows", "kiln_key_acl.ps1")
+        self.assertIn("WindowsIdentity]::GetCurrent().User", acl)
+        self.assertIn("GetAccessRules(", acl)
+        self.assertIn('kiln_key_acl.ps1" >nul 2>&1\n'
                       'if not errorlevel 1 set "API_KEY_PRIVATE=1"\n', lib)
         self.assertNotIn("icacls", read("scripts", "windows", "kiln.bat"))
 
@@ -570,18 +572,22 @@ class FrontDoor(unittest.TestCase):
 
     def test_only_this_account_can_read_the_key(self):
         dst = self.checkout()
+        # Explicit entries survive inheritance removal. Seed one even on
+        # machines where a new temporary file would only inherit entries.
+        path = os.path.join(dst, "api_key.txt")
+        with open(path, "w") as key:
+            key.write("disposable-test-key")
+        grant = self.run_line('icacls "%s" /grant *S-1-5-18:F' % path)
+        self.assertEqual(grant.returncode, 0, grant.out)
         p = self.run_kiln(os.path.join(dst, "kiln.bat"), "key")
         self.assertEqual(p.returncode, 0, p.out)
         self.assertIn("readable only by", p.out)
         acl = self.run_line('icacls "%s"' % os.path.join(dst, "api_key.txt")).out
         self.assertEqual(acl.count(":("), 1, acl)
-        self.assertIn(os.environ["USERNAME"].lower() + ":(F)", acl.lower())
+        self.assertIn(os.environ["USERNAME"].lower() + ":(f)", acl.lower())
 
     def test_a_key_file_that_could_not_be_made_private_is_not_called_so(self):
-        lib = read("scripts", "windows", "lib_api_key.bat")
-        self.assertIn("\nicacls ", lib)
-        dst = self.checkout(stubs={"scripts/windows/lib_api_key.bat":
-                                   lib.replace("\nicacls ", "\nno-such-icacls ")})
+        dst = self.checkout(stubs={"scripts/windows/kiln_key_acl.ps1": "exit 1\n"})
         for tail in ("key", "key rotate", 'key set "plain"'):
             with self.subTest(tail):
                 p = self.run_kiln(os.path.join(dst, "kiln.bat"), tail)

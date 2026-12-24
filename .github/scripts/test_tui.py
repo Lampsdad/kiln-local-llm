@@ -82,6 +82,7 @@ class Bootstrap(unittest.TestCase):
         looked.assert_not_called()
         installed.assert_not_called()
 
+    @mock.patch.object(sys, "version_info", (3, 9, 0, "final", 0))
     def test_without_a_terminal_it_says_so_and_does_not_open(self):
         for stdin, stdout in ((io.StringIO(), Terminal()), (Terminal(), io.StringIO())):
             with self.subTest(stdin=stdin.isatty()), \

@@ -658,17 +658,40 @@ class Hardware(Story):
 
     def test_each_card_gets_what_the_readme_table_says(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
-            rows = re.findall(r"^\| (\d+) GB \| \w+ \| ([^|]+) \| `([^`]+)` \| (\S+) \| (\S+)"
-                              r" \| (\d+)K \|$", fh.read(), re.M)
+            readme = fh.read()
+        rows = re.findall(r"^\| (\d+) GB \| \w+ \| ([^|]+) \| `([^`]+)` \| (\S+) \| (\S+)"
+                          r" \| (\d+)K \|$", readme, re.M)
         self.assertEqual([int(r[0]) for r in rows], [12, 16, 24, 32, 48])
         for gb, model, quant, mtp, vision, ctx in rows:
             with self.subTest(card=gb):
                 self.gpu(int(gb))
+                if model.startswith("**"):
+                    # In bold: recommended, but only fetched by name.
+                    self.assertEqual((model, mtp), ("**Muse Glimmer 1.5 30B**", "DFlash"))
+                    out = self.ok("get", "glimmer-30b", "--dry-run").out
+                    self.assertIn("Download: Muse Glimmer 1.5 30B (%s)" % quant, out)
+                    self.assertIn("Context : %sK tokens" % ctx, out)
+                    self.assertIn("  dflash-Muse-Glimmer", out)
+                    self.assertIn("  mmproj-Muse-Glimmer", out)
+                    continue
                 got = self.report()
                 self.assertEqual(
                     (got["model"], got["quant"], got["MTP head"], got["vision"],
                      got["context"]),
                     (model, quant, mtp, vision, "%d tokens" % (int(ctx) * 1024)))
+
+    def test_big_cards_get_the_default_the_readme_names(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            said = re.search(r"`kiln get` still downloads (\S+)\s+on\s+these\s+cards"
+                             r"\s+\(([^)]+)\)", fh.read())
+        picks = re.findall(r"`([^`]+)`\s+at\s+(\d+)K\s+on\s+(\d+)\s+GB", said.group(2))
+        self.assertEqual([int(gb) for _, _, gb in picks], [32, 48])
+        for quant, ctx, gb in picks:
+            with self.subTest(card=gb):
+                self.gpu(int(gb))
+                got = self.report()
+                self.assertEqual((got["model"], got["quant"], got["context"]),
+                                 (said.group(1), quant, "%d tokens" % (int(ctx) * 1024)))
 
     def test_an_8_gb_card_gets_the_4b(self):
         self.gpu(8)

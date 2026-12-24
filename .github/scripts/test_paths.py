@@ -168,8 +168,12 @@ class Entry(unittest.TestCase):
         # Without a terminal tui says so and ends, Textual or not.
         r = run([sys.executable, main, "tui"], root)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("kiln tui needs", r.stdout)
-        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+        if sys.version_info < (3, 9):
+            self.assertIn("kiln tui needs Python 3.9", r.stdout)
+            self.assertEqual(len(r.stdout.splitlines()), 2, r.stdout)
+        else:
+            self.assertIn("kiln tui needs a terminal", r.stdout)
+            self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
         # None of it left bytecode in the package.
         left = [d for d, _, _ in os.walk(os.path.join(root, "kiln"))
                 if os.path.basename(d) == "__pycache__"]

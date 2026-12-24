@@ -33,8 +33,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Windows: `api_key.txt` could stay readable by other accounts**, or be
   given to the wrong one, when the account's name did not resolve (Entra
-  ID, some domains). Its rights now go to the account's own ID, and
-  `kiln key` says so when that fails. `kiln key rotate` no longer shows
+  ID, some domains), or when the file had rights of its own rather than
+  inherited ones. Its access list is now replaced with one that names only
+  the account's own ID, then read back, and `kiln key` says so when that
+  fails. `kiln key rotate` no longer shows
   the old key as a new one when the file cannot be deleted.
 
 - **`kiln tui` showed API keys.** The benchmark screen printed the whole

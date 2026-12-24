@@ -21,8 +21,9 @@ thing standing between an anonymous request and your GPU.
   `--api-key-file`. Requests without a matching `Authorization` header are
   rejected.
 - The file is locked to your account on every launch — `chmod 600` on
-  Unix, `icacls /inheritance:r /grant:r` on Windows — so other accounts on
-  a shared machine cannot read it. A key written before this behaviour
+  Unix, an access list that names only you on Windows (`kiln_key_acl.ps1`,
+  which reads it back to check) — so other accounts on a shared machine
+  cannot read it. A key written before this behaviour
   existed gets re-locked the next time you start the server. On Windows,
   `kiln key` says so when the file could not be locked.
 - `api_key.txt` is in `.gitignore`, and CI fails the build if it is ever
