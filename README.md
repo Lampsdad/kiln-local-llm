@@ -8,16 +8,20 @@
 <p align="center"><em>Pre-configured models for your own GPU</em></p>
 
 kiln runs open-weight coding models on your own GPU. It installs
-llama.cpp, picks the model, quant and context window that fit your card
-(Qwen4-35B-A3B on NVIDIA cards with 32 GB and up, Qwen3.8 on smaller
-cards and on Macs), starts `llama-server` with tuned settings and an
-API key, and connects Cursor, OpenCode or pi to it. It runs on Windows,
-macOS and Linux.
+llama.cpp, picks a model, quant and context window that fit your card,
+starts `llama-server` with tuned settings and an API key, and connects
+Cursor, OpenCode or pi to it. The models come from the
+[Qwen, Gemma, Inkling and Muse Glimmer](#supported-models) families, and
+you can run any of them by name. It works on Windows, macOS and Linux.
 
 [![CI](https://github.com/Lampsdad/kiln-local-llm/actions/workflows/ci.yml/badge.svg)](https://github.com/Lampsdad/kiln-local-llm/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lampsdad/kiln-local-llm)](https://github.com/Lampsdad/kiln-local-llm/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
+
+<p align="center">
+  <img alt="The kiln app on an RTX 5090: the server, this machine, and the models it can run with their context windows and intelligence scores" src="docs/images/tui.png" width="820">
+</p>
 
 ## Quick start
 
@@ -48,8 +52,8 @@ Windows too, so it then runs from any folder. On macOS and Linux,
 You need git, Python 3.8+ (3.9+ for the app) and, on Windows, an NVIDIA
 GPU. The rest is in [Requirements](docs/reference.md#requirements).
 
-On Windows, on an RTX 5090 with Qwen4 and the 27B downloaded, the board
-looks like this:
+On Windows, on an RTX 5090 with two models downloaded, the board looks
+like this:
 
 ```text
  ------------------------------------------------------------
@@ -80,42 +84,27 @@ On Windows, colour is automatic and honours `NO_COLOR`. The macOS and
 Linux board has no colour, lists only the weights on disk, and has no
 `disk free`, `shared files` or `tunnel` row.
 
-## Why Qwen4-35B-A3B
+## What kiln does
 
-Qwen's [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)
-(Apache-2.0, released 2026-12-03) is a 35B mixture of experts with 3B
-parameters active per token. It has an MTP head and takes images.
-
-- **Twice the window.** Of its 40 layers, only 10 keep a cache: 13.6 KB
-  a token, against 34 KB for Qwen3.8-27B. On a 32 GB card that is
-  `Q4_K` with its MTP head and vision at 228K, where the 27B gets 112K.
-- **Fast on the 5090.** Measured at b12973 (WSL, CUDA 13.5) with
-  `bench.py --thorough`, Qwen4 at `Q4_K`, with VRAM as it prints it
-  (MiB / 1024):
-
-| Setup | Context | Prefill t/s | Generate t/s | At 32K deep | VRAM |
-|---|---|---|---|---|---|
-| Qwen4-35B-A3B, MTP | 228K | 4,648 | 186 | 168 | 27.5 GB |
-| Qwen3.8-27B `UD-Q5_K_XL`, MTP | 112K | 3,303 | 122 | 72 | 28.0 GB |
-
-The 8K prefill figure with the head (4,648) is probably low. Through
-the chat API, writing new code ran 216–218 t/s with the head. These
-figures are at llama.cpp's draft length of 3; on NVIDIA kiln now drafts
-2 ahead.
-
-Not known yet: how it runs off CUDA, where it has not been tuned or
-measured; how it works in Cursor, where it has not been tried
-([below](#connect-a-client)); and how its coding compares with the
-27B's, which nobody has measured. Every measurement is in
-[docs/models.md](docs/models.md#qwen4-35b-a3b).
+- **Sizes the model to your card.** It works out the quant and the
+  context window from your GPU's memory. On NVIDIA it also counts what
+  other apps are using, and tries a smaller window if a load runs out.
+- **Speeds up replies.** Where a model has a draft head or a drafter,
+  kiln downloads it with the weights and turns it on.
+- **Switches models in place.** `kiln switch` keeps the address, the key
+  and the tunnel, and brings the old model back if the new one fails.
+- **Keeps your clients pointed at it.** Each start moves Cursor,
+  OpenCode and pi onto the model being served.
+- **Runs subagents side by side**, if you turn it on with `kiln slots`.
+- **Checks tool calls locally**, if you turn on
+  [the judge](docs/clients.md#auto-approve-with-a-local-judge).
+- **Shows what is going on.** The app has live speeds, cache and context
+  use, and a benchmark for your own card. `kiln doctor` finds setup
+  problems.
 
 ## Which model your card gets
 
-Run `kiln hardware` (`./kiln.sh hardware`). It reads your GPU, picks the
-model, quant, MTP head and context window that fit, and prints exactly
-what `kiln get` would download. Under that it shows the speeds other
-people measured on the same GPU, once someone has posted theirs with
-`kiln share`. Run ahead of time for common NVIDIA cards:
+For common NVIDIA cards:
 
 **What each card is recommended**
 
@@ -124,24 +113,54 @@ people measured on the same GPU, once someone has posted theirs with
 | 12 GB | 12GB | Qwen3.8-9B distill | `Q5_K_M` | off | off | 112K |
 | 16 GB | 16GB | Qwen3.8-9B distill | `Q8_0` | off | off | 168K |
 | 24 GB | 24GB | Qwen3.8-27B | `UD-IQ4_XS` | q4_0 | f16 | 104K |
-| 32 GB | 32GB | Qwen4-35B-A3B | `Q4_K` | q8_0 | q8_0 | 228K |
-| 48 GB | 48GB | Qwen4-35B-A3B | `Q8_0` | q8_0 | q8_0 | 276K |
+| 32 GB | 32GB | **Muse Glimmer 1.5 30B** | `Q4_K` | DFlash | q4_1 | 960K |
+| 48 GB | 48GB | **Muse Glimmer 1.5 30B** | `Q4_K` | DFlash | q4_1 | 1024K |
 
-- **32 GB and up, on NVIDIA** — Qwen4-35B-A3B. The 27B still runs when
-  you ask for it (`kiln get base`): `UD-Q5_K_XL` at 112K on 32 GB,
-  `UD-Q8_K_XL` at 256K on 48 GB. On a Mac or another non-NVIDIA GPU,
-  kiln picks the 27B.
-- **24 GB (3090 / 4090 / 7900 XTX)** — `UD-IQ4_XS` with the **q4_0** MTP
-  head. The q4_0 head is 1.7 GB instead of 3.2 GB, and keeps the 1.5–2x
-  speedup at a better quant than dropping it would buy.
-- **16 GB and below** — a 27B is the wrong model for the card. Below
-  `UD-IQ4_XS` it gets noticeably worse at the tool-calling that agentic
-  coding is mostly made of, so `kiln` moves you to a smaller model at a
-  good quant rather than a big one at a bad one.
+**On 32 GB and up, get Muse Glimmer by name:**
 
-kiln sizes for a 96K context bar; `KILN_MIN_CTX` moves it
+```bash
+kiln get glimmer-30b
+kiln default glimmer-30b
+kiln start
+```
+
+It scores highest of the models here on the Artificial Analysis
+Intelligence Index (31, against 24 for Qwen4-35B-A3B), has by far the
+longest window, and wrote new code at 165–186 tokens a second on an
+RTX 5090. It always thinks before it answers, and it needs llama.cpp
+b13489 or newer, which `kiln get` offers to install.
+
+With no model named, `kiln get` still downloads Qwen4-35B-A3B on these
+cards (`Q4_K` at 228K on 32 GB, `Q8_0` at 276K on 48 GB). That is the
+one to use if you want to turn thinking off.
+
+**For your own card**, run `kiln hardware` (`./kiln.sh hardware`). It
+reads your GPU and prints what a bare `kiln get` would download, and the
+speeds other people measured on the same GPU, once someone has posted
+theirs with `kiln share`. On a Mac or another non-NVIDIA GPU with 24 GB
+or more, that is Qwen3.8-27B.
+
+**Any model that fits will run.** Name it and kiln sizes it to your
+card. This is the context window each family gets, at the size and quant
+kiln would choose:
+
+| Family | 12 GB | 16 GB | 24 GB | 32 GB | 48 GB |
+|---|---|---|---|---|---|
+| Muse Glimmer 1.5 | — | — | 268K | 960K | 1024K |
+| Qwen4 | — | — | 24K | 228K | 276K |
+| Qwen3.8 | 112K | 168K | 104K | 112K | 256K |
+| Gemma 4 | 140K | 172K | 100K | 112K | 128K |
+| Inkling 2 Mini | — | — | 104K | 256K | 256K |
+
+A dash means it does not fit. These windows are calculated for NVIDIA
+cards; only 32 GB has been checked on real hardware (an RTX 5090).
+
+kiln aims for at least 96K of context, because coding agents fill a
+short window quickly, and picks a smaller model at a good quant over a
+big one at a bad one. `KILN_MIN_CTX` moves that bar
 ([trading context against quality](docs/models.md#trading-context-against-quality)).
-Every quant on every card: [docs/models.md](docs/models.md).
+Every quant on every card, and the speeds measured so far:
+[docs/models.md](docs/models.md).
 
 ## Supported models
 
@@ -162,21 +181,23 @@ Name any model by its variant id: `kiln get gemma-26b`, then
 | `gemma-e4b` | Gemma 4 E4B | — | yes | yes | 12 GB+ | b11059 | opt-in | `gemma-4-e4b` |
 | `inkling-mini` | Inkling 2 Mini | 3.4B | no | yes | 24 GB+ on NVIDIA, 32 GB elsewhere | b12942 | opt-in | `inkling-2-mini` |
 | `inkling-mini-ablit` | Inkling 2 Mini abliterated | 3.4B | no | yes | 24 GB+ on NVIDIA, 32 GB elsewhere | b12942 | opt-in | `inkling-2-mini-abliterated` |
-| `glimmer-30b` | Muse Glimmer 1.5 30B | 30B | a DFlash drafter | yes | 24 GB+ | b13489 | opt-in | `muse-glimmer-1.5-30b` * |
+| `glimmer-30b` | Muse Glimmer 1.5 30B | 30B | a DFlash drafter | yes | 24 GB+ | b13489 | by name; recommended on 32 GB+ | `muse-glimmer-1.5-30b` * |
 
-\* Qwen4 and Muse Glimmer have not been tried in Cursor; see [Connect a client](#connect-a-client).
+\* Not yet tried in Cursor; see [Connect a client](#connect-a-client).
 
 - **Opt-in:** kiln never picks it for you, though on macOS and Linux a
-  bare `kiln start` runs it when it is the best model on disk.
+  bare `kiln start` runs it when it is first on disk in kiln's own order.
+- **MTP** is a draft head that guesses the next few tokens, so replies
+  come faster. Muse Glimmer has a separate drafter that does the same job.
 - **The distills** are third-party (empero-ai), not Qwen releases.
 - **The abliterated builds** have had their refusal behaviour removed,
   with no published safety evaluation. Read
   [what abliteration costs](docs/models.md#what-abliteration-costs)
   before you tunnel one.
-- **Needs llama.cpp:** for Qwen4, Gemma 4, Inkling 2 Mini and Muse
-  Glimmer, `kiln get` upgrades an older build before it downloads, and
-  `kiln start` refuses one. The 27B's MTP head needs b9180.
-  [Updating](#updating-and-uninstalling) says how to upgrade.
+- **Needs llama.cpp:** the oldest build that runs the model. `kiln get`
+  offers to upgrade an older one first, and `kiln start` refuses it.
+  Where the table says *(MTP)*, only the draft head needs that build.
+  [Updating](#updating-and-uninstalling) says how to upgrade by hand.
 
 Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 
@@ -193,16 +214,15 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 | Prepare your measured speeds to post for others | `kiln share` | `./kiln.sh share` |
 | Preview a download | `kiln get --dry-run` | `./kiln.sh get --dry-run` |
 | Download what kiln recommends | `kiln get` | `./kiln.sh get` |
-| Download a named model | `kiln get base` | `./kiln.sh get base` |
-| Download both Qwen3.8-27B builds | `kiln get both` | `./kiln.sh get both` |
+| Download a named model | `kiln get gemma-26b` | `./kiln.sh get gemma-26b` |
 | Preview a removal, including hard links | `kiln rm gemma-12b --dry-run` | `./kiln.sh rm gemma-12b --dry-run` |
 | Delete a model's files | `kiln rm gemma-12b` | `./kiln.sh rm gemma-12b` |
 | Serve a model | `kiln start` | `./kiln.sh start` |
-| Serve a named model | `kiln start ablit` | `./kiln.sh start ablit` |
-| Change the serving model, same address and tunnel | `kiln switch 9b` | `./kiln.sh switch 9b` |
-| Make a model your default for `kiln start` | `kiln default ablit` | `./kiln.sh default ablit` |
+| Serve a named model | `kiln start gemma-26b` | `./kiln.sh start gemma-26b` |
+| Change the serving model, same address and tunnel | `kiln switch glimmer-30b` | `./kiln.sh switch glimmer-30b` |
+| Make a model your default for `kiln start` | `kiln default gemma-26b` | `./kiln.sh default gemma-26b` |
 | Let subagents run at once, not in turn | `kiln slots 4` | `./kiln.sh slots 4` |
-| Trade the MTP head for a larger window | `kiln start --no-mtp` | `./kiln.sh start --no-mtp` |
+| Trade the draft head for a larger window | `kiln start --no-mtp` | `./kiln.sh start --no-mtp` |
 | Stop the server and the tunnel | `kiln stop` | `./kiln.sh stop` |
 | Print the API key | `kiln key show` | `./kiln.sh key show` |
 | Connect Cursor, OpenCode or pi | `kiln cursor`, `kiln opencode`, `kiln pi` | `./kiln.sh cursor`, `./kiln.sh opencode`, `./kiln.sh pi` |
@@ -219,9 +239,9 @@ Each model's tables, measurements and quirks: [docs/models.md](docs/models.md).
 
 With no model named, `kiln start` on Windows opens a picker that
 defaults to what `kiln hardware` recommends. On macOS and Linux it runs
-the best model already on disk: Qwen4 first, then Qwen3.8, Gemma 4,
-Inkling 2 Mini and Muse Glimmer. `kiln default VARIANT` puts a model of
-your own choosing first in both, and `kiln default none` undoes it.
+the first model on disk, in [kiln's own order](docs/reference.md#commands-in-detail).
+`kiln default VARIANT` puts a model of your own choosing first in both,
+and `kiln default none` undoes it.
 
 The rest, from the app's keys to every script:
 [docs/reference.md](docs/reference.md). Which features can be turned
@@ -242,13 +262,11 @@ Cursor for a change to stick. Paste the API key once, into *Settings →
 Models → OpenAI API Key*; kiln copies it to the clipboard.
 `kiln cursor --off` undoes all of it.
 
-**Qwen4-35B-A3B has not been tried in Cursor.** Its chat template has
-no `medium`, `minimal` or `max` thinking level, so a request that sends
-one of those as `reasoning_effort` gets a 400 error from llama-server.
-Nobody has checked what Cursor sends. If it is one of those, every
-request fails; serve the 27B instead (`kiln get base`, then
-`kiln start base`). Muse Glimmer 1.5 has not been tried either, and its
-template takes only `low`, `medium`, `high` and `xhigh`.
+The models marked \* [above](#supported-models) have not been tried in
+Cursor. They accept only some thinking levels, and nobody has checked
+which one Cursor sends. If every request fails with a 400 error, serve
+another model
+([details](docs/clients.md#qwen4-35b-a3b-in-cursor)).
 
 **OpenCode.** `kiln opencode` adds a `kiln` provider to OpenCode's
 global config, lists every model you have downloaded at the context
@@ -295,10 +313,11 @@ git fast-forward, so `models/`, `llama-bin/` and `api_key.txt` are never
 touched. `--check` only says whether there is one
 ([more](docs/reference.md#keeping-kiln-up-to-date)).
 
-**llama.cpp.** Muse Glimmer 1.5 needs b13489 or newer, Qwen4 b13005,
-Inkling 2 Mini b12942, Gemma 4 b11059 and the 27B's MTP head b9180. `kiln update` fetches the
-newest build, on every platform and from any folder, and keeps the old
-one by its number, in `llama-bin-b13019/` for b13019. A model can run
+**llama.cpp.** Newer models need newer builds; the
+[table above](#supported-models) gives the oldest one for each.
+`kiln update` fetches the newest build, on every platform and from any
+folder, and keeps the old one by its number, in `llama-bin-b13019/` for
+b13019. A model can run
 faster on one build than another, so the old one is there to go back to.
 `kiln get` runs it for you when the model you ask for needs a newer
 build than the one you have, and asks first at a terminal.
@@ -337,17 +356,17 @@ with an allocation error, kiln tries up to two smaller windows and
 remembers the one that worked, unless another app had taken the memory
 in the meantime. Run [`kiln optimize`](docs/reference.md#kiln-optimize)
 to see them. If the model still fails to load, close other GPU apps,
-start without the MTP head (`kiln start --no-mtp`), or get a smaller
+start without the draft head (`kiln start --no-mtp`), or get a smaller
 quant with `kiln get`.
 
 **Trouble after a llama.cpp update.** With the server stopped,
 `kiln optimize --restore` brings back the most recent older build
 that started successfully and still has a local backup.
 
-**Requests to Qwen4 fail with a 400 error.** The client sent
-`reasoning_effort` as `medium`, `minimal` or `max`. Send `low`, `high`,
-`xhigh` or `none` instead, or serve the 27B. Muse Glimmer 1.5 refuses
-`minimal` and `max` the same way.
+**Every request fails with a 400 error.** The client may be sending a
+thinking level (`reasoning_effort`) the model does not have. Qwen4
+refuses `medium`, `minimal` and `max`; Muse Glimmer refuses `minimal`
+and `max`. Both take `low`, `high` and `xhigh`.
 
 **Cursor says the model is unreachable.** Run `kiln status`. If the
 server is up but there is no tunnel, the tunnel did not come up
