@@ -7,10 +7,9 @@ llama-bin, or the Cursor, OpenCode and pi settings in your home. A test
 of `kiln disable cursor` once undid the real one.
 
 It also puts a stand-in ahead of a real nvidia-smi, one that finds no
-driver. Some thirty of a run's tests end up asking for the GPU, and while
-its driver hung each left a process behind that nothing could end. Other
-programs on PATH are still found: a test that needs one missing hides it
-itself.
+driver. A run asks for the GPU some 25 times, and while its driver hung
+each left a process behind that nothing could end. Other programs on PATH
+are still found: a test that needs one missing hides it itself.
 """
 import os
 import shutil

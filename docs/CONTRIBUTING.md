@@ -263,8 +263,8 @@ temporary folder without your models, key, `llama-bin/` or `.kiln/`,
 gives the tests a home of their own, and runs the same command there, so
 no test can reach your settings or those of Cursor, OpenCode and pi.
 Uncommitted changes are copied too. A real `nvidia-smi` is replaced by
-one that finds no driver: some thirty tests end up asking for the GPU,
-and while its driver hangs each would leave a process nothing can end.
+one that finds no driver: a run asks for the GPU some 25 times, and
+while its driver hangs each would leave a process nothing can end.
 Other programs on PATH are not hidden. `test_layers.py` fails when a new
 test file does not import `hermetic` first.
 
