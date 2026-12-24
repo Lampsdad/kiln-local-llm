@@ -14,8 +14,8 @@ own short one takes over.
 import argparse
 import concurrent.futures
 import contextlib
+import fnmatch
 import functools
-import glob
 import io
 import locale
 import os
@@ -23,7 +23,7 @@ import re
 import shutil
 import sys
 
-from kiln.core import control, features, hardware, server
+from kiln.core import control, features, hardware, inventory, server
 from kiln.core.paths import ROOT
 
 MODELS = os.path.join(ROOT, "models")
@@ -118,29 +118,24 @@ def key_shown(first_line_only):
     return (key[:6], "..." + key[-4:]) if len(key) >= SHORT_KEY else ("********", "")
 
 
-def models(pattern):
-    """The paths in models/ that match, in the order the shell lists them."""
-    found = glob.glob(os.path.join(glob.escape(MODELS), pattern))
-    return sorted(sorted(found), key=functools.cmp_to_key(locale.strcoll))
+def model_names(disk):
+    """Visible GGUF names in shell order, shared by all the board's rows."""
+    found = fnmatch.filter(disk.names or (), "*.gguf")
+    return sorted(sorted(n for n in found if not n.startswith(".")),
+                  key=functools.cmp_to_key(locale.strcoll))
 
 
-def empty_files():
+def empty_files(names, disk):
     """Weights of no bytes, as an interrupted copy or a full disk leaves:
     they have a model's name, and llama-server cannot load them."""
-    return [os.path.basename(p) for p in models("*.gguf")
-            if os.path.isfile(p) and not os.path.getsize(p)]
+    return [name for name in names if disk.size(name) == 0]
 
 
-def quants_on_disk():
+def quants_on_disk(disk=None):
     """{model: the quant kiln start would take}, for each on disk."""
-    out = {}
-    for fid, fam in hardware.MODELS.items():
-        for quant, _ in fam["quants"]:
-            path = os.path.join(MODELS, hardware.weights_file(fam, quant))
-            if os.path.isfile(path) and os.path.getsize(path):
-                out[fid] = quant
-                break
-    return out
+    disk = disk or inventory.scan(MODELS)
+    return {fid: quant for fid in hardware.MODELS
+            if (quant := hardware.on_disk(fid, disk))}
 
 
 def needs(fids):
@@ -247,17 +242,20 @@ def unix(plat):
         if rec.get("REC_QUANT") else unfit(rec)))
 
     rule()
+    disk = inventory.scan(MODELS)
+    names = model_names(disk)
     found, newer = False, set()
     for pattern, but, label, line in UNIX_ROWS:
-        for path in models(pattern + ".gguf"):
+        for path in fnmatch.filter(names, pattern + ".gguf"):
             name = weights_label(path)
-            if name and not (but and name.startswith(but)):
+            if (name and not (but and name.startswith(but))
+                    and hardware.complete_weights(disk, path)):
                 row(label, name)
                 found = True
                 newer.add(line)
     if not found:
         row("weights", "none         ./kiln.sh get")
-    empty = empty_files()
+    empty = empty_files(names, disk)
     for name in empty:
         row("empty file", name + "  0 bytes, cannot load")
 
@@ -277,6 +275,10 @@ def unix(plat):
     elif not f.mtp:
         out.append(" Next:  ./kiln.sh update   upgrade llama.cpp for MTP "
                    "speculative decoding")
+    elif empty:
+        out += [" Next:  ./kiln.sh doctor --no-inference   models/%s is empty"
+                % empty[-1],
+                "        (./kiln.sh get replaces an empty file)"]
     elif not found and rec.get("REC_TOTAL_GB"):
         out += [" Next:  ./kiln.sh get      download the weights, ~%s GB"
                 % rec["REC_TOTAL_GB"],
@@ -284,10 +286,6 @@ def unix(plat):
                 "fetches nothing)"]
     elif not found:
         out.append(" Next:  ./kiln.sh get      download the weights")
-    elif empty:
-        out += [" Next:  ./kiln.sh doctor --no-inference   models/%s is empty"
-                % empty[-1],
-                "        (./kiln.sh get replaces an empty file)"]
     elif 0 < f.build < need:
         out.append(" Next:  ./kiln.sh update   %s needs llama.cpp b%d or "
                    "newer; this is b%d" % (who, need, f.build))
@@ -325,8 +323,10 @@ def windows(color):
     f = facts("windows")
     tunnel_on = features.is_on("tunnel")
     tunnel = features.module("tunnel")
-    quants = quants_on_disk()
-    empty = empty_files()
+    disk = inventory.scan(MODELS)
+    names = model_names(disk)
+    quants = quants_on_disk(disk)
+    empty = empty_files(names, disk)
     absent = c(mute, "not downloaded")
     out = []
 
@@ -337,7 +337,7 @@ def windows(color):
         out.append(" " + c(mute, RULE))
 
     def there(name):
-        return bool(models(name + ".gguf"))
+        return any(disk.size(n) for n in fnmatch.filter(names, name + ".gguf"))
 
     def weights(fid):
         return c(ok, quants[fid]) if fid in quants else absent

@@ -14,9 +14,6 @@ echo.
 exit /b 1
 :path_ok
 setlocal enabledelayedexpansion
-:: The feature switches are read afresh by each kiln (:features), never
-:: taken from the window or from the kiln that started this one.
-set "FEATURES_READ="
 :: Where kiln was typed: a relative --config or --db is meant from there.
 set "KILN_CWD=!CD!"
 cd /d "%~dp0..\.."
@@ -156,8 +153,8 @@ if not defined PY_EXE (
 )
 :: With the TUI turned off (kiln disable tui) the board is what kiln
 :: shows, so it does not say why.
-call :features
-if "%FEATURE_TUI%"=="0" goto :cmd_status
+call :feature_why tui
+if defined OFF_WHAT goto :cmd_status
 :: Do not redirect stdout here: that would make isatty() false.
 %PY_EXE% -c "import sys; raise SystemExit(0 if sys.stdin.isatty() and sys.stdout.isatty() else 1)" 2>nul
 if errorlevel 1 (
@@ -204,35 +201,29 @@ if defined ESC <nul set /p "=%C_0%"
 echo.
 exit /b 0
 
-:: :features  FEATURE_<NAME>=1 or 0 for every feature, from
-:: .kiln/config.json (kiln enable / kiln disable; features.py). Read
-:: once. Without Python every feature counts as on, and so does one
-:: kiln has no line for. Only FEATURE_ names are set.
-:features
-if defined FEATURES_READ exit /b 0
-set "FEATURES_READ=1"
-for /f "delims==" %%V in ('set FEATURE_ 2^>nul') do set "%%V="
+:: :feature_why <name>  OFF_WHAT and OFF_FIX, what is off and how to
+:: turn it on, when feature <name> is off; neither while it runs.
+:: features.py knows which switch that is: its own, or the one of a
+:: feature it needs (kiln tui needs bench). It strips anything cmd would
+:: parse. Without Python every feature counts as on.
+:feature_why
+set "OFF_WHAT="
+set "OFF_FIX="
 if not defined PY_EXE call "%~dp0lib_python.bat"
 if not defined PY_EXE exit /b 0
-for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" features --kv`) do (
-    set "FK=%%A"
-    if "!FK:~0,8!"=="FEATURE_" set "%%A=%%B"
-)
-exit /b 0
-
-:: :need_feature <NAME> <name>  errorlevel 1, after saying how to turn
-:: it back on, when feature <name> is off. features.py knows which
-:: switch that is: its own, or the one of a feature it needs (kiln tui
-:: needs bench). It strips anything cmd would parse.
-:need_feature
-call :features
-if not "!FEATURE_%~1!"=="0" exit /b 0
-set "OFF_WHAT=%~2 is turned off here."
-set "OFF_FIX=Turn it on with: kiln enable %~2"
-for /f "usebackq tokens=1,* delims=|" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" features --why %~2 2^>nul`) do (
+for /f "usebackq tokens=1,* delims=|" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" features --why %~1`) do (
     set "OFF_WHAT=%%A"
     set "OFF_FIX=%%B"
 )
+exit /b 0
+
+:: :need_feature <name>  errorlevel 1, after saying how to turn it back
+:: on, when feature <name> is off. For the verbs with something to do
+:: before Python runs them; the others are checked by the Python that
+:: runs them (__main__.py run bat).
+:need_feature
+call :feature_why %~1
+if not defined OFF_WHAT exit /b 0
 echo  %C_ERR%!OFF_WHAT!%C_0% !OFF_FIX!
 exit /b 1
 
@@ -498,7 +489,7 @@ exit /b 0
 :cmd_cursor
 call :need_python "to edit Cursor's settings."
 if errorlevel 1 exit /b 1
-call :need_feature CURSOR cursor
+call :need_feature cursor
 if errorlevel 1 exit /b 1
 :: The key to paste into Cursor has to exist first.
 call :make_key
@@ -510,7 +501,7 @@ exit /b %errorlevel%
 :cmd_opencode
 call :need_python "to write the OpenCode config."
 if errorlevel 1 exit /b 1
-call :need_feature OPENCODE opencode
+call :need_feature opencode
 if errorlevel 1 exit /b 1
 :: The config references api_key.txt rather than copying it, and
 :: OpenCode will not start if that file is missing.
@@ -524,7 +515,7 @@ exit /b %errorlevel%
 :cmd_pi
 call :need_python "to write pi's models.json."
 if errorlevel 1 exit /b 1
-call :need_feature PI pi
+call :need_feature pi
 if errorlevel 1 exit /b 1
 :: pi reads api_key.txt on its first request to the server, so make
 :: sure there is one to read.
@@ -537,17 +528,13 @@ exit /b %errorlevel%
 :cmd_switch
 call :need_python "to switch models."
 if errorlevel 1 exit /b 1
-call :need_feature SWITCH switch
-if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" switch %2 %3 %4 %5 %6 %7 %8 %9
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" run bat switch %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %errorlevel%
 
 :cmd_optimize
 call :need_python "to manage working launch settings."
 if errorlevel 1 exit /b 1
-call :need_feature OPTIMIZE optimize
-if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" optimize %2 %3 %4 %5 %6 %7 %8 %9
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" run bat optimize %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %errorlevel%
 
 :: kiln share: a report of what the benchmark (b in kiln tui) measured,
@@ -555,27 +542,21 @@ exit /b %errorlevel%
 :cmd_share
 call :need_python "to prepare a report."
 if errorlevel 1 exit /b 1
-call :need_feature COMMUNITY community
-if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" community %2 %3 %4 %5 %6 %7 %8 %9
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" run bat community %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %errorlevel%
 
 :cmd_doctor
 call :need_python "to check the local setup."
 if errorlevel 1 exit /b 1
-call :need_feature DOCTOR doctor
-if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" doctor %2 %3 %4 %5 %6 %7 %8 %9
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" run bat doctor %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %errorlevel%
 
 :: The judge: off until kiln enable judge. kiln\features\judge.py.
 :cmd_judge
 call :need_python "to run the judge."
 if errorlevel 1 exit /b 1
-call :need_feature JUDGE judge
-if errorlevel 1 exit /b 1
 :: Raw positional args, as in :cmd_opencode above.
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" judge %2 %3 %4 %5 %6 %7 %8 %9
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" run bat judge %2 %3 %4 %5 %6 %7 %8 %9
 exit /b %errorlevel%
 
 :cmd_self_update
@@ -594,22 +575,20 @@ if errorlevel 1 exit /b 1
 :cmd_tui
 call :need_python "for the TUI." "Install Python 3.9+ from https://python.org"
 if errorlevel 1 exit /b 1
-call :need_feature TUI tui
-if errorlevel 1 exit /b 1
 :: Takes over this window until you quit it. A model started from it
 :: keeps serving afterwards -- every verb runs detached. U in it runs
 :: kiln self-update, which can rewrite this file, so the exit shares
 :: the line for the same reason as in :cmd_self_update above.
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" tui %2 %3 %4 %5 & exit /b !errorlevel!
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" run bat tui %2 %3 %4 %5 & exit /b !errorlevel!
 
 :cmd_bench
-call :need_feature BENCH bench
+call :need_feature bench
 if errorlevel 1 exit /b 1
 call "%~dp0sweep.bat" bench
 exit /b %errorlevel%
 
 :cmd_quality
-call :need_feature BENCH bench
+call :need_feature bench
 if errorlevel 1 exit /b 1
 call "%~dp0sweep.bat" quality
 exit /b %errorlevel%

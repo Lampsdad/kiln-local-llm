@@ -184,15 +184,15 @@ def free_gb(path):
 
 
 def rm(win, args):
-    from kiln.core import hardware
+    from kiln.core import hardware, inventory
     kiln = "kiln" if win else "./kiln.sh"
     yes = "--yes" in args
     preview = "--dry-run" in args
     named = [a for a in args if a not in ("--yes", "--dry-run")]
     if len(named) != 1 or (yes and preview):
         print("usage: %s rm VARIANT [--yes|--dry-run]" % kiln)
-        held = [f for f in hardware.MODELS
-                if hardware.removable(f, "models")[0]]
+        disk = inventory.scan("models")
+        held = [f for f in hardware.MODELS if hardware.removable(f, disk)[0]]
         if held:
             print(" On disk: " + ", ".join(held))
         return 1
@@ -377,14 +377,14 @@ def elsewhere(names, linked, yes):
 def default(win, args):
     """kiln default [VARIANT|none]: say, set or clear the model that
     `kiln start` runs when none is named (config.default_model)."""
-    from kiln.core import config, hardware
+    from kiln.core import config, hardware, inventory
     kiln = "kiln" if win else "./kiln.sh"
 
     def label(fam_id):
         return "%s (%s)" % (hardware.MODELS[fam_id]["label"], fam_id)
 
     def held(fam_id):
-        return bool(hardware.on_disk(fam_id, "models"))
+        return bool(hardware.on_disk(fam_id, disk))
 
     def said(fam_id):
         say("", " Default model: " + label(fam_id))
@@ -411,6 +411,7 @@ def default(win, args):
     if len(args) > 1:
         print("usage: %s default [VARIANT|none]" % kiln)
         return 1
+    disk = inventory.scan("models")
     if not args:
         saved = config.default_model()
         if saved in hardware.MODELS:
@@ -448,13 +449,16 @@ def slots(win, args):
     """kiln slots [N]: say or set the most conversations the server
     runs at once (config.slots). The next start uses it, for as many as
     its model's window has room for."""
-    from kiln.core import config, features, hardware, plan
+    from kiln.core import config, features, hardware, inventory, plan
     kiln = "kiln" if win else "./kiln.sh"
 
     def others(n):
         return "1 subagent" if n == 1 else "%d subagents" % n
 
-    def said(n):
+    def said(n=None):
+        settings = config.snapshot()
+        if n is None:
+            n = settings["slots"]
         if n == 1:
             say("", " Slots: 1. The server runs one conversation at a "
                 "time: an agent",
@@ -464,7 +468,7 @@ def slots(win, args):
                 "at once, in" % (n, n),
                 " one shared window: the main one and up to %s."
                 % others(n - 1))
-        floor = features.min_slots()
+        floor = features.min_slots(settings)
         if floor > n:
             # The judge's own Feature.min_slots (hardware.slots_wanted).
             say(" While the judge is on, kiln start opens %d where the "
@@ -473,11 +477,12 @@ def slots(win, args):
             n = floor
         # The model a bare start runs, and the window it opens here
         # with one slot: what says how many there is room for.
-        fam_id = hardware.default_pick(lambda f: bool(plan.on_disk(f)),
-                                       config.default_model())
-        files = plan.on_disk(fam_id) if fam_id else None
+        disk = inventory.scan(plan.MODELS_DIR)
+        fam_id = hardware.default_pick(lambda f: hardware.on_disk(f, disk),
+                                       settings["default_model"])
+        files = plan.on_disk(fam_id, disk) if fam_id else None
         vram = hardware.detect_gpu()[0]
-        whole = plan.planned_ctx(fam_id, files, vram) if files else 0
+        whole = plan.planned_ctx(fam_id, files, vram, disk=disk) if files else 0
         if not whole:
             return
         opens = "%s opens a %dK window here" % (
@@ -499,7 +504,7 @@ def slots(win, args):
         else:
             say(" %s; kiln suggests %d for that." % (opens, room))
         if use > 1:
-            shared = plan.planned_ctx(fam_id, files, vram, use)
+            shared = plan.planned_ctx(fam_id, files, vram, use, disk)
             told = hardware.session_ctx(shared, use)
             say(" With %d slots the shared window is %dK. A client gets %dK "
                 "for one conversation." % (use, shared // 1024, told // 1024))
@@ -508,7 +513,7 @@ def slots(win, args):
         print("usage: %s slots [N]" % kiln)
         return 1
     if not args:
-        said(config.slots())
+        said()
         say(" Change it with: %s slots N   (1 to %d; the next start "
             "uses it)" % (kiln, config.SLOTS_MAX), "")
         return 0

@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1384,6 +1385,29 @@ class Backend(unittest.TestCase):
             self.assertIn("IQ4_NL|17.6|262144|off|bf16|1|1", rows)
 
 
+class SecondCopy(unittest.TestCase):
+    def test_it_keeps_the_backend_the_command_set(self):
+        # Run as a command, hardware.py is loaded again when something it
+        # calls imports it. Both share one registry, so the second must
+        # not put back this machine's backend under --vram or --table.
+        env = dict(os.environ, KILN_BACKEND="vulkan")
+        code = """if 1:
+            import os, runpy, sys
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, sys.argv[1])
+            first = runpy.run_module("kiln.core.hardware", run_name="first")
+            first["set_backend"](True)
+            from kiln.core import hardware
+            assert first["MODELS"] is hardware.MODELS
+            print(hardware.ON_CUDA, hardware.MODELS["inkling-mini"]["ubatch"])
+            """
+        r = subprocess.run([sys.executable, "-B", "-c", code, ROOT], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["True", "1024"]),
+                         r.stderr)
+
+
 class OffCuda(unittest.TestCase):
     """Every backend but CUDA still builds Inkling's position bias in full
     (llama.cpp #33063 is CUDA and HIP only), so it keeps the old sizing."""
@@ -1754,19 +1778,18 @@ class GpuNow(unittest.TestCase):
 
     def test_no_nvidia_smi_means_nothing_to_ask(self):
         with mock.patch.object(hardware.shutil, "which", return_value=None), \
-                mock.patch.object(hardware.subprocess, "run") as run:
+                mock.patch.object(hardware.probes, "ask") as ask:
             self.assertIsNone(hardware.gpu_now())
-        run.assert_not_called()
+        ask.assert_not_called()
 
     def test_a_query_that_fails_or_hangs_is_an_empty_answer(self):
-        import subprocess
         with mock.patch.object(hardware.shutil, "which",
                                return_value="/x/nvidia-smi"):
-            with mock.patch.object(hardware.subprocess, "run", side_effect=
+            with mock.patch.object(hardware.probes, "ask", side_effect=
                                    subprocess.TimeoutExpired("nvidia-smi", 2)):
                 self.assertEqual(hardware.gpu_now(), {})
             failed = mock.Mock(returncode=9, stdout="")
-            with mock.patch.object(hardware.subprocess, "run",
+            with mock.patch.object(hardware.probes, "ask",
                                    return_value=failed):
                 self.assertEqual(hardware.gpu_now(), {})
 
@@ -1774,17 +1797,117 @@ class GpuNow(unittest.TestCase):
         done = mock.Mock(returncode=0, stdout="50, 1000, 32607, 100, 50\n")
         with mock.patch.object(hardware.shutil, "which",
                                return_value="/x/nvidia-smi"), \
-                mock.patch.object(hardware.subprocess, "run",
-                                  return_value=done) as run:
+                mock.patch.object(hardware.probes, "ask",
+                                  return_value=done) as ask:
             self.assertEqual(hardware.gpu_now()["util"], 50.0)
-        argv = run.call_args[0][0]
+        argv, timeout = ask.call_args[0]
         self.assertEqual(argv[0], "/x/nvidia-smi")
         self.assertIn("--query-gpu=utilization.gpu,memory.used,memory.total,"
                       "power.draw,temperature.gpu", argv)
-        kw = run.call_args[1]
-        self.assertEqual(kw["timeout"], 2)
-        self.assertEqual(kw["creationflags"],
+        self.assertEqual(timeout, 2)
+        self.assertEqual(ask.call_args[1]["creationflags"],
                          0x08000000 if os.name == "nt" else 0)
+
+
+class Unkillable:
+    """A program waiting on a driver that hangs: no kill ends it."""
+    returncode = None
+
+    def __init__(self, started):
+        started.append(self)
+        self.killed, self.gone = False, False
+
+    def communicate(self, timeout=None):
+        raise subprocess.TimeoutExpired("nvidia-smi", timeout)
+
+    def kill(self):
+        self.killed = True
+
+    def poll(self):
+        return -9 if self.gone else None
+
+
+class Ask(unittest.TestCase):
+    """On 2026-12-23 a GPU driver hung under WSL. Every nvidia-smi after
+    that stayed in the kernel, 54 of them, and kiln waited for its own."""
+
+    def setUp(self):
+        for name, value in (("_stuck", {}), ("hung", lambda name: False)):
+            p = mock.patch.object(hardware.probes, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_answer_and_the_exit_code(self):
+        got = hardware.probes.ask([sys.executable, "-c", "import sys; print('out'); "
+                                   "sys.stderr.write('err'); sys.exit(3)"])
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (3, "out\n", "err"))
+        with self.assertRaises(OSError):
+            hardware.probes.ask(["no-such-program-of-kilns"])
+
+    def test_a_slow_one_is_ended_at_its_timeout(self):
+        slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+        begun = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            hardware.probes.ask(slow, 0.3)
+        self.assertLess(time.monotonic() - begun, 20)
+        # It could be ended, so the next question is asked.
+        self.assertEqual(hardware.probes._stuck, {})
+
+    def test_one_that_cannot_be_ended_is_left_and_not_joined_by_another(self):
+        started = []
+        with mock.patch.object(hardware.probes.subprocess, "Popen",
+                               lambda argv, **kw: Unkillable(started)):
+            for _ in range(5):
+                self.assertIsNone(hardware._run(["nvidia-smi"]))
+            self.assertEqual(len(started), 1)
+            self.assertTrue(started[0].killed)
+            # Another program is still asked, and so is this one again
+            # once the driver has let go of it.
+            hardware._run(["rocm-smi"])
+            self.assertEqual(len(started), 2)
+            started[0].gone = True
+            hardware._run(["nvidia-smi"])
+            self.assertEqual(len(started), 3)
+
+    def test_none_is_started_while_another_programs_hangs(self):
+        def ran():
+            with mock.patch.object(hardware.probes, "hung", lambda name: True), \
+                    mock.patch.object(hardware.shutil, "which", lambda name: exe), \
+                    mock.patch.object(hardware.probes.subprocess, "Popen",
+                                      side_effect=FileNotFoundError) as popen:
+                self.assertIsNone(hardware._run(["nvidia-smi"]))
+            return popen.called
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = os.path.join(tmp, "nvidia-smi")
+            for head, want in ((b"\x7fELF", False), (b"#!/bin/sh\n", True)):
+                with self.subTest(head=head):
+                    with open(exe, "wb") as fh:
+                        fh.write(head)
+                    self.assertIs(ran(), want)
+
+
+@unittest.skipUnless(hasattr(os, "sysconf"), "/proc is Linux's")
+class Hung(unittest.TestCase):
+    def test_only_one_long_in_the_kernel_counts(self):
+        tick = os.sysconf("SC_CLK_TCK")
+        for comm, state, age, want in (("nvidia-smi", "D", 600, True),
+                                       ("nvidia-smi", "D", 2, False),
+                                       ("nvidia-smi", "S", 600, False),
+                                       ("a (b) c", "D", 600, False)):
+            with self.subTest(comm=comm, state=state, age=age), \
+                    tempfile.TemporaryDirectory() as proc:
+                with open(os.path.join(proc, "uptime"), "w") as fh:
+                    fh.write("1000.50 9000.00\n")
+                os.makedirs(os.path.join(proc, "self"))
+                os.makedirs(os.path.join(proc, "12"))       # already gone
+                os.makedirs(os.path.join(proc, "34"))
+                with open(os.path.join(proc, "34", "stat"), "w") as fh:
+                    fh.write("34 (%s) %s %s%d 0 0\n" % (
+                        comm, state, "0 " * 18, (1000 - age) * tick))
+                self.assertIs(hardware.probes.hung("nvidia-smi", proc), want)
+
+    def test_no_proc_is_no_answer(self):
+        self.assertFalse(hardware.probes.hung("nvidia-smi", "/no/such/proc"))
 
 
 if __name__ == "__main__":

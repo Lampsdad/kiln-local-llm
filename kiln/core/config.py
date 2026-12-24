@@ -83,13 +83,17 @@ def not_saved(e):
 
 def load(path=None):
     """The settings this kiln understands: {"features": {name: bool}}."""
-    feats = read(path).get("features")
+    return {"features": _features(read(path))}
+
+
+def _features(doc):
+    feats = doc.get("features")
     out = {}
     if isinstance(feats, dict):
         for name, on in feats.items():
             if isinstance(on, bool):
                 out[name] = on
-    return {"features": out}
+    return out
 
 
 def set_enabled(name, on, path=None):
@@ -109,7 +113,11 @@ def default_model(path=None):
     """The model the user made their default, as written: "" when the
     file names none. Whether it is a model this kiln knows, and whether
     it is on disk, is for the reader to check (hardware.default_pick)."""
-    name = read(path).get("default_model")
+    return _default_model(read(path))
+
+
+def _default_model(doc):
+    name = doc.get("default_model")
     return name if isinstance(name, str) else ""
 
 
@@ -149,6 +157,13 @@ def slots(path=None):
     for fewer starts with fewer (hardware.slots_open). A value that is
     not a whole number from 1 to SLOTS_MAX counts as not there."""
     return slot_count(read(path).get("slots")) or 1
+
+
+def snapshot(path=None):
+    """Read the feature switches, default model and slot limit together."""
+    doc = read(path)
+    return {"features": _features(doc), "default_model": _default_model(doc),
+            "slots": slot_count(doc.get("slots")) or 1}
 
 
 def slots_forced():

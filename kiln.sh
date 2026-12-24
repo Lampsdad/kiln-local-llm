@@ -104,7 +104,7 @@ server_port() {
 PY="$KILN_PY"
 # shellcheck source=scripts/unix/lib_server.sh
 . "$UNIX/lib_server.sh"
-# kiln enable / kiln disable: kiln_feature_on, kiln_hooks.
+# The features' hooks: kiln_hooks.
 # shellcheck source=scripts/unix/lib_features.sh
 . "$UNIX/lib_features.sh"
 
@@ -115,15 +115,28 @@ need_py() {
     exit 1
 }
 
-# need_feature NAME: a verb of a feature that is off stops here, and
-# says how to turn it back on. features.py knows which switch that is:
+# feature_why NAME: nothing while feature NAME runs, else WHAT|FIX: what
+# is off and how to turn it on. features.py knows which switch that is:
 # its own, or the one of a feature it needs (kiln tui needs bench).
+# Without Python every feature counts as on.
+feature_why() {
+    [ -z "$PY" ] || "$PY" "$ROOT/kiln/__main__.py" features --why "$1" | tr -d '\r'
+}
+
+# need_feature NAME: a verb of a feature that is off stops here, for the
+# verbs with something to do before Python runs them.
 need_feature() {
-    local what="" fix=""
-    kiln_feature_on "$1" && return 0
-    IFS='|' read -r what fix < <("$PY" "$ROOT/kiln/__main__.py" features --why "$1" | tr -d '\r')
-    echo "kiln: ${what:-$1 is turned off here.} ${fix:-Turn it on with: kiln enable $1}" >&2
+    local why
+    why="$(feature_why "$1")"
+    [ -n "$why" ] || return 0
+    echo "kiln: ${why%%|*} ${why#*|}" >&2
     exit 1
+}
+
+# run_feature NAME ARGS: the same check and the verb itself, in one
+# Python. exec, so a signal reaches the verb.
+run_feature() {
+    exec "$PY" "$ROOT/kiln/__main__.py" run sh "$@"
 }
 
 # Every family the registry knows, in its order. kiln picks Qwen4 or
@@ -187,7 +200,7 @@ status() {
 # block waiting on it. With the TUI turned off (kiln disable tui) the
 # board is what kiln shows, so it does not say why.
 open_tui() {
-    if ! kiln_feature_on tui; then
+    if [ -n "$(feature_why tui)" ]; then
         status
         return 0
     fi
@@ -559,33 +572,28 @@ case "$CMD" in
         ;;
     switch)
         need_py "to switch models."
-        need_feature switch
         shift
-        exec "$PY" "$ROOT/kiln/__main__.py" switch "$@"
+        run_feature switch "$@"
         ;;
     share)
         need_py "to prepare a report."
-        need_feature community
         shift
-        exec "$PY" "$ROOT/kiln/__main__.py" community "$@"
+        run_feature community "$@"
         ;;
     optimize)
         need_py "to manage working launch settings."
-        need_feature optimize
         shift
-        exec "$PY" "$ROOT/kiln/__main__.py" optimize "$@"
+        run_feature optimize "$@"
         ;;
     doctor)
         need_py "to check the local setup."
-        need_feature doctor
         shift
-        exec "$PY" "$ROOT/kiln/__main__.py" doctor "$@"
+        run_feature doctor "$@"
         ;;
     judge)
         need_py "to run the judge."
-        need_feature judge
         shift
-        exec "$PY" "$ROOT/kiln/__main__.py" judge "$@"
+        run_feature judge "$@"
         ;;
     self-update)
         need_py "to update itself. Or by hand: git pull"
@@ -596,9 +604,8 @@ case "$CMD" in
         ;;
     tui)
         need_py "for the TUI."
-        need_feature tui
         shift
-        exec "$PY" "$ROOT/kiln/__main__.py" tui "$@"
+        run_feature tui "$@"
         ;;
     bench)    need_feature bench; exec bash "$UNIX/sweep.sh" bench ;;
     quality)  need_feature bench; exec bash "$UNIX/sweep.sh" quality ;;

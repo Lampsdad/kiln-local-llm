@@ -8,7 +8,7 @@ a test patches plan.MODELS_DIR.
 import os
 
 # hardware: the registry and the sizing arithmetic. It never imports this.
-from kiln.core import hardware
+from kiln.core import hardware, inventory
 from kiln.core.paths import MODELS_DIR
 
 # Used only when neither the GPU nor a running server can say what the
@@ -21,28 +21,28 @@ FALLBACK_CTX = 32768
 MAX_OUTPUT = 32768
 
 
-def _first(names):
-    for n in names:
-        p = os.path.join(MODELS_DIR, n)
-        if hardware.has_bytes(p):
-            return p
+def _first(disk, extras):
+    for extra in extras.values():
+        if disk.size(extra.local):
+            return os.path.join(disk.directory, extra.local)
     return ""
 
 
-def on_disk(fam_id):
+def on_disk(fam_id, disk=None):
     """(weights, MTP head, vision projector) exactly as lib_select.sh and
     start.bat pick them, or None when the family is not downloaded."""
     fam = hardware.MODELS[fam_id]
-    quant = hardware.on_disk(fam_id, MODELS_DIR)
+    disk = disk or inventory.scan(MODELS_DIR)
+    quant = hardware.on_disk(fam_id, disk)
     if not quant:
         return None
-    weights = os.path.join(MODELS_DIR, hardware.weights_file(fam, quant))
-    mtp = _first(h.local for h in fam["mtp_heads"].values())
-    mm = _first(p.local for p in fam["mmproj"].values())
+    weights = os.path.join(disk.directory, hardware.weights_file(fam, quant))
+    mtp = _first(disk, fam["mtp_heads"])
+    mm = _first(disk, fam["mmproj"])
     return weights, mtp, mm
 
 
-def planned_ctx(fam_id, files, vram, slots=1):
+def planned_ctx(fam_id, files, vram, slots=1, disk=None):
     """The window `kiln start` would open for these files on this card,
     with that many slots sharing it (kiln slots)."""
     if not vram:
@@ -51,22 +51,22 @@ def planned_ctx(fam_id, files, vram, slots=1):
     weights, mtp, mm = files
     try:
         on_gpu = hardware.gpu_mib(fam, hardware.quant_of(fam, weights),
-                                  hardware.weights_bytes(weights))
+                                  hardware.weights_bytes(weights, disk))
     except OSError:
         on_gpu = 0
-    return hardware.window(fam, vram, (on_gpu, hardware.file_mib(mtp),
-                                       hardware.file_mib(mm)), slots)
+    return hardware.window(fam, vram, (on_gpu, hardware.file_mib(mtp, disk),
+                                       hardware.file_mib(mm, disk)), slots)
 
 
-def planned_slots(fam_id, files, vram):
+def planned_slots(fam_id, files, vram, disk=None, wanted=None):
     """(window, slots) `kiln start` would open for these files on this
     card: as many slots as kiln slots allows and the window, opened with
     one, has room for (hardware.slots_open)."""
-    whole = planned_ctx(fam_id, files, vram)
-    slots = hardware.slots_open(whole)
+    whole = planned_ctx(fam_id, files, vram, 1, disk)
+    slots = hardware.slots_open(whole, wanted)
     if slots == 1:
         return whole, 1
-    return planned_ctx(fam_id, files, vram, slots), slots
+    return planned_ctx(fam_id, files, vram, slots, disk), slots
 
 
 def output_budget(ctx):
@@ -84,7 +84,10 @@ def local_models(live, notes, exact=False):
     models = []
     guessed = False
 
-    fams = [f for f in hardware.MODELS if on_disk(f)]
+    disk = inventory.scan(MODELS_DIR)
+    installed = {f: on_disk(f, disk) for f in hardware.MODELS}
+    fams = [f for f in installed if installed[f]]
+    wanted = hardware.slots_wanted() if fams else None
     live_alias = live.get("alias", "") if live else ""
     by_alias = {m["alias"]: f for f, m in hardware.MODELS.items()}
     if live_alias in by_alias and by_alias[live_alias] not in fams:
@@ -98,10 +101,11 @@ def local_models(live, notes, exact=False):
 
     for fam_id in fams:
         fam = hardware.MODELS[fam_id]
-        files = on_disk(fam_id)
+        files = installed[fam_id]
         # What the next start opens. Slots share the window, so a client
         # is told less than all of it for one conversation.
-        ctx, slots = planned_slots(fam_id, files, vram) if files else (0, 1)
+        ctx, slots = (planned_slots(fam_id, files, vram, disk, wanted)
+                      if files else (0, 1))
         ctx = hardware.session_ctx(ctx, slots)
         vision = bool(files and files[2])
         if live_alias == fam["alias"] and live.get("ctx"):

@@ -968,7 +968,9 @@ release, so old paths keep working.
 | Script | Purpose |
 |---|---|
 | `__main__.py` | The one entry point: runs the module that NAME stands for. `kiln.sh`, `kiln.bat`, the start scripts and kiln's own child processes all come in here. |
-| `core/hardware.py` | The model registry and the sizing arithmetic. Detects the GPU, picks model + quant + MTP + context, and generates the tables in the README and [models.md](models.md). Used by every other script on both platforms. |
+| `core/hardware.py` | Sizes the model, quant, MTP and context. Provides the hardware CLI and generates the tables in the README and [models.md](models.md). |
+| `core/models.py` / `core/probes.py` | The model registry and the probes for the GPU, CPU, memory, disk and installed llama.cpp build. |
+| `core/inventory.py` | Lists the model directory once per operation and shares file metadata across model discovery, sizing and removal previews. |
 | `core/download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
 | `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, `kiln default` and `kiln slots`, which `kiln.sh` and `kiln.bat` run directly. |
 | `core/links.py` | Every name of a hard-linked file, so that `kiln rm` frees a model's space and not just its name in `models/`. Asks Windows for them; looks through the disk elsewhere. |
@@ -997,7 +999,8 @@ release, so old paths keep working.
 | `features/bench.py` | The benchmark: starts each setup with `kiln start`, times real requests, recommends one. Also runs on its own. |
 | `features/fidelity.py` | The benchmark's fidelity check (`bench --fidelity`, `v` in the benchmark): scores a server against a model line's reference in `fidelity_data/`, and records references (`kiln/__main__.py fidelity record`). |
 | `features/sweep.py` | The steps of `kiln bench` and `kiln quality`, behind `sweep.sh` and `sweep.bat`. |
-| `features/tui.py` / `features/tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run, and `tui_app.py` is the app, its Activity dashboard included. |
+| `features/tui.py` / `features/tui_app.py` | `kiln tui`. `tui.py` installs Textual into `.kiln/` on first run and `tui_app.py` runs the dashboard. |
+| `features/tui_activity.py` / `features/tui_bench.py` / `features/tui_widgets.py` | The Activity log reader, benchmark screen and shared widgets. |
 
 **macOS and Linux** (`scripts/unix/`)
 

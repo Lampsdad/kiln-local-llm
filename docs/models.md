@@ -385,7 +385,7 @@ They are still the better answer than a 27B at 2 bits.
 | `UD-IQ3_XXS` | 10.9 GB | ~3% | below the floor `kiln` will pick on its own |
 
 Eleven quants are available for both 27B builds; the full ladder is in
-`kiln/core/hardware.py`, and `kiln get base` (or `ablit`) lists every one
+`kiln/core/models.py`, and `kiln get base` (or `ablit`) lists every one
 with the context it would leave on your card. `kiln` will not choose
 below `UD-IQ4_XS` by itself — see the 16 GB note in the
 [README](../README.md#which-model-your-card-gets).
@@ -553,7 +553,7 @@ back as proper tool calls.
   and V. kiln counts that, and the MTP head pays it again. Without it,
   the 31B `UD-Q5_K_XL` with MTP and vision would have been sized to
   108K on a 32 GB card and run out of memory. The numbers are in
-  `kiln/core/hardware.py`, above the Gemma entries.
+  `kiln/core/models.py`, above the Gemma entries.
 - **It thinks only when asked**, so `kiln start` passes
   `--reasoning on`. Qwen's template thinks by default. Either way the
   thinking lands in `reasoning_content`, not in your code.
@@ -698,7 +698,7 @@ short explanation. Why it is not faster than 3.4B active suggests is in
   about 10 bytes per row at ubatch 1024. So on NVIDIA **Inkling runs at
   `--ubatch-size 1024`**, like everything else, and gets the full 256K
   on 32 GB. Metal, Vulkan and the CPU still build the bias in full, so
-  there kiln keeps 256. The measurements are in `kiln/core/hardware.py`,
+  there kiln keeps 256. The measurements are in `kiln/core/models.py`,
   above the Inkling entry.
 - **It always thinks.** The template's default reasoning effort is
   `high`, and the thinking lands in `reasoning_content`. A client can

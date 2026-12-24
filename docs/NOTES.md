@@ -54,7 +54,7 @@ head, no vision and 64K: a better model that is worse at the job. At
 
 ## Model variants
 
-`MODELS` in `kiln/core/hardware.py` is the only place that knows what a
+`MODELS` in `kiln/core/models.py` is the only place that knows what a
 build *is*: repo, filename prefix, Cursor alias, quant ladder, MTP head
 (or another kind of draft model), vision projector, sampling, draft
 length and minimum llama.cpp build.
@@ -113,7 +113,7 @@ calls, vision, a 106K-token needle and a concurrency soak passed. The
 abliterated build was not measured with it and keeps the defaults; so
 do other backends.
 
-**The byte sizes** in `kiln/core/hardware.py` are the actual sizes from
+**The byte sizes** in `kiln/core/models.py` are the actual sizes from
 the Hugging Face file listings, read 2026-09-04 for Qwen, 2026-10-14
 for Gemma 4, 2026-11-20 for Inkling 2 Mini and 2026-11-23 for its
 abliterated build. They feed the download menu, the free-space check and every
@@ -612,7 +612,7 @@ pairs with them is untested.
 **Sizing.** 30 of the 40 layers are Gated DeltaNet, with a fixed state.
 The other 10 are Qwen Sparse Attention, and only those keep a cache:
 2 KV heads × 256, plus the indexer's 128-wide keys, raw and pooled 4:1.
-At q8_0 that is 10,880 + 2,720 = 13,600 B a token. The `hardware.py`
+At q8_0 that is 10,880 + 2,720 = 13,600 B a token. The `models.py`
 comment has the arithmetic.
 
 The n-gram table is `per_layer_token_embd`, 160M rows × 128. It takes

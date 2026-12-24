@@ -49,6 +49,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A GPU driver that hangs no longer hangs kiln.** When the driver stopped
+  answering, seen under WSL, kiln waited for `nvidia-smi` without end, and
+  each new kiln left one more process behind that nothing could end. It
+  now gives up at its time limit, says that `nvidia-smi` did not answer,
+  and starts no other while one is stuck.
+
+- **A model with only some of its parts downloaded** was listed as
+  installed on the status board and in the Windows menu, and could not
+  load. It now counts once every part is there.
+
 - **Asking for help could act.** `kiln disable tunnel --help` closed the
   tunnel, `kiln key rotate -h` replaced the key and `kiln key set -h` made
   the key `-h`. They now print help, as `kiln tui --help` does, and
@@ -175,6 +185,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and `cursor_tunnel.sh` starts where there is no `/run/user` folder.
 
 ### Changed
+
+- **kiln reads the models folder and its settings once per refresh**, not
+  once per question. With every model family on disk that is 34 file
+  lookups instead of 647, which shows most when the folder is on a
+  Windows drive and kiln runs in WSL.
+
+- **Commands such as `kiln switch`, `kiln doctor` and `kiln tui` start
+  faster**: one Python checks the feature and runs it. `kiln get` looks
+  for `huggingface_hub`, and installs it, only when there is something to
+  download.
 
 - **`kiln key set` takes one key of plain ASCII, with no space at either
   end.** On Windows it also refuses an unquoted key that ends in `=`,

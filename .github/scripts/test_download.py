@@ -236,7 +236,8 @@ class Plan(unittest.TestCase):
                                   lambda *a: ["Qwen3.8-9B-Q5_K_M.gguf"]), \
                 mock.patch.object(download, "at_terminal", lambda: terminal), \
                 mock.patch.object(download, "ask", ask), \
-                mock.patch.object(download, "can_import", lambda name: True), \
+                mock.patch.object(download, "modules", lambda: {
+                    "huggingface_hub": "1.0.0", "hf_transfer": "0.1.9"}), \
                 mock.patch.object(download.subprocess, "call",
                                   lambda *a, **k: installed.append(a) or 0), \
                 mock.patch.object(download, "fetch_unix",
@@ -397,7 +398,7 @@ class Plan(unittest.TestCase):
                 mock.patch.object(download.shutil, "disk_usage",
                                   lambda path: mock.Mock(free=free)), \
                 mock.patch.object(download, "at_terminal", lambda: False), \
-                mock.patch.object(download, "install_hub", lambda: 0), \
+                mock.patch.object(download, "install_hub", lambda **k: 0), \
                 mock.patch.object(download, "fetch_unix",
                                   lambda *a: fetched.append(a) or 0), \
                 contextlib.redirect_stdout(out):
@@ -443,8 +444,9 @@ class Plan(unittest.TestCase):
         for here in (False, True):
             with mock.patch.dict(os.environ), \
                     mock.patch.object(download.subprocess, "call", lambda *a, **k: 1), \
-                    mock.patch.object(download, "can_import",
-                                      lambda name: here or name == "huggingface_hub"), \
+                    mock.patch.object(download, "modules", lambda: dict(
+                        {"huggingface_hub": "1.0.0"},
+                        **({"hf_transfer": "0.1.9"} if here else {}))), \
                     contextlib.redirect_stdout(io.StringIO()):
                 os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
                 self.assertEqual(download.install_hub(), 0)
@@ -479,6 +481,152 @@ class Plan(unittest.TestCase):
             self.assertEqual(download.fetch_unix("org/repo", "x.gguf"), 0)
         self.assertEqual(len(runs), 1)
         self.assertIn("models/x.gguf is empty; replacing it.", out.getvalue())
+
+
+class Dependencies(unittest.TestCase):
+    """pip runs only for a download that is needed and a module that is
+    missing, and the modules are looked for once, or once more after pip."""
+
+    HUB = "huggingface_hub>=0.22"
+    BOTH = {"huggingface_hub": "1.0.0", "hf_transfer": "0.1.9"}
+    PARTS = ["w-00002-of-00002.gguf", "w-00001-of-00002.gguf"]
+    PROJECTOR = "mmproj-local.gguf"
+
+    def setUp(self):
+        cwd = os.getcwd()
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+
+    def get(self, platform, probes=(), files=None, pip=0):
+        """A download of two parts and a projector. files: {name: bytes}
+        in models/; probes: what each look for the modules finds; pip: its
+        exit code. (exit code, output, pip's arguments, fetches, the
+        hf_transfer setting)."""
+        if files:
+            os.makedirs("models", exist_ok=True)
+            for name, data in files.items():
+                with open(os.path.join("models", name), "wb") as fh:
+                    fh.write(data)
+        probes, installed, fetched = list(probes), [], []
+        fam = {"quants": [("Q4", 1000)], "mtp_heads": {},
+               "mmproj": {"f16": mock.Mock(local=self.PROJECTOR, bytes=100)}}
+        variant = {"V_ID": "x", "V_LABEL": "X", "V_REPO": "o/x", "V_PREFIX": "w",
+                   "V_QUANTS": "Q4", "V_SPLIT": "-00001-of-00002"}
+        plan = {"REC_QUANT": "Q4", "REC_MMPROJ_REPO": "o/x",
+                "REC_MMPROJ_FILE": "mmproj.gguf", "REC_MMPROJ_LOCAL": self.PROJECTOR}
+
+        def call(cmd, **kw):
+            self.assertEqual(cmd[:5], [download.PY, "-m", "pip", "install", "-q"])
+            installed.append(cmd[5:])
+            return pip
+
+        def run(cmd, **kw):
+            self.assertEqual(kw["input"], download.FETCH)
+            fetched.append(cmd[3])
+            return subprocess.CompletedProcess(cmd, 0)
+        from kiln.core import hardware
+        with mock.patch.dict(os.environ), \
+                mock.patch.dict(hardware.MODELS, x=fam), \
+                mock.patch.object(download, "kv", lambda *a: dict(
+                    variant if a[0] == "--variant" else plan)), \
+                mock.patch.object(download, "lines", lambda *a: self.PARTS), \
+                mock.patch.object(download, "build_too_old", lambda *a, **k: False), \
+                mock.patch.object(download, "at_terminal", lambda: False), \
+                mock.patch.object(download, "space_ok", lambda gb: True), \
+                mock.patch.object(download, "quant_menu",
+                                  lambda *a: ([["Q4", "0.1"]], "1", "1")), \
+                mock.patch.object(download, "modules", lambda: probes.pop(0)), \
+                mock.patch.object(download.subprocess, "call", call), \
+                mock.patch.object(download.subprocess, "run", run), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            os.environ.pop("HF_HUB_ENABLE_HF_TRANSFER", None)
+            rc = (download.windows("x") if platform == "windows"
+                  else download.unix(envs=[variant]))
+            transfer = os.environ.get("HF_HUB_ENABLE_HF_TRANSFER")
+        self.assertEqual(probes, [])
+        return rc, out.getvalue(), installed, fetched, transfer
+
+    def complete(self, **changed):
+        files = dict.fromkeys(self.PARTS + [self.PROJECTOR], b"GGUF")
+        files.update(changed)
+        return files
+
+    def test_a_complete_model_probes_installs_and_fetches_nothing(self):
+        # With no probe to hand out, looking for the modules would fail.
+        for platform in ("windows", "unix"):
+            with self.subTest(platform=platform):
+                rc, out, installed, fetched, _ = self.get(platform, files=self.complete())
+                self.assertEqual((rc, installed, fetched), (0, [], []), out)
+                if platform == "windows":
+                    self.assertIn("nothing to download", out)
+                    self.assertIn("Download complete: w-Q4", out)
+                    self.assertIn("kiln start x", out)
+
+    def test_only_the_missing_and_empty_files_are_fetched(self):
+        for platform in ("windows", "unix"):
+            for name, remote in ((self.PARTS[0], self.PARTS[0]), (self.PARTS[1], self.PARTS[1]),
+                                 (self.PROJECTOR, "mmproj.gguf")):
+                for empty in (False, True):
+                    with self.subTest(platform=platform, name=name, empty=empty):
+                        shutil.rmtree("models", ignore_errors=True)
+                        files = self.complete(**{name: b""})
+                        if not empty:
+                            del files[name]
+                        rc, out, installed, fetched, transfer = self.get(
+                            platform, [self.BOTH], files)
+                        self.assertEqual((rc, installed, fetched, transfer),
+                                         (0, [], [remote], "1"), out)
+
+    def test_windows_installs_only_what_is_missing_or_too_old(self):
+        for have, want in (({}, [[self.HUB], ["hf_transfer"]]),
+                           ({"huggingface_hub": "0.30.0"}, [["hf_transfer"]]),
+                           ({"hf_transfer": "0.1.9"}, [[self.HUB]]),
+                           (dict(self.BOTH, huggingface_hub="0.21.4"), [[self.HUB]])):
+            with self.subTest(have=have):
+                looks = [have] if "hf_transfer" in have else [have, self.BOTH]
+                rc, out, installed, fetched, transfer = self.get("windows", looks)
+                self.assertEqual((rc, installed, len(fetched), transfer),
+                                 (0, want, 3, "1"), out)
+        # With nothing to download with, nothing is fetched.
+        rc, _, _, fetched, _ = self.get("windows", [{}], pip=3)
+        self.assertEqual((rc, fetched), (1, []))
+
+    def test_unix_installs_what_is_missing(self):
+        user = ["--user", "--break-system-packages"]
+        for have, want in (({}, [[self.HUB], user + ["hf_transfer"]]),
+                           ({"huggingface_hub": "0.30.0"}, [user + ["hf_transfer"]])):
+            with self.subTest(have=have):
+                rc, out, installed, fetched, transfer = self.get("unix", [have, self.BOTH])
+                self.assertEqual((rc, installed, len(fetched), transfer), (0, want, 3, "1"), out)
+        rc, _, installed, fetched, _ = self.get("unix", [{}], pip=3)
+        self.assertEqual((rc, installed, fetched), (3, [[self.HUB], user + [self.HUB]], []))
+
+    def test_a_failed_hf_transfer_install_is_not_switched_on(self):
+        # Set without the module, it makes huggingface_hub refuse to download.
+        hub = {"huggingface_hub": "0.30.0"}
+        for platform in ("windows", "unix"):
+            with self.subTest(platform=platform):
+                rc, out, _, fetched, transfer = self.get(platform, [hub, hub], pip=1)
+                self.assertEqual((rc, len(fetched), transfer), (0, 3, None), out)
+                self.assertIn("hf_transfer is not installed", out)
+
+    def test_the_probe_reads_modules_from_one_interpreter(self):
+        os.mkdir("huggingface_hub")
+        with open(os.path.join("huggingface_hub", "__init__.py"), "w") as fh:
+            fh.write("print('noise')\n__version__ = '0.21.4'\n")
+        with open("hf_transfer.py", "w") as fh:
+            fh.write("raise RuntimeError('broken')\n")
+        with mock.patch.dict(os.environ, PYTHONPATH=self.tmp), \
+                mock.patch.object(download.subprocess, "run", wraps=subprocess.run) as run:
+            self.assertEqual(download.modules(), {"huggingface_hub": "0.21.4"})
+        self.assertEqual(run.call_count, 1)
+
+    def test_the_oldest_huggingface_hub_that_will_do(self):
+        for version, old in (("0.9.1", True), ("0.21.4", True), ("0.22.0", False),
+                             ("0.100.0", False), ("1.0.0rc1", False), ("", False)):
+            self.assertEqual(download.hub_too_old(version), old, version)
 
 
 class Main(unittest.TestCase):
@@ -871,6 +1019,7 @@ class Finish(unittest.TestCase):
                 mock.patch.object(download, "quant_menu",
                                   lambda vid, draft: ([["Q4_K", "20"]], "1", "1")), \
                 mock.patch.object(download, "space_ok", lambda gb: True), \
+                mock.patch.object(download, "modules", dict), \
                 mock.patch.object(download, "fetch_windows", lambda *a: True), \
                 mock.patch.object(download.subprocess, "call", lambda *a, **k: 0), \
                 contextlib.redirect_stdout(io.StringIO()) as out:

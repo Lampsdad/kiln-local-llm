@@ -120,8 +120,6 @@ class Bench(Sandbox):
         runs = []
 
         def captured(cmd, **kw):
-            if cmd[0] == "nvidia-smi":
-                return b"NVIDIA GeForce RTX 4090, 24564 MiB\r\n"
             return b"build: 13019 (abc1234) with MSVC\r\n"
 
         def call(cmd, **kw):
@@ -129,6 +127,8 @@ class Bench(Sandbox):
             return 0
         with mock.patch.object(sweep, "captured", captured), \
                 mock.patch.object(sweep, "call", call), \
+                mock.patch.object(sweep.probes, "_run", lambda cmd:
+                                  "NVIDIA GeForce RTX 4090, 24564 MiB\n"), \
                 mock.patch.object(sweep.shutil, "which", lambda tool: "nvidia-smi"):
             rc, out = self.quiet(sweep.bench, True, False)
         self.assertEqual(rc, 0, out)
@@ -151,15 +151,15 @@ class Bench(Sandbox):
     def test_an_nvidia_smi_that_fails_is_not_the_gpus_name(self):
         self.platform_dir(False)
         self.weights(False, "UD-IQ4_XS")
-        said = b"""NVIDIA-SMI has failed because it couldn't communicate with
+        said = """NVIDIA-SMI has failed because it couldn't communicate with
 the NVIDIA driver. Make sure that the driver is installed, and running.
 """
-        for out, want in ((said, "nvidia-smi did not answer"), (b"", "nvidia-smi did not answer"),
-                          (b"NVIDIA RTX 6000 Ada, 49140 MiB\n", "NVIDIA RTX 6000 Ada, 49140 MiB"),
-                          (b"NVIDIA GB10, [N/A]\n", "NVIDIA GB10, [N/A]")):
+        for out, want in ((said, "nvidia-smi did not answer"), (None, "nvidia-smi did not answer"),
+                          ("NVIDIA RTX 6000 Ada, 49140 MiB\n", "NVIDIA RTX 6000 Ada, 49140 MiB"),
+                          ("NVIDIA GB10, [N/A]\n", "NVIDIA GB10, [N/A]")):
             with self.subTest(want), mock.patch.object(
-                    sweep, "captured", lambda cmd, out=out, **kw:
-                    out if cmd[0] == "nvidia-smi" else b""), \
+                    sweep.probes, "_run", lambda cmd, out=out: out), \
+                    mock.patch.object(sweep, "captured", lambda cmd, **kw: b""), \
                     mock.patch.object(sweep, "call", lambda cmd, **kw: 0), \
                     mock.patch.object(sweep.shutil, "which", lambda tool: "nvidia-smi"):
                 rc, said_out = self.quiet(sweep.bench, False, False)

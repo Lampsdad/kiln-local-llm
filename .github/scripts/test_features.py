@@ -307,6 +307,9 @@ class Switches(Temp):
         self.assertEqual((code, out), (0, "tui needs bench, which is turned "
                                           "off here.|Turn it on with: kiln "
                                           "enable bench\n"))
+        # A feature that runs has nothing to say.
+        code, out, _ = self.run_main("features", "--why", "switch")
+        self.assertEqual((code, out), (0, ""))
         with mock.patch.dict(features._loaded, {"pi": None}), \
                 mock.patch.dict(features._broken, {"pi": "ImportError: x"}):
             self.assertEqual(features.why_off("pi"),
@@ -706,6 +709,81 @@ class Entry(unittest.TestCase):
                 if os.path.basename(d) == "__pycache__"]
         self.assertEqual(left, [])
 
+    def settings(self, text):
+        os.makedirs(os.path.join(self.root, ".kiln"), exist_ok=True)
+        with open(os.path.join(self.root, ".kiln", "config.json"), "w") as fh:
+            fh.write(text)
+
+    def replace(self, name, text):
+        with open(os.path.join(self.root, "kiln", "features", name), "w") as fh:
+            fh.write(text)
+
+    def test_run_checks_the_feature_and_runs_it_in_the_same_process(self):
+        # Imported once, its arguments as typed, its exit code kept.
+        self.replace("switch.py",
+                     "import json, os, sys\n"
+                     "from kiln.core import features\n"
+                     "print('imported as', __name__)\n"
+                     "FEATURE = features.Feature('switch', 'x', verbs=('switch',))\n"
+                     "def main(argv=None):\n"
+                     "    print(json.dumps([os.path.basename(sys.argv[0])] + sys.argv[1:]))\n"
+                     "    return 7\n")
+        for front in ("sh", "bat"):
+            r = self.run_entry("run", front, "switch", "two words", "", "--x")
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (7, "imported as kiln.features.switch\n"
+                                 '["switch.py", "two words", "", "--x"]\n', ""))
+
+    def test_run_prints_what_the_unchecked_name_does(self):
+        # judge is off until it is turned on.
+        self.settings('{"features": {"judge": true}}')
+        for name in ("switch", "community", "optimize", "doctor", "judge"):
+            for tail in (["--help"], ["--no-such-flag"]):
+                with self.subTest(name=name, tail=tail):
+                    a = self.run_entry(name, *tail)
+                    b = self.run_entry("run", "sh", name, *tail)
+                    self.assertEqual((a.returncode, a.stdout, a.stderr),
+                                     (b.returncode, b.stdout, b.stderr))
+                    self.assertEqual(b.returncode, 0 if tail == ["--help"] else 2)
+
+    def test_run_says_how_to_turn_on_what_is_off(self):
+        self.settings('{"features": {"switch": false, "bench": false}}')
+        for name, what, fix in (
+                ("switch", "switch is turned off here.", "switch"),
+                ("judge", "judge is turned off here.", "judge"),
+                ("tui", "tui needs bench, which is turned off here.", "bench")):
+            said = "%s Turn it on with: kiln enable %s\n" % (what, fix)
+            r = self.run_entry("run", "sh", name, "--help")
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (1, "", "kiln: " + said))
+            with mock.patch.dict(os.environ, C_ERR="", C_0=""):
+                r = self.run_entry("run", "bat", name, "--help")
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (1, " " + said, ""))
+        with mock.patch.dict(os.environ, C_ERR="<", C_0=">"):
+            r = self.run_entry("run", "bat", "switch")
+        self.assertEqual(r.stdout, " <switch is turned off here.> Turn it on "
+                                   "with: kiln enable switch\n")
+        # The bare name is kiln's own way in, and stays unchecked.
+        self.assertEqual(self.run_entry("switch", "--help").returncode, 0)
+
+    def test_run_with_a_broken_feature(self):
+        self.replace("switch.py", "import no_such_module\n")
+        r = self.run_entry("run", "sh", "switch", "--help")
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (1, "", "kiln: switch cannot be loaded here. "
+                                 "kiln features says why.\n"))
+        # No other feature is touched by it.
+        r = self.run_entry("run", "sh", "doctor", "--help")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+    def test_run_refuses_a_name_it_does_not_know(self):
+        for args in ([], ["sh"], ["zsh", "switch"], ["sh", "hardware"],
+                     ["sh", "tunnel"], ["bat", "client_config"]):
+            r = self.run_entry("run", *args)
+            self.assertEqual((r.returncode, r.stdout), (2, ""))
+            self.assertIn("usage: kiln/__main__.py run {sh,bat} NAME", r.stderr)
+
     def test_a_corrupt_file_is_named_once_and_kiln_still_runs(self):
         os.makedirs(os.path.join(self.root, ".kiln"))
         with open(os.path.join(self.root, ".kiln", "config.json"), "w") as fh:
@@ -819,6 +897,63 @@ class FrontDoor(unittest.TestCase):
                          (1, "kiln: tui needs bench, which is turned off "
                              "here. Turn it on with: kiln enable bench\n"))
         self.assertEqual(self.seen(), [])
+
+    def test_a_feature_verb_is_checked_by_the_python_that_runs_it(self):
+        # A python3 first on PATH that writes down each run of the entry.
+        log = os.path.join(self.root, "pythons")
+        fake = os.path.join(self.bin, "python3")
+        with open(fake, "w") as fh:
+            fh.write('#!/bin/sh\ncase "$1" in *__main__.py) shift; '
+                     'echo "$*" >> "%s"; set -- "%s" "$@" ;; esac\n'
+                     'exec "%s" "$@"\n'
+                     % (log, os.path.join(self.root, "kiln", "__main__.py"),
+                        sys.executable))
+        os.chmod(fake, 0o755)
+
+        def ran(*args):
+            open(log, "w").close()
+            r = self.kiln(*args)
+            with open(log) as fh:
+                return r, fh.read().splitlines()
+
+        # Names a shell variable cannot turn off: only config.json does.
+        self.env["FEATURE_SWITCH"] = "0"
+        for verb, name in (("switch", "switch"), ("share", "community"),
+                           ("optimize", "optimize"), ("doctor", "doctor")):
+            r, runs = ran(verb, "--help")
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            self.assertIn("usage: kiln " + verb, r.stdout)
+            self.assertEqual(runs, ["run sh %s --help" % name])
+        r, runs = ran("judge")
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (1, "", "kiln: judge is turned off here. Turn it on "
+                                 "with: kiln enable judge\n"))
+        self.assertEqual(runs, ["run sh judge"])
+        # pi makes the API key before Python runs it, so it asks first,
+        # and makes none while pi is off.
+        self.assertEqual(self.kiln("disable", "pi").returncode, 0)
+        r, runs = ran("pi", "--print")
+        self.assertEqual((r.returncode, r.stdout, r.stderr),
+                         (1, "", "kiln: pi is turned off here. Turn it on "
+                                 "with: kiln enable pi\n"))
+        self.assertEqual(runs, ["features --why pi"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "api_key.txt")))
+        # Bare kiln with the TUI off is the board, and does not say why.
+        self.assertEqual(self.kiln("disable", "tui").returncode, 0)
+        r, runs = ran()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual([x.split()[:2] for x in runs],
+                         [["features", "--why"], ["board", "unix"]])
+
+    def test_a_broken_feature_is_off_and_says_so(self):
+        for name in ("switch", "cursor"):
+            with open(os.path.join(self.root, "kiln", "features",
+                                   name + ".py"), "w") as fh:
+                fh.write("import no_such_module\n")
+            r = self.kiln(name, "--help")
+            self.assertEqual((r.returncode, r.stdout, r.stderr),
+                             (1, "", "kiln: %s cannot be loaded here. kiln "
+                                     "features says why.\n" % name))
 
     def test_optimize_front_door(self):
         self.assertIn("optimize [--reset | --restore]", self.kiln("help").stdout)

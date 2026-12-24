@@ -13,7 +13,7 @@ import struct
 import sys
 
 from kiln.backends import gguf
-from kiln.core import config, control, features, hardware, plan, platform, server
+from kiln.core import config, control, features, hardware, inventory, plan, platform, server
 from kiln.core.paths import ROOT
 
 
@@ -179,8 +179,9 @@ def check_machine(add):
 
 def check_files(add, live, vram, free_vram, disk, llama):
     """Read headers, never tensor data. Prefer the exact serving quant."""
+    models = inventory.scan(plan.MODELS_DIR)
     variant = (live or {}).get("variant") or hardware.default_pick(
-        lambda v: hardware.on_disk(v, plan.MODELS_DIR), config.default_model())
+        lambda v: hardware.on_disk(v, models), config.default_model())
     if not variant:
         pick = hardware.recommend(vram) if vram else None
         if pick:
@@ -198,7 +199,7 @@ def check_files(add, live, vram, free_vram, disk, llama):
     if control.too_old(llama, fam):
         add("Compatibility", "fail", "%s needs build %d or newer" %
             (variant, fam["min_build"]), "kiln update")
-    files = plan.on_disk(variant)
+    files = plan.on_disk(variant, models)
     quant = hardware.served_quant(live["alias"], live["model_file"]) if live else ""
     fix = "kiln get " + variant
     if not files:

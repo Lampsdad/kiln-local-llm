@@ -458,6 +458,69 @@ class App(unittest.TestCase):
             await pilot.pause(0.5)
         self.drive(go)
 
+    def test_a_job_that_ends_wakes_the_app(self):
+        # Its end shows at once, once, with no poll to find it.
+        ended = []
+
+        async def go(app, pilot):
+            real = app.finished
+            app.finished = lambda v: (ended.append(v["code"]), real(v))
+            # Not by its key, which does nothing until a status is in.
+            job = app.run_request({"action": "opencode"})
+            for _ in range(1200):       # however slow the child is
+                await pilot.pause(0.05)
+                if not job.running:
+                    break
+            for _ in range(100):
+                await pilot.pause(0.05)
+                if ended:
+                    break
+            await pilot.pause(0.2)
+            self.assertEqual(ended, [0])
+            lines = [line.text for line in app.query_one("#log").lines]
+            self.assertIn("[red]boom[/red] done", lines)
+        with mock.patch.object(self.tui_app, "POLL_JOB", 3600):
+            self.drive(go)
+
+    def test_a_job_that_ends_after_the_app_is_harmless(self):
+        errors = []
+
+        async def go(app, pilot):
+            pass
+        app, _ = self.drive(go)
+        job = control.Job("1", "opencode", "t", ["opencode"])
+        job.when_finished(app.wake_for_job)
+        done = threading.Event()
+        job.when_finished(done.set)     # after it, so it must not raise
+        with mock.patch.object(threading, "excepthook", errors.append):
+            job.start([sys.executable, "-c", ""], lambda: None)
+            self.assertTrue(done.wait(20))
+        self.assertEqual(errors, [])
+
+    def test_a_job_ending_during_a_refresh_still_gets_fresh_status(self):
+        async def go(app, pilot):
+            called = threading.Event()
+            original = app.ctl.status
+
+            def status():
+                called.set()
+                return original()
+
+            with mock.patch.object(app.ctl, "status", status):
+                with app._refresh_lock:
+                    app.finished({"action": "get", "title": "download",
+                                  "code": 0, "cancelled": False})
+                    await pilot.pause(0.1)
+                    self.assertFalse(called.is_set())
+                for _ in range(100):
+                    if called.is_set():
+                        break
+                    await pilot.pause(0.05)
+                self.assertTrue(called.is_set())
+
+        with mock.patch.object(self.tui_app, "POLL_STATUS", 3600):
+            self.drive(go)
+
     def test_a_dflash_drafter_is_called_that(self):
         # Muse Glimmer's draft model is no MTP head. Its row and the
         # Server panel say what it is, where the 27B's say MTP; m still

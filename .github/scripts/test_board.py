@@ -190,6 +190,27 @@ class Wording(InProcess):
         self.assertIn("  Qwen4-35B-A3B  Qwen4-35B-A3B-Q4_K.gguf (3 parts)\n", out)
         self.assertEqual(out.count("Qwen4-35B-A3B-Q4_K"), 1)
 
+    def test_only_a_complete_split_quant_is_installed(self):
+        first, middle, last = ["models/Qwen4-35B-A3B-Q4_K-0000%d-of-00003.gguf" % i
+                               for i in (1, 2, 3)]
+        self.put(first)
+        self.assertEqual(board.quants_on_disk(), {})
+        self.put(last)
+        for which, out in self.both().items():
+            with self.subTest(board=which):
+                self.assertNotIn("Q4_K", out)
+                self.assertIn(" get ", out)
+        self.put(middle, b"")
+        self.assertEqual(board.quants_on_disk(), {})
+        for out in self.both().values():
+            self.assertIn("doctor --no-inference", out)
+        self.put(middle)
+        self.assertEqual(board.quants_on_disk(), {"qwen4-35b": "Q4_K"})
+        for which in ("unix", "windows"):
+            with mock.patch.object(os, "listdir", wraps=os.listdir) as listing:
+                self.assertIn("Q4_K", self.board(which))
+            listing.assert_called_once_with(self.models)
+
 
 class ServerState(unittest.TestCase):
     """Which of stopped, loading and running, from kiln's own process, the
