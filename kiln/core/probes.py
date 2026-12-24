@@ -18,9 +18,81 @@ def mib(nbytes):
     return int(round(nbytes / MIB))
 
 
+# Programs a kill did not end, by name. Their driver has stopped answering:
+# they stay in the kernel until a restart, and so would the next one.
+_stuck = {}
+# nvidia-smi answers in well under a second. One still waiting on the
+# driver after this many was never going to be answered.
+HUNG_AFTER = 30
+
+
+def ask(argv, timeout=20, **kw):
+    """subprocess.run with its output captured as text, for a question to
+    another program, except that it always comes back. At its timeout
+    subprocess.run kills the program and then waits for it to end, which
+    one waiting on a GPU driver that hangs never does: kiln waited with
+    it, and each new kiln left one more behind. This stops waiting, and
+    starts no other while one is stuck. Raises what subprocess.run does."""
+    name = os.path.basename(argv[0])
+    if name in _stuck and _stuck[name].poll() is not None:
+        del _stuck[name]
+    if name == "nvidia-smi":
+        # By PATH on Windows too, which otherwise looks in System32 first.
+        argv = [shutil.which(argv[0]) or argv[0]] + list(argv[1:])
+    if name in _stuck or (name == "nvidia-smi" and not is_script(argv[0])
+                          and hung(name)):
+        raise subprocess.TimeoutExpired(argv, 0)
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            universal_newlines=True, errors="replace", **kw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException:
+        proc.kill()
+        try:
+            proc.communicate(timeout=1)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            _stuck[name] = proc
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+
+
+def is_script(path):
+    """A script by nvidia-smi's name, as the tests use, asks no driver."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def hung(name, proc="/proc"):
+    """Linux: whether a program of this name, from any kiln or none, has
+    waited in the kernel for HUNG_AFTER seconds, where no kill reaches."""
+    try:
+        with open(os.path.join(proc, "uptime")) as fh:
+            now = float(fh.read().split()[0])
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+        tick = os.sysconf("SC_CLK_TCK")
+    except (AttributeError, OSError, ValueError):
+        return False
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "stat"), errors="replace") as fh:
+                comm, _, rest = fh.read().partition("(")[2].rpartition(")")
+            # Field 3 is the state, field 22 the start, in ticks after boot.
+            rest = rest.split()
+            if (comm == name and rest[0] == "D"
+                    and now - int(rest[19]) / tick > HUNG_AFTER):
+                return True
+        except (OSError, ValueError, IndexError):
+            pass        # it ended meanwhile
+    return False
+
+
 def _run(cmd):
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        out = ask(cmd)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:
@@ -93,12 +165,9 @@ def gpu_now(timeout=2):
     if not exe:
         return None
     try:
-        out = subprocess.run(
-            [exe, "--query-gpu=" + ",".join(q for q, _ in GPU_NOW),
-             "--format=csv,noheader,nounits"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            errors="replace", timeout=timeout,
-            creationflags=0x08000000 if os.name == "nt" else 0)
+        out = ask([exe, "--query-gpu=" + ",".join(q for q, _ in GPU_NOW),
+                   "--format=csv,noheader,nounits"], timeout,
+                  creationflags=0x08000000 if os.name == "nt" else 0)
     except (OSError, subprocess.SubprocessError):
         return {}
     return parse_gpu_now(out.stdout) if out.returncode == 0 else {}
@@ -311,11 +380,8 @@ def llama_build(exe):
     "build": the "built with Clang" line would answer -- see docs/NOTES.md."""
     # Not _run: --version prints to stderr, which that does not keep.
     try:
-        proc = subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True,
-                              errors="replace", timeout=20,
-                              creationflags=getattr(
-                                  subprocess, "CREATE_NO_WINDOW", 0))
+        proc = ask([exe, "--version"],
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return 0
     out = proc.stdout + proc.stderr

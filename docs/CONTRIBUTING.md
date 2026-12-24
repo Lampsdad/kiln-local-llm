@@ -81,10 +81,12 @@ calling script, so those need no adjustment.
 All of kiln's Python is in `kiln/`, in three layers:
 
 ```
-kiln/core/       what serving a model needs: hardware (the registry and
-                 sizing), download, server, control, plan, board,
-                 community, platform, paths, links, config, usage, tools,
-                 util, and features (the registry)
+kiln/core/       what serving a model needs: models (the registry),
+                 hardware (sizing), probes (this machine's GPU, cores
+                 and RAM), inventory (the models folder), download,
+                 server, control, plan, board, community, platform,
+                 paths, links, config, usage, tools, util, and features
+                 (the feature registry)
 kiln/backends/   what one engine's files and output mean: gguf.py, and
                  llamacpp/serverlog.py for llama-server's log
 kiln/features/   everything that can be turned off: the clients, the
@@ -260,9 +262,11 @@ imports `hermetic` before anything else. It copies the checkout to a
 temporary folder without your models, key, `llama-bin/` or `.kiln/`,
 gives the tests a home of their own, and runs the same command there, so
 no test can reach your settings or those of Cursor, OpenCode and pi.
-Uncommitted changes are copied too. Programs on PATH are not hidden: a
-test that needs `nvidia-smi` missing hides it itself. `test_layers.py`
-fails when a new test file does not import it first.
+Uncommitted changes are copied too. A real `nvidia-smi` is replaced by
+one that finds no driver: some thirty tests end up asking for the GPU,
+and while its driver hangs each would leave a process nothing can end.
+Other programs on PATH are not hidden. `test_layers.py` fails when a new
+test file does not import `hermetic` first.
 
 To run one file, or one test, name it from the scripts folder:
 

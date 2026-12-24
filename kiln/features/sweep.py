@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 
+from kiln.core import probes
 from kiln.core.tools import DASH, RULE, Stop, call, captured, name, paths, say
 
 QWEN = "models/Qwen3.8-27B-%s.gguf"
@@ -164,10 +165,10 @@ def bench(win, check):
     # This machine's own: users paste the report into hardware issues.
     rep.put(" Host: %s %s" % (platform.system(), platform.machine()))
     if shutil.which("nvidia-smi"):
-        out = captured(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
+        out = probes._run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
         # With its driver down nvidia-smi prints an error here instead. A
         # card with no memory of its own says [N/A].
-        gpu = re.search(r"^.+, *(\d+ MiB|\[.+\])(?=\s*$)", out.decode(errors="replace"), re.M)
+        gpu = re.search(r"^.+, *(\d+ MiB|\[.+\])(?=\s*$)", out or "", re.M)
         rep.put(" GPU: " + (gpu.group(0).strip() if gpu else "nvidia-smi did not answer"))
     if win:
         out = captured([r"llama-bin\llama-server.exe", "--version"], stderr=subprocess.STDOUT)

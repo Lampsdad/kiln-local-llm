@@ -62,6 +62,7 @@ from kiln.core import hardware  # noqa: E402
 from kiln.core import inventory  # noqa: E402
 from kiln.core import links  # noqa: E402
 from kiln.core import plan  # noqa: E402
+from kiln.core import probes  # noqa: E402
 from kiln.core import server  # noqa: E402
 from kiln.core.paths import ENTRY, ROOT  # noqa: E402
 
@@ -133,9 +134,7 @@ def quiet():
 
 def run(argv, timeout=20):
     try:
-        return subprocess.run(argv, stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True,
-                              errors="replace", timeout=timeout, **quiet())
+        return probes.ask(argv, timeout, **quiet())
     except (OSError, subprocess.SubprocessError):
         return None
 

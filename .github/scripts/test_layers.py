@@ -28,6 +28,8 @@ import hermetic  # noqa: F401  (first: moves this to a private copy)
 import ast
 import os
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -417,6 +419,14 @@ class TestsRunInACopy(unittest.TestCase):
                 first = next(n for n in tree.body
                              if isinstance(n, (ast.Import, ast.ImportFrom)))
                 self.assertEqual([a.name for a in first.names], ["hermetic"])
+
+    def test_the_real_nvidia_smi_is_out_of_reach(self):
+        # Beside the copy (hermetic.hide_nvidia_smi), or none at all.
+        found = shutil.which("nvidia-smi")
+        if found:
+            self.assertEqual(os.path.dirname(os.path.realpath(found)),
+                             os.path.join(os.path.dirname(os.path.realpath(ROOT)), "bin"))
+            self.assertEqual(subprocess.call([found]), 9)
 
 
 class WalkerSeesViolations(unittest.TestCase):

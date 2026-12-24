@@ -6,8 +6,11 @@ result, so no test can reach your .kiln/, api_key.txt, models or
 llama-bin, or the Cursor, OpenCode and pi settings in your home. A test
 of `kiln disable cursor` once undid the real one.
 
-It hides files and settings only. A program on PATH, such as nvidia-smi,
-is still found: a test that needs it missing hides it itself.
+It also puts a stand-in ahead of a real nvidia-smi, one that finds no
+driver. Some thirty of a run's tests end up asking for the GPU, and while
+its driver hung each left a process behind that nothing could end. Other
+programs on PATH are still found: a test that needs one missing hides it
+itself.
 """
 import os
 import shutil
@@ -52,10 +55,29 @@ def private_env(home):
                          "Windows", "PowerShell", "ModuleAnalysisCache")
     if os.path.isfile(cache):
         env["PSMODULEANALYSISCACHEPATH"] = cache
+    # The Microsoft Store's Python looks for itself under USERPROFILE, and
+    # this home does not have it. So the python.exe that kiln.bat finds is
+    # the one running the tests, as it is on the CI runners.
+    if os.name == "nt":
+        env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
     # A Textual from `pip install --user` is found through the real home.
     if site.ENABLE_USER_SITE:
         env.setdefault("PYTHONUSERBASE", site.getuserbase())
     return env
+
+
+def hide_nvidia_smi(bin_dir, env):
+    """Put a stand-in ahead of a real nvidia-smi on env's PATH. Without a
+    real one there is nothing to hide, and kiln is to find none."""
+    if not shutil.which("nvidia-smi"):
+        return
+    os.makedirs(bin_dir)
+    name, text = (("nvidia-smi.bat", "@exit /b 9\r\n") if os.name == "nt" else
+                  ("nvidia-smi", "#!/bin/sh\nexit 9\n"))
+    with open(os.path.join(bin_dir, name), "w", newline="") as fh:
+        fh.write(text)
+    os.chmod(fh.name, 0o755)
+    env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
 
 
 def command(copy):
@@ -113,6 +135,7 @@ def enter():
         copy, home = os.path.join(tmp, "kiln"), os.path.join(tmp, "home")
         argv = command(copy)
         env = dict(private_env(home), **{MARK: copy})
+        hide_nvidia_smi(os.path.join(tmp, "bin"), env)
         # As Windows has them: PowerShell looks for these two folders.
         os.makedirs(env["APPDATA"])
         os.makedirs(env["LOCALAPPDATA"])
