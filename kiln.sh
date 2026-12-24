@@ -34,6 +34,10 @@
 #  scripts stay the single source of truth.
 # ============================================================
 set -uo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
+# Where kiln was typed: a relative --config or --db is meant from there.
+export KILN_CWD="$PWD"
 
 # A ~/.local/bin/kiln symlink has to resolve to this checkout, not
 # to ~/.local/bin. macOS readlink has no -f on older releases, so
@@ -148,6 +152,23 @@ is_variant() {
         base|ablit|9b|4b) return 0 ;;
     esac
     [ -n "$PY" ] && "$PY" "$ROOT/kiln/__main__.py" hardware --variant "$1" >/dev/null 2>&1
+}
+
+# A name of VARIANTS that is_variant refused is a real one, and what is
+# missing is Python.
+need_py_for() {
+    case ", $VARIANTS," in *", $1,"*) need_py "for $1." ;; esac
+}
+
+# make_key ARGS: api_key.txt, if there is none yet. Not when ARGS ask for
+# help, which changes nothing.
+make_key() {
+    local a
+    for a in "$@"; do
+        case "$a" in -h|--help) return 0 ;; esac
+    done
+    # shellcheck source=scripts/unix/lib_api_key.sh
+    . "$UNIX/lib_api_key.sh"
 }
 
 # ---- status board ------------------------------------------
@@ -348,7 +369,7 @@ case "$VERB" in
             exit 1
         fi ;;
     key)
-        if [ "${3:-}" = --help ]; then verb_help key; exit 0; fi ;;
+        case "${3:-}" in -h|--help) verb_help key; exit 0 ;; esac ;;
 esac
 
 case "$CMD" in
@@ -376,6 +397,7 @@ case "$CMD" in
                         echo "kiln: kiln get takes one variant, and got '$WANT' and '$a'" >&2
                         exit 1
                     else
+                        need_py_for "$a"
                         echo "kiln: unknown variant '$a' (use $VARIANTS or both)" >&2
                         exit 1
                     fi
@@ -387,12 +409,11 @@ case "$CMD" in
             both)
                 # Stock first: it brings down the MTP head and the
                 # vision projector, which the abliterated run then
-                # finds present and skips.
-                if [ -n "$PREVIEW" ]; then
-                    VARIANT=base exec "$UNIX/download.sh" --dry-run both
-                fi
-                VARIANT=base  "$UNIX/download.sh" ${GET_FLAGS[@]+"${GET_FLAGS[@]}"} || exit $?
-                VARIANT=ablit exec "$UNIX/download.sh" ${GET_FLAGS[@]+"${GET_FLAGS[@]}"}
+                # finds present and skips. download.py does the two in
+                # one run, so it can say before the first that there is
+                # no room for both.
+                if [ -n "$PREVIEW" ]; then GET_FLAGS=(--dry-run); fi
+                VARIANT=base exec "$UNIX/download.sh" ${GET_FLAGS[@]+"${GET_FLAGS[@]}"} both
                 ;;
             "") exec "$UNIX/download.sh" ${GET_FLAGS[@]+"${GET_FLAGS[@]}"} ;;
             *)  exec env VARIANT="$WANT" "$UNIX/download.sh" ${GET_FLAGS[@]+"${GET_FLAGS[@]}"} ;;
@@ -400,15 +421,18 @@ case "$CMD" in
         ;;
     start)
         # Either order, as start.bat takes them: start ablit --no-mtp.
-        # The first variant wins, as it does there.
         shift
         WANT=""
         for a in "$@"; do
             if [ "$a" = --no-mtp ]; then
                 export KILN_NO_MTP=1
+            elif [ -z "$WANT" ] && is_variant "$a"; then
+                WANT="$a"
             elif is_variant "$a"; then
-                [ -n "$WANT" ] || WANT="$a"
+                echo "kiln: kiln start takes one model, and got '$WANT' and '$a'" >&2
+                exit 1
             else
+                need_py_for "$a"
                 echo "kiln: unknown start option '$a' (use $VARIANTS or --no-mtp)" >&2
                 exit 1
             fi
@@ -454,9 +478,12 @@ case "$CMD" in
         case "$ARG" in
             set)
                 # Your own key in place of the generated one, as kiln.bat does.
-                # llama-server compares it verbatim, so any single line will do.
                 # An empty value is no key at all, and a line break is cut off
                 # when the file is read back, so neither is accepted.
+                if [ $# -gt 3 ]; then
+                    echo 'kiln: kiln key set takes one key. Put quotes around one with spaces: kiln key set "KEY"' >&2
+                    exit 1
+                fi
                 VALUE="${3:-}"
                 case "$VALUE" in
                     "")
@@ -468,6 +495,14 @@ case "$CMD" in
                         exit 1
                         ;;
                 esac
+                # llama-server compares it byte for byte, while HTTP clients,
+                # kiln's own among them, drop a space at either end and send
+                # an accented letter in an encoding of their own.
+                case "$VALUE" in [[:blank:]]*|*[[:blank:]]) VALUE="" ;; esac
+                if [ -z "$VALUE" ] || [ -n "$(printf '%s' "$VALUE" | LC_ALL=C tr -d '\011\040-\176')" ]; then
+                    echo "kiln: a key has to be plain ASCII letters, digits and signs, with no space at either end" >&2
+                    exit 1
+                fi
                 # Written to a new file and renamed over the old one: writing
                 # into an existing file keeps its mode, which may be
                 # world-readable, and the new key would show through until a
@@ -491,6 +526,9 @@ case "$CMD" in
                 echo "   $API_KEY"
                 echo
                 echo " Stored in api_key.txt, readable only by you."
+                if [ "$ARG" = rotate ]; then
+                    echo " Update it in Cursor, then restart the server to load it."
+                fi
                 echo
                 ;;
             *)
@@ -509,10 +547,9 @@ case "$CMD" in
     cursor)
         need_py "to edit Cursor's settings."
         need_feature cursor
-        # The key to paste into Cursor has to exist first.
-        # shellcheck source=scripts/unix/lib_api_key.sh
-        . "$UNIX/lib_api_key.sh"
         shift
+        # The key to paste into Cursor has to exist first.
+        make_key "$@"
         exec "$PY" "$ROOT/kiln/__main__.py" cursor "$@"
         ;;
     opencode)
@@ -520,9 +557,8 @@ case "$CMD" in
         need_feature opencode
         # The config references api_key.txt rather than copying it,
         # and OpenCode will not start if that file is missing.
-        # shellcheck source=scripts/unix/lib_api_key.sh
-        . "$UNIX/lib_api_key.sh"
         shift
+        make_key "$@"
         exec "$PY" "$ROOT/kiln/__main__.py" opencode "$@"
         ;;
     pi)
@@ -530,9 +566,8 @@ case "$CMD" in
         need_feature pi
         # pi reads api_key.txt on its first request to the server, so
         # make sure there is one to read.
-        # shellcheck source=scripts/unix/lib_api_key.sh
-        . "$UNIX/lib_api_key.sh"
         shift
+        make_key "$@"
         exec "$PY" "$ROOT/kiln/__main__.py" pi_agent "$@"
         ;;
     switch)
@@ -580,6 +615,8 @@ case "$CMD" in
         need_py "to switch features."
         [ "$CMD ${2:-}" = "disable tunnel" ] || exec "$PY" "$ROOT/kiln/__main__.py" "$@"
         "$PY" "$ROOT/kiln/__main__.py" "$@" || exit
+        # disable tunnel --help has turned nothing off.
+        [ $# -eq 2 ] || exit 0
         # Off means no public URL from here on, so a tunnel that is up
         # goes now, and Cursor with it (the stop hooks), as on kiln stop.
         # shellcheck source=scripts/unix/lib_tunnel.sh

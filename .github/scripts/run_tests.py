@@ -3,6 +3,7 @@
 
 Use -j to overlap independent suites. A failure never cancels the rest.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import argparse
 import concurrent.futures
 import glob
@@ -106,8 +107,8 @@ def batches(modules, jobs):
         parts = {"test_judge": 4, "test_tui": 7, "test_selfupdate": 3,
                  "test_windows_cli": 5}
     else:
-        parts = {"test_tui": 7, "test_server": 5, "test_tunnel": 2,
-                 "test_selfupdate": 2}
+        parts = {"test_tui": 7, "test_server": 5, "test_story_b": 4,
+                 "test_story_a": 2, "test_tunnel": 2, "test_selfupdate": 2}
     if jobs > 1:
         priority = {name: i for i, name in enumerate(parts)}
         modules.sort(key=lambda m: priority.get(m, len(parts)))

@@ -1,4 +1,5 @@
 """Changing the worker count must never lose a test or run it twice."""
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import unittest
 from unittest import mock
 

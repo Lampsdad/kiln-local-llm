@@ -11,6 +11,7 @@ another service on the port for llama-server.
 Hermetic: every path it touches is under a temporary directory, the GPU
 probe is stubbed, and the port it probes is one nothing listens on.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -274,6 +275,38 @@ class WriteTest(Base):
         with open(self.cfg + ".kiln.bak", encoding="utf-8") as fh:
             self.assertEqual(fh.read(), original)
         self.assertFalse(os.path.exists(self.cfg + ".kiln.tmp"))
+
+    def test_comments_written_after_the_first_backup_are_kept_too(self):
+        first = '{"model": "a/b"} // first\n'
+        self.write_cfg(first)
+        self.run_cli()
+        self.run_cli("--remove")
+        kept = []
+        for text in ('{"model": "a/c"} // second\n',
+                     '{"model": "a/d"} // third\n'):
+            self.write_cfg(text)
+            for _ in range(2):
+                self.run_cli()
+                self.run_cli("--remove")
+            kept.append(text)
+        texts = []
+        for name in (".kiln.bak", ".kiln.bak2", ".kiln.bak3"):
+            with open(self.cfg + name, encoding="utf-8") as fh:
+                texts.append(fh.read())
+        self.assertEqual(texts, [first] + kept)
+        # Nothing is lost by rewriting plain JSON, so no more copies.
+        self.write_cfg('{"model":"a/e"}')
+        self.run_cli()
+        self.assertFalse(os.path.exists(self.cfg + ".kiln.bak4"))
+
+    def test_half_an_emoji_goes_back_as_it_was_escaped(self):
+        text = '{"zz": "\\ud83d", "provider": {}}'
+        self.write_cfg(text)
+        code, _, err = self.run_cli()
+        self.assertEqual(code, 0, err)
+        doc = json.loads(self.read_cfg())
+        self.assertEqual(doc["zz"], json.loads(text)["zz"])
+        self.assertIn("kiln", doc["provider"])
 
     @unittest.skipIf(os.name == "nt", "no POSIX modes on Windows")
     def test_backup_keeps_the_files_mode(self):
@@ -576,6 +609,34 @@ class ContextTest(Base):
         plan.planned_ctx = self.saved_plan
         super().tearDown()
 
+    def test_a_relative_path_is_from_the_folder_kiln_was_typed_in(self):
+        there = os.path.abspath(os.path.join(os.sep, "some", "project"))
+        with mock.patch.dict(os.environ, KILN_CWD=there):
+            self.assertEqual(util.from_caller("rel.json"), os.path.join(there, "rel.json"))
+            full = os.path.abspath("full.json")
+            self.assertEqual(util.from_caller(full), full)
+            self.assertEqual(util.from_caller("~"), os.path.abspath(os.path.expanduser("~")))
+            del os.environ["KILN_CWD"]
+            self.assertEqual(util.from_caller("rel.json"), os.path.abspath("rel.json"))
+
+    def test_a_relative_config_is_the_callers_file(self):
+        from kiln.features import opencode, pi_agent
+        there = os.path.abspath(os.path.join(os.sep, "some", "project"))
+        with mock.patch.dict(os.environ, KILN_CWD=there):
+            want = os.path.join(there, "rel.json")
+            self.assertEqual(opencode.config_paths("rel.json"), [want])
+            self.assertEqual(pi_agent.config_path("rel.json"), want)
+
+    def test_a_guessed_window_blames_what_is_missing(self):
+        os.remove(os.path.join(plan.MODELS_DIR, "Qwen3.8-27B-UD-Q5_K_XL.gguf"))
+        for vram, says in ((32607, "There is no window to size yet"),
+                           (0, "Could not read the GPU")):
+            notes = []
+            with self.subTest(vram=vram), mock.patch.object(
+                    plan.hardware, "detect_gpu", lambda: (vram, "", "")):
+                self.assertEqual(plan.local_models(None, notes)[0]["ctx"], plan.FALLBACK_CTX)
+                self.assertIn(says + ", so context is set to 32K.", notes[-1])
+
     def ctx_for(self, live_ctx):
         live = {"auth": True, "alias": "qwen3.8-27b", "ctx": live_ctx,
                 "vision": False}
@@ -767,8 +828,8 @@ class DisplacedModelTest(Base):
     def test_kiln_start_then_remove_gives_it_back(self):
         self.write_cfg(json.dumps({"model": "other/foo", "provider": {
             "other": {}, "kiln": {"options": {}}}}))
-        with mock.patch.object(opencode, "config_path",
-                               lambda override, side=None: self.cfg):
+        with mock.patch.object(opencode, "config_paths",
+                               lambda override, side=None: [self.cfg]):
             self.assertEqual(opencode.follow(
                 platform.here(), "http://127.0.0.1:9/v1", LOCAL,
                 "qwen3.8-27b", []), self.cfg)
@@ -779,8 +840,8 @@ class DisplacedModelTest(Base):
     def test_a_start_on_another_model_keeps_the_first_default(self):
         self.write_cfg(self.ORIGINAL % "")
         self.connect()
-        with mock.patch.object(opencode, "config_path",
-                               lambda override, side=None: self.cfg):
+        with mock.patch.object(opencode, "config_paths",
+                               lambda override, side=None: [self.cfg]):
             opencode.follow(platform.here(), "http://127.0.0.1:9/v1", LOCAL,
                             "qwen3.8-9b", [])
         self.assertEqual(self.model(), "kiln/qwen3.8-9b")
@@ -874,6 +935,70 @@ class FollowTest(Base):
         self.assertEqual(kiln["models"]["qwen3.8-27b"]["limit"]["context"],
                          163840)
         self.assertEqual(sorted(kiln["models"]), ["qwen3.8-27b", "qwen3.8-9b"])
+
+
+class SeveralConfigsTest(Base):
+    """OpenCode lays opencode.jsonc over opencode.json over config.json."""
+
+    def setUp(self):
+        super().setUp()
+        xdg = os.path.join(self.dir, "xdg")
+        p = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg})
+        p.start()
+        self.addCleanup(p.stop)
+        self.folder = os.path.join(xdg, "opencode")
+        os.makedirs(self.folder)
+
+    def put(self, name, doc):
+        with open(os.path.join(self.folder, name), "w") as fh:
+            json.dump(doc, fh)
+
+    def get(self, name):
+        with open(os.path.join(self.folder, name), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def connect(self):
+        out = io.StringIO()
+        with serve(FakeLlama) as url, contextlib.redirect_stdout(out):
+            self.assertEqual(opencode.main(["--url", url]), 0)
+        return out.getvalue()
+
+    def test_a_list_in_another_file_hides_kiln_too(self):
+        for mine in ({"enabled_providers": ["anthropic"]},
+                     {"disabled_providers": ["kiln"]}):
+            with self.subTest(mine):
+                self.put("opencode.jsonc", {"theme": "x"})
+                self.put("opencode.json", dict(mine, model="anthropic/x"))
+                out = self.connect()
+                self.assertIn(list(mine)[0], out)
+                self.assertNotIn("It starts on kiln/", out)
+                self.assertNotIn("model", self.get("opencode.jsonc"))
+                row = opencode.diagnose({"port": 1, "alias": ""})
+                self.assertEqual(row[1], "Provider hidden")
+
+    def test_the_file_that_ranks_higher_has_the_say(self):
+        self.put("opencode.jsonc", {"enabled_providers": ["kiln"]})
+        self.put("opencode.json", {"enabled_providers": ["anthropic"]})
+        self.assertIn("It starts on kiln/", self.connect())
+
+    def test_a_config_that_comes_later_does_not_end_the_following(self):
+        self.put("opencode.json", {"model": "anthropic/x"})
+        self.connect()
+        self.put("opencode.jsonc", {"theme": "x"})
+        path = opencode.follow(platform.here(), "http://127.0.0.1:9/v1",
+                               LOCAL, "qwen3.8-9b", [])
+        self.assertEqual(path, os.path.join(self.folder, "opencode.json"))
+        self.assertEqual(self.get("opencode.json")["model"],
+                         "kiln/qwen3.8-9b")
+        self.assertEqual(self.get("opencode.jsonc"), {"theme": "x"})
+        row = opencode.board_row({})
+        self.assertEqual((row["wired"], row["starts_on"]),
+                         (True, "kiln/qwen3.8-9b"))
+        with mock.patch.object(client_config.shutil, "which",
+                               lambda name: "/x/" + name):
+            self.assertIsNone(opencode.next_hint({"front": "sh"}))
+            self.assertNotEqual(opencode.diagnose(
+                {"port": 1, "alias": ""})[1], "No kiln provider")
 
 
 def fake_windows(root):

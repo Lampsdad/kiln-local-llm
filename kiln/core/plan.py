@@ -148,9 +148,11 @@ def local_models(live, notes, exact=False):
                        "vision": live.get("vision", False), "effort": False})
 
     if guessed:
-        notes.append("Could not read the GPU, so context is set to %dK. Start"
+        # With a GPU it is the model that is missing, or too large for it.
+        notes.append("%s, so context is set to %dK. Start"
                      " the server and re-run this to use the real window."
-                     % (FALLBACK_CTX // 1024))
+                     % ("There is no window to size yet" if vram else
+                        "Could not read the GPU", FALLBACK_CTX // 1024))
     return models
 
 

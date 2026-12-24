@@ -6,6 +6,7 @@ Windows every line cmd echoed ends in a space and CRLF. The checks made
 before the server is stopped say what is missing in each platform's
 words.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import os
@@ -145,6 +146,117 @@ class Bench(Sandbox):
         self.assertNotIn(b"quality.bat", text)
         self.assertIn(b"kiln quality", text)
         self.assertIn(b"kiln start base --no-mtp", text)
+
+
+    def test_an_nvidia_smi_that_fails_is_not_the_gpus_name(self):
+        self.platform_dir(False)
+        self.weights(False, "UD-IQ4_XS")
+        said = b"""NVIDIA-SMI has failed because it couldn't communicate with
+the NVIDIA driver. Make sure that the driver is installed, and running.
+"""
+        for out, want in ((said, "nvidia-smi did not answer"), (b"", "nvidia-smi did not answer"),
+                          (b"NVIDIA RTX 6000 Ada, 49140 MiB\n", "NVIDIA RTX 6000 Ada, 49140 MiB"),
+                          (b"NVIDIA GB10, [N/A]\n", "NVIDIA GB10, [N/A]")):
+            with self.subTest(want), mock.patch.object(
+                    sweep, "captured", lambda cmd, out=out, **kw:
+                    out if cmd[0] == "nvidia-smi" else b""), \
+                    mock.patch.object(sweep, "call", lambda cmd, **kw: 0), \
+                    mock.patch.object(sweep.shutil, "which", lambda tool: "nvidia-smi"):
+                rc, said_out = self.quiet(sweep.bench, False, False)
+                self.assertEqual(rc, 0, said_out)
+                with open("benchmark_results.txt") as fh:
+                    text = fh.read()
+                self.assertIn(" GPU: %s\n" % want, text)
+                self.assertNotIn("has failed", text)
+
+
+class Quality(Sandbox):
+    """kiln quality on the Unix paths, with every command it runs faked."""
+    BASE = "models/kld-base-qwen3.8.dat"
+    CORPUS = "models/wikitext-2-raw/wiki.test.raw"
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        make("llama-bin/llama-perplexity", 0o755)
+        make(sweep.QWEN % "Q8_0")
+        self.runs = []
+
+    def corpus(self):
+        os.makedirs(os.path.dirname(self.CORPUS), exist_ok=True)
+        with open(self.CORPUS, "w") as fh:
+            fh.write("text")
+
+    def run_quality(self, call):
+        def recorded(cmd, **kw):
+            self.runs.append(cmd)
+            return call(cmd)
+        with mock.patch.object(sweep, "call", recorded):
+            return self.quiet(sweep.quality, False, False)
+
+    def test_the_download_has_a_folder_of_its_own(self):
+        # Another user can put a link, or a zip of theirs, at a name in
+        # /tmp they know beforehand.
+        seen = []
+
+        def call(cmd):
+            if cmd[0] == "curl":
+                archive = cmd[cmd.index("-o") + 1]
+                folder = os.path.dirname(archive)
+                seen.append(archive)
+                self.assertNotEqual(os.path.realpath(folder),
+                                    os.path.realpath(tempfile.gettempdir()))
+                if os.name != "nt":
+                    self.assertEqual(os.stat(folder).st_mode & 0o077, 0)
+            if cmd[0] == "unzip":
+                self.assertIn(seen[-1], cmd)
+                self.corpus()
+            if cmd[0].endswith("perplexity"):
+                return 1
+            return 0
+        self.run_quality(call)
+        os.remove(self.CORPUS)
+        self.run_quality(call)
+        self.assertEqual(len(set(seen)), 2, seen)
+        for archive in seen:
+            self.assertFalse(os.path.exists(os.path.dirname(archive)))
+
+    def test_a_download_that_fails_ends_it(self):
+        rc, _ = self.run_quality(lambda cmd: 22 if cmd[0] == "curl" else 0)
+        self.assertEqual(rc, 22)
+        self.assertEqual([c[0] for c in self.runs], ["curl"])
+
+    def test_a_reference_pass_cut_short_is_not_reused(self):
+        self.corpus()
+        ends = []
+
+        def call(cmd):
+            with open(cmd[cmd.index("--kl-divergence-base") + 1], "w") as fh:
+                fh.write("part of it")
+            end = ends.pop(0)
+            if end is KeyboardInterrupt:
+                raise end
+            return end
+        for end in (1, KeyboardInterrupt):
+            with self.subTest(end):
+                ends[:] = [end]
+                if end == 1:
+                    self.assertEqual(self.run_quality(call)[0], 1)
+                else:
+                    self.assertRaises(end, self.run_quality, call)
+                self.assertEqual([f for f in os.listdir("models") if "kld" in f], [])
+        ends[:] = [0]
+        rc, out = self.run_quality(call)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Generating reference logits", out)
+        self.assertEqual([f for f in os.listdir("models") if "kld" in f],
+                         [os.path.basename(self.BASE)])
+        # A whole one is, and is what a quant is scored against.
+        make(sweep.QWEN % "UD-IQ4_XS")
+        ends[:] = [0]
+        rc, out = self.run_quality(call)
+        self.assertIn("already present", out)
+        self.assertIn(self.BASE, self.runs[-1])
+        self.assertIn("--kl-divergence", self.runs[-1])
 
 
 if __name__ == "__main__":

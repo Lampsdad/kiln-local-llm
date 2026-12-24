@@ -24,6 +24,14 @@ def read_json(path):
     return doc if isinstance(doc, dict) else {}
 
 
+def from_caller(path):
+    """path in full, ~ expanded, with a relative one taken from the folder
+    kiln was typed in (KILN_CWD): kiln.sh and kiln.bat move to the
+    checkout before Python starts."""
+    return os.path.abspath(os.path.join(os.environ.get("KILN_CWD") or os.curdir,
+                                        os.path.expanduser(path)))
+
+
 def background():
     """Popen arguments for a process that outlives this one and the window
     it runs in, and that its Ctrl+C does not reach."""

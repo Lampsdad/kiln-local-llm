@@ -9,6 +9,8 @@
 # The switches count here as they do for kiln start: with the tunnel
 # turned off none is opened, and with Cursor turned off it is left alone.
 set -euo pipefail
+# An exported CDPATH makes cd print where it went, into the paths below.
+unset CDPATH
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -21,6 +23,8 @@ if ! kiln_feature_on tunnel; then
     exit 0
 fi
 LOG="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/qwen-cursor-tunnel.log"
+# macOS has no such folder, nor has a session without logind.
+[ -d "${LOG%/*}" ] || LOG="$ROOT/cloudflared-cursor.log"
 # Fedora setup drops cloudflared in /usr/local/bin; the WSL/Debian
 # installer uses ~/.local/bin. Prefer PATH, then those two locations.
 CF_BIN="$(command -v cloudflared 2>/dev/null || true)"
@@ -69,9 +73,11 @@ for _ in $(seq 1 60); do
         wait "$pid"
         exit $?
     fi
-    # Not api.: cloudflared names that when it could not reach it.
+    # Not api.: cloudflared names that when it could not reach it. The
+    # first: it also logs each request that fails, with the address a
+    # stranger asked for.
     url="$(grep -Eo 'https://[-a-z0-9]+\.trycloudflare\.com' "$LOG" |
-           grep -v '^https://api\.' | tail -n 1 || true)"
+           grep -v '^https://api\.' | head -n 1 || true)"
     if [ -n "$url" ]; then
         if kiln_feature_on cursor && [ ! -f "$ROOT/.kiln/cursor.json" ]; then
             echo "Run \`kiln cursor\` once to have Cursor follow this tunnel." >&2

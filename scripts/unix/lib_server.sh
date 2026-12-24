@@ -96,6 +96,9 @@ kiln_was_stopped() {
 }
 
 kiln_wait_healthy() {
+    local quoted
+    # A " or \ in the key would end or change the quoted value below.
+    quoted="$(printf '%s' "$API_KEY" | sed 's/[\\"]/\\&/g')"
     # The key goes to curl through a config on stdin rather than -H:
     # argv is world-readable in /proc, to every user of a shared machine
     # such as a cluster node. printf is a shell builtin, so the key never
@@ -103,7 +106,7 @@ kiln_wait_healthy() {
     # Each try is capped, so a connection that hangs costs one try, not
     # the wait. The wait itself has no deadline: a cold load from a slow
     # disk can take minutes, and it ends when the server dies.
-    until printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" \
+    until printf 'header = "Authorization: Bearer %s"\n' "$quoted" \
             | curl -sf --noproxy '*' --connect-timeout 1 --max-time 2 -K - \
                 "http://localhost:$1/health" >/dev/null 2>&1; do
         # Every half second, so the start carries on within moments of

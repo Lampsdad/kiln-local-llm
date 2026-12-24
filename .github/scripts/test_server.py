@@ -20,6 +20,7 @@ Hermetic: the "llama-server" processes are shell scripts by that name,
 on a random high port, so a real server on this machine is never
 matched. The MTP probe runs against a fake binary with a large help text.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import random
 import re
@@ -319,6 +320,12 @@ class Readiness(Sandbox):
         self.assertGreater(took, 1.5)
         self.assertLess(took, 10)
 
+    def test_a_key_with_quotes_and_backslashes_is_sent_as_it_is(self):
+        key = 'a"b\\c "d" \\\\ $x'
+        self.KEY = key
+        r, _ = self.wait(self.stub("server", 0, key=key).pid)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_the_key_stays_off_curls_command_line(self):
         # argv is world-readable in /proc: the key goes to curl on stdin.
         with open(LIB, encoding="utf-8") as fh:
@@ -519,7 +526,8 @@ class StartScripts(unittest.TestCase):
                 traps = [i for i, line in enumerate(lines) if line.startswith("trap ")]
                 launch = lines.index('"$BINARY" \\')
                 poll = next(i for i, line in enumerate(lines) if "kiln_wait_healthy" in line)
-                self.assertEqual(len(traps), 1)
+                self.assertEqual(len(traps), 2)
+                self.assertIn("trap 'trap \"\" HUP;", lines[traps[1]])
                 # Single quotes, so the PIDs are read when Ctrl+C arrives.
                 self.assertEqual(lines[traps[0]],
                                  "trap 'kiln_shutdown \"$SERVER_PID\" \"$CF_PID\" \"$PORT\"' INT TERM")
@@ -765,13 +773,13 @@ class RealStart(Sandbox):
         except FileNotFoundError:
             return None
 
-    def start(self, name, until="Press Ctrl+C"):
+    def start(self, name, until="Press Ctrl+C", plat="linux", **more):
         env = {k: v for k, v in os.environ.items() if not k.startswith("KILN_")}
-        env.update(HOME=self.tmp, PATH=os.path.join(self.root, "bin") + ":" + env["PATH"])
+        env.update(HOME=self.tmp, PATH=os.path.join(self.root, "bin") + ":" + env["PATH"], **more)
         out = os.path.join(self.root, name + ".out")
         with open(out, "w") as fh:
             self.procs[name] = subprocess.Popen(
-                ["bash", os.path.join(self.root, "scripts", "unix", "start.sh"), "linux"],
+                ["bash", os.path.join(self.root, "scripts", "unix", "start.sh"), plat],
                 cwd=self.root, env=env, stdin=subprocess.DEVNULL, stdout=fh,
                 stderr=subprocess.STDOUT, start_new_session=True)
         for _ in range(300):
@@ -897,6 +905,85 @@ class RealStart(Sandbox):
         time.sleep(0.3)
         self.assertIsNone(cf.poll())
 
+    def test_a_closed_terminal_shuts_down_as_ctrl_c_does(self):
+        self.start("a")
+        # The terminal's own, to everything in it, and the shell's.
+        os.killpg(self.procs["a"].pid, signal.SIGHUP)
+        time.sleep(0.05)
+        os.killpg(self.procs["a"].pid, signal.SIGHUP)
+        self.assertEqual(self.ended("a")[0], 0)
+        self.assertEqual(self.tunnels(), [])
+        self.assertIsNone(self.read("cloudflared.url"))
+        self.assertTrue(self.read("hooks").endswith("\nstop\n"))
+
+    def stop(self):
+        r = subprocess.run(["bash", "-c", '. scripts/unix/lib_server.sh; '
+                            'kiln_stop_server %d' % self.port], cwd=self.root,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_stop_on_record_is_not_the_new_servers(self):
+        # Process numbers start again with WSL or a container. The next
+        # ones handed out are close to this one, or past the wrap.
+        near = [*range(2, 5000), *range(os.getpid(), os.getpid() + 100000)]
+        self.write(".kiln/stopped-servers", "\n".join(map(str, near)) + "\n")
+        self.start("a")
+        self.assertIsNone(self.read(".kiln/stopped-servers"))
+
+    def test_a_stop_while_loading_is_not_a_crash(self):
+        self.write("loading", "")
+        late = threading.Thread(target=self.start, args=("a",), daemon=True)
+        late.start()
+        for _ in range(200):
+            if self.read("launched") is not None:
+                break
+            time.sleep(0.1)
+        self.stop()
+        code, out = self.ended("a")
+        late.join(10)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Stopped while loading.", out)
+        self.assertNotIn("exited unexpectedly", out)
+
+    def test_a_refused_tunnel_is_not_called_public(self):
+        self.cloudflared("echo '%s'; exit 1" % UNREACHABLE.strip())
+        for plat in ("fedora", "mac"):
+            with self.subTest(plat):
+                out = self.start(plat, plat=plat)
+                self.assertIn("could not reach Cloudflare", out)
+                self.assertIn("   fake\n", out)
+                self.assertNotIn("tunnel URL is public", out)
+                self.assertNotIn("on each new tunnel", out)
+                self.stop()
+                self.ended(plat)
+
+    def test_missing_weights_name_the_quant_that_was_asked_for(self):
+        os.remove(os.path.join(self.root, "models", "fake.gguf"))
+        self.assertIn("Run: VARIANT=fake QUANT=Q8_0 ./kiln.sh get",
+                      self.start("a", QUANT="Q8_0"))
+        self.assertIn("Run: VARIANT=fake ./kiln.sh get", self.start("b"))
+
+    def test_a_benchmark_closes_the_tunnel_of_the_server_it_stops(self):
+        self.write("kiln/__main__.py", "import sys\n"
+                   "with open('hooks', 'a') as fh:\n"
+                   "    print(*sys.argv[1:], file=fh)\n")
+        with open(os.path.join(self.root, "scripts", "unix", "sweep.sh")) as fh:
+            text = fh.read()
+        self.write("scripts/unix/sweep.sh", text.replace(" 8080", " %d" % self.port))
+        self.spawn("server", os.path.join(self.root, "llama-bin", "llama-server"),
+                   "--port", str(self.port))
+        self.spawn("tunnel", os.path.join(self.root, "bin", "cloudflared"),
+                   "tunnel", "--url", "http://127.0.0.1:%d" % self.port)
+        self.write(".kiln/tunnel.pid", "%d\n" % self.procs["tunnel"].pid)
+        time.sleep(0.5)
+        self.assertEqual(len(self.tunnels()), 1)
+        r = subprocess.run(["bash", os.path.join(self.root, "scripts", "unix", "sweep.sh"),
+                            "bench"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.alive(), [])
+        self.assertEqual(self.read("hooks").splitlines(),
+                         ["sweep bench unix check", "hooks stop", "sweep bench unix"])
+
     def test_a_stop_is_not_a_crash(self):
         self.start("a")
         r = subprocess.run(["bash", "-c", '. scripts/unix/lib_server.sh; '
@@ -994,11 +1081,12 @@ class FrontDoor(Sandbox):
         # `kiln stop --help` once stopped the server.
         for verb in ("stop", "status", "setup", "update", "hardware", "bench",
                      "quality", "clean", "start", "rm", "default", "slots", "path",
-                     "key", "key rotate"):
-            with self.subTest(verb):
-                r = self.kiln(*verb.split() + ["--help"])
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertRegex(r.stdout, r"(?s)Usage:\n   %s\b" % verb.split()[0])
+                     "key", "key rotate", "key set"):
+            for ask in ("--help", "-h"):
+                with self.subTest(verb=verb, ask=ask):
+                    r = self.kiln(*verb.split() + [ask])
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertRegex(r.stdout, r"(?s)Usage:\n   %s\b" % verb.split()[0])
         for args in ("stop now", "status x", "setup x", "update --yes", "hardware x",
                      "bench foo", "quality foo", "clean foo"):
             with self.subTest(args):
@@ -1013,10 +1101,68 @@ class FrontDoor(Sandbox):
         self.assertEqual(self.ran(), ["stop server %d" % self.port,
                                       "stop tunnel %d" % self.port, "hooks stop"])
 
+    def test_a_clients_help_makes_no_key(self):
+        os.remove(os.path.join(self.root, "api_key.txt"))
+        for verb in ("cursor", "opencode", "pi"):
+            for args in (["--help"], ["--print", "-h"]):
+                with self.subTest(verb=verb, args=args):
+                    r = self.kiln(verb, *args)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertIn("usage: ", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "api_key.txt")))
+
+    def test_python_is_told_where_kiln_was_typed(self):
+        with open(os.path.join(self.root, "kiln", "__main__.py"), "w") as fh:
+            fh.write("import os, sys\n"
+                     "if sys.argv[1] == 'opencode': print(os.environ['KILN_CWD'], os.getcwd())\n")
+        out = self.kiln("opencode", "--config", "rel.json").stdout.split()
+        self.assertEqual([os.path.realpath(p) for p in out],
+                         [os.path.realpath(self.tmp), os.path.realpath(self.root)])
+
+    def test_both_is_one_download_that_can_add_the_two_up(self):
+        for flags in ([], ["--yes"], ["--dry-run"]):
+            self.assertEqual(self.kiln("get", "both", *flags).returncode, 0)
+        self.assertEqual(self.ran(), ["download.sh both", "download.sh --yes both",
+                                      "download.sh --dry-run both"])
+
+    def test_without_python_a_real_model_is_not_unknown(self):
+        for name in ("python3", "python", "py"):
+            self.script("nopy", "exit 1", exe=name)
+        env = dict(os.environ, HOME=self.tmp, PATH=os.path.join(self.tmp, "nopy")
+                   + os.pathsep + os.environ["PATH"])
+        for verb in ("get", "start"):
+            for name, says in (("gemma-12b", "needs python3 for gemma-12b"),
+                               ("gemma-99b", "unknown")):
+                with self.subTest(verb=verb, name=name):
+                    r = subprocess.run(["bash", os.path.join(self.root, "kiln.sh"), verb, name],
+                                       env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertIn(says, r.stderr)
+        r = subprocess.run(["bash", "-c", 'VARIANT=9b; . "$1"', "-",
+                            os.path.join(self.unix, "lib_variants.sh")],
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("without python3 on PATH kiln can start only base and ablit", r.stderr)
+
+    def test_a_start_with_nothing_on_disk_names_this_cards_model(self):
+        self.script("card", "echo '12288, NVIDIA GeForce RTX 3060'", exe="nvidia-smi")
+        env = dict(os.environ, HOME=self.tmp, PATH=os.path.join(self.tmp, "card")
+                   + os.pathsep + os.environ["PATH"])
+        for pick in ("hw", "disk"):
+            with self.subTest(pick):
+                r = subprocess.run(["bash", "-c", 'set -euo pipefail; KILN_PICK=%s . "$1"; '
+                                    'echo "$V_ID"' % pick, "-",
+                                    os.path.join(self.unix, "lib_variants.sh")],
+                                   env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual((r.returncode, r.stdout), (0, "9b\n"), r.stderr)
+
     def test_get_takes_one_model(self):
         r = self.kiln("get", "9b", "4b")
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("takes one variant, and got '9b' and '4b'", r.stderr)
+        r = self.kiln("start", "9b", "--no-mtp", "4b")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("takes one model, and got '9b' and '4b'", r.stderr)
         self.assertEqual(self.ran(), [])
 
     def test_bench_and_quality_reach_the_sweep(self):
@@ -1137,9 +1283,16 @@ class MtpProbe(Sandbox):
                        **self.DFLASH)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("  DFlash  : none\n", r.stdout)
-        self.assertIn("DFlash speculative decoding: off (no DFlash drafter "
-                      "for this build)", r.stdout)
+        self.assertIn("DFlash speculative decoding: off (--no-mtp)\n", r.stdout)
         self.assertNotIn("--spec-type", r.stdout.splitlines()[-1])
+
+    def test_why_there_is_no_draft_model_is_said_as_it_is(self):
+        r = self.probe(self.MTP_HELP, V_MTP_FILES="gone.gguf")
+        self.assertIn("MTP speculative decoding: off (no MTP file in models/)\n"
+                      "  ./kiln.sh get base downloads it where the GPU has room.\n", r.stdout)
+        shutil.rmtree(os.path.join(self.tmp, "models"))
+        r = self.probe(self.MTP_HELP, V_MTP_FILES="", KILN_NO_MTP="1")
+        self.assertIn("MTP speculative decoding: off (this model has none)\n", r.stdout)
 
     SAMPLED = {"V_SPEC_N": "3", "V_SPEC_SAMPLING": "probabilistic",
                "V_SPEC_SAMPLING_N": "4"}
@@ -1305,6 +1458,29 @@ class MtpProbe(Sandbox):
         self.assertTrue(whole - 32768 < ctx < whole, (whole, ctx))
         self.assertEqual(said, ["Slots: 4, sharing one window (a client is "
                                 "told %dK)" % ((ctx - 3 * 32768) // 1024)])
+
+    def test_a_setting_a_start_cannot_use_is_said(self):
+        os.makedirs(os.path.join(self.tmp, "models"))
+        with open(os.path.join(self.tmp, "models", "Qwen3.8-9B-Q8_0.gguf"), "w") as fh:
+            fh.write("GGUF")
+        smi = self.script("nvidia-smi", "echo '32607, NVIDIA GeForce RTX 5090'",
+                          exe="nvidia-smi")
+        env = {"PATH": os.path.dirname(smi) + os.pathsep + os.environ["PATH"],
+               "HOME": self.tmp, "V_PREFIX": "Qwen3.8-9B", "V_ID": "9b", "V_LABEL": "test",
+               "V_QUANTS": "Q8_0", "V_MTP_FILES": "", "V_MMPROJ_FILES": ""}
+        for name, bad, good in (("KILN_SLOTS", "99", "2"), ("KILN_CACHE_RAM", "1GB", "1024"),
+                                ("KILN_MIN_CTX", "abc", "96K")):
+            for value, times in ((bad, 1), (good, 0)):
+                with self.subTest(name=name, value=value):
+                    # What the start runs next does not say it again.
+                    r = subprocess.run(["bash", "-c", 'set -euo pipefail; . "$1"; '
+                                        '"$KILN_PY" "$2" hardware --variant 9b >/dev/null',
+                                        "-", SELECT, os.path.join(ROOT, "kiln", "__main__.py")],
+                                       cwd=self.tmp, env=dict(env, **{name: value}),
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(r.stderr.count("%s=%s" % (name, value)), times, r.stderr)
+                    self.assertEqual(len(r.stderr.splitlines()), times, r.stderr)
 
     def test_missing_weights_name_a_quant_the_family_has(self):
         # Inkling has no UD-Q5_K_XL, so the "not found" path must not

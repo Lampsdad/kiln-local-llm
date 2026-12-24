@@ -14,6 +14,7 @@ file it cannot parse, never point at a key file that does not exist.
 Hermetic: every path it touches is under a temporary directory, the GPU
 probe is stubbed, and the port it probes is one nothing listens on.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -579,6 +580,23 @@ class DefaultTest(Base):
         self.run_cli("--remove")
         self.assertEqual(json.loads(self.read_settings()),
                          {"defaultProvider": "c", "defaultModel": "d"})
+
+    def test_remove_with_a_broken_settings_json_can_be_run_again(self):
+        mine = {"defaultProvider": "anthropic", "defaultModel": "claude"}
+        self.write_cfg(json.dumps(mine), self.settings)
+        with serve(FakeLlama) as url:
+            self.run_cli("--url", url)
+        good = self.read_settings()
+        self.write_cfg(good[:-3], self.settings)
+        before = self.read_cfg()
+        code, _, err = self.run_cli("--remove")
+        self.assertEqual(code, 1)
+        self.assertIn("settings.json", err)
+        self.assertEqual(self.read_cfg(), before)
+        self.write_cfg(good, self.settings)
+        self.assertEqual(self.run_cli("--remove")[0], 0)
+        self.assertEqual(json.loads(self.read_settings()), mine)
+        self.assertNotIn("kiln", json.loads(self.read_cfg())["providers"])
 
     def test_a_damaged_record_is_kept(self):
         with serve(FakeLlama) as url:

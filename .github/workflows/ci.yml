@@ -91,9 +91,11 @@ jobs:
           # because that is the runner image setup-python ships it for.
           - os: ubuntu-22.04
             python: "3.8"
-          # A current Python, so a release that breaks the scripts shows up.
+          # Current Pythons, so a release that breaks the scripts shows up.
           - os: ubuntu-latest
             python: "3.13"
+          - os: ubuntu-latest
+            python: "3.14"
     steps:
       # actions/checkout v6.1.0, pinned to its commit.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -124,6 +126,13 @@ jobs:
         run: |
           req=$(python -c "import sys; sys.path.insert(0, '.'); from kiln.features import tui; print(tui.REQUIREMENT)")
           python -m pip install --disable-pip-version-check --no-compile "$req"
+
+      # Two tests in test_download draw their bars with the real tqdm, which
+      # kiln get brings along with huggingface_hub. One job is enough.
+      - name: Install tqdm
+        if: matrix.python == '3.14'
+        shell: bash
+        run: python -m pip install --disable-pip-version-check --no-compile "tqdm==4.70.2"
 
       # Every script must still compile under this Python. On 3.8 this is
       # the check that holds the scripts to the syntax they promise.

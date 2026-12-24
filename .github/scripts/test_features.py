@@ -6,6 +6,7 @@ hooks and their order, and what the shell scripts read from them.
 Every test points config.PATH at a folder of its own, so none of them
 reads or writes this checkout's settings.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -21,7 +22,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from kiln.core import config, features  # noqa: E402
+from kiln.core import config, control, features  # noqa: E402
 
 NAMES = [name for name, _ in features.TABLE]
 # A feature that starts off, until kiln enable NAME.
@@ -178,7 +179,8 @@ class Config(Temp):
     def test_a_corrupt_file_warns_once_and_runs_on_defaults(self):
         for text, why in (("{ not json", "not valid JSON"),
                           ("[1, 2]", "not a JSON object"),
-                          ('"cursor"', "not a JSON object")):
+                          ('"cursor"', "not a JSON object"),
+                          ("[" * 200000, "not valid JSON")):
             with self.subTest(text=text):
                 config._warned.clear()
                 self.put(text)
@@ -246,6 +248,15 @@ class Config(Temp):
 
 
 class Switches(Temp):
+    def setUp(self):
+        super().setUp()
+        # What a feature undoes as it goes off is real work on real files.
+        for feat in features.known():
+            if feat.off:
+                p = mock.patch.object(feat, "off", lambda: None)
+                p.start()
+                self.addCleanup(p.stop)
+
     def run_main(self, *argv):
         return self.quiet(features.main, list(argv))
 
@@ -340,6 +351,14 @@ class Switches(Temp):
         code, out, _ = self.run_main("enable", "cursor")
         self.assertEqual((code, out), (0, "cursor is already on.\n"))
         self.assertEqual(self.on_disk(), {"features": {"cursor": True}})
+
+    def test_a_switch_that_cannot_be_saved_says_so(self):
+        with mock.patch.object(config.tempfile, "mkstemp",
+                               side_effect=PermissionError(13, "Permission denied")):
+            code, out, err = self.run_main("disable", "cursor")
+        self.assertEqual((code, out), (1, ""))
+        self.assertRegex(err, r"\Akiln: could not save .*config\.json: Permission denied\n\Z")
+        self.assertTrue(features.is_on("cursor"))
 
     def test_disable_refuses_while_another_feature_needs_it(self):
         code, _, err = self.run_main("disable", "client_config")
@@ -556,13 +575,39 @@ class Next(Temp):
         error = os.path.join(tmp, "tunnel-error")
         with mock.patch.object(cursor, "RECORD",
                                os.path.join(tmp, "cursor.json")), \
-                mock.patch.object(cursor, "STATE", tmp):
+                mock.patch.object(cursor, "PENDING",
+                                  os.path.join(tmp, "pending.json")), \
+                mock.patch.object(cursor, "ROOT", tmp), \
+                mock.patch.object(cursor, "STATE", tmp), \
+                mock.patch.object(control, "processes",
+                                  lambda *a: (True, bool(up))):
+            up = [1]
             ctx = {"front": "sh"}
             self.assertEqual(cursor.next_hint(ctx)["verb"], "cursor")
-            open(cursor.RECORD, "w").close()
-            self.assertEqual(cursor.next_hint(ctx),
-                             {"note": "Server is up. Cursor follows its "
-                                      "tunnel."})
+            url = "https://a-b-c.trycloudflare.com/v1"
+            with open(os.path.join(tmp, "cloudflared.url"), "w") as fh:
+                fh.write(url + "\n")
+            follows = {"note": "Server is up. Cursor follows its tunnel."}
+            config.write({"url": url}, cursor.RECORD)
+            self.assertEqual(cursor.next_hint(ctx), follows)
+            # On another address, unless it moves once Cursor closes.
+            config.write({"url": ""}, cursor.RECORD)
+            self.assertEqual(cursor.next_hint(ctx)["verb"], "cursor")
+            config.write({"op": "connect", "url": url}, cursor.PENDING)
+            self.assertEqual(cursor.next_hint(ctx), follows)
+            os.remove(cursor.PENDING)
+            # cloudflared has gone, and left its address behind.
+            config.write({"url": url}, cursor.RECORD)
+            del up[:]
+            hint = cursor.next_hint(ctx)
+            self.assertEqual(hint["verb"], "start")
+            self.assertIn("there is no tunnel for Cursor", hint["note"])
+            # An address of your own needs no tunnel of kiln's.
+            config.write({"pinned": "https://llm.example.com/v1"},
+                         cursor.RECORD)
+            self.assertEqual(cursor.next_hint(ctx), {
+                "note": "Server is up. Cursor stays on llm.example.com."})
+            config.write({"url": url}, cursor.RECORD)
             with open(error, "w") as fh:
                 fh.write("Cloudflare refused a new quick tunnel (HTTP 429)."
                          + "x" * 200 + "\nsecond\n")
@@ -1011,6 +1056,14 @@ class FrontDoor(unittest.TestCase):
                                    "it back on.\n stopped cloudflared: the "
                                    "tunnel that was up is closed\n")
         self.assertEqual(self.seen(), ["stop 8080"])
+
+    def test_disable_tunnel_help_closes_nothing(self):
+        open(self.up, "w").close()
+        for args in (("tunnel", "--help"), ("tunnel", "-h"), ("--help", "tunnel")):
+            r = self.kiln("disable", *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("usage: kiln disable", r.stdout)
+        self.assertEqual(self.seen(), [])
 
     def test_disable_tunnel_with_none_up_says_only_that_it_is_off(self):
         r = self.kiln("disable", "tunnel")

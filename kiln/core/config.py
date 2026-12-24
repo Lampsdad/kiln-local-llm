@@ -66,13 +66,19 @@ def read(path=None):
         return {}
     try:
         doc = json.loads(text)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         _warn(path, "not valid JSON: %s" % e)
         return {}
     if not isinstance(doc, dict):
         _warn(path, "not a JSON object")
         return {}
     return doc
+
+
+def not_saved(e):
+    """What to say when write raised e, an OSError: .kiln/ is read-only or
+    another user's, or the disk is full."""
+    return "kiln: could not save %s: %s" % (shown(PATH), e.strerror or e)
 
 
 def load(path=None):

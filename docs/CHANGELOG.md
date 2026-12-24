@@ -6,6 +6,198 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+
+- **A stranger could give Cursor another address, and with it your API
+  key.** cloudflared logs the URL of each request that fails, and kiln
+  took the last address in that log as the tunnel's own. Someone who knew
+  your tunnel's hostname, but not the key, could request a URL that names
+  an address of theirs while no server was behind the tunnel, as during a
+  `kiln switch` or, on Linux, a restart. The switch, or the next
+  `kiln cursor`, then pointed Cursor there. kiln now takes the first
+  address, which cloudflared writes before it takes any request. This was
+  shown in kiln with a log line written by hand after cloudflared
+  2026.3.0's source, not through a live tunnel. It needs cloudflared's
+  default transport, QUIC; the http2 fallback does not log the URL. If
+  Cursor's base URL was ever a `trycloudflare.com` address you do not
+  recognize, run `kiln key rotate`.
+
+- **`kiln bench` and `kiln quality` left the public tunnel open** after
+  they stopped the server behind it, so it led to whatever took the port
+  next. They now close it and give Cursor its own settings back, as
+  `kiln stop` does.
+
+- **Windows: `kiln start` could put another program on the internet.**
+  Where a WSL or Docker container answers on `127.0.0.1:8080` in place of
+  the model, it now opens no tunnel and says why.
+
+- **Windows: `api_key.txt` could stay readable by other accounts**, or be
+  given to the wrong one, when the account's name did not resolve (Entra
+  ID, some domains), or when the file had rights of its own rather than
+  inherited ones. Its access list is now replaced with one that names only
+  the account's own ID, then read back, and `kiln key` says so when that
+  fails. `kiln key rotate` no longer shows
+  the old key as a new one when the file cannot be deleted.
+
+- **`kiln tui` showed API keys.** The benchmark screen printed the whole
+  key, and a key under 16 characters was mostly visible in the Server
+  panel. The first is now masked and the second hidden.
+
+- **`kiln quality` downloaded its text to a fixed name in `/tmp`**, which
+  another user of the machine could have prepared. It uses a private
+  folder.
+
+### Fixed
+
+- **Asking for help could act.** `kiln disable tunnel --help` closed the
+  tunnel, `kiln key rotate -h` replaced the key and `kiln key set -h` made
+  the key `-h`. They now print help, as `kiln tui --help` does, and
+  `--help` on a client command no longer creates a key.
+
+- **macOS and Linux: `kiln update` replaced a CUDA build with a Vulkan one
+  when the NVIDIA driver did not answer.** It now stops and changes
+  nothing.
+
+- **`kiln cursor --off` was forgotten** when you ran it with Cursor open
+  and then stopped or started kiln. It now holds until Cursor closes.
+
+- **`kiln cursor --url` lasted only until the next start or stop.** Cursor
+  now stays on an address of your own until you run `kiln cursor` without
+  `--url`, or `--off`. After `kiln stop` it therefore still points there.
+  See [clients.md](clients.md#getting-a-url-that-does-not-change).
+
+- **Cursor's *Use OpenAI API Key* came back on** at the next start after
+  you had switched it off. It stays off until you run `kiln cursor`.
+
+- **macOS and Linux: closing the terminal of `kiln start`** left Cursor on
+  a dead address and the judge running. It now shuts down as Ctrl+C does,
+  and so does the benchmark run without the app.
+
+- **A window made smaller by another program was kept for good.** When one
+  took memory during a load, every later start reused the small window.
+  The next start now tries the full one, and a window that has worked is
+  not replaced by a smaller one.
+
+- **Linux and macOS: the tunnel no longer updates cloudflared by itself**,
+  which could end the tunnel or move it to another address under a running
+  model. `kiln setup` installs it and your package manager updates it.
+
+- **`kiln switch` gave up while the model was reading a long prompt.** It
+  now waits, as for any reply.
+
+- **`kiln get` measured the wrong space.** It counted what a stopped
+  download already holds as still needed, and looked at the checkout's
+  disk where `models/` is a link to another.
+
+- **`kiln get` on macOS and Linux:** Ctrl+D at a question started the
+  download and now means no. A failed download says why, and how to go on,
+  instead of a Python traceback. A model too large for the card is called
+  that, not a GPU that could not be sized.
+
+- **macOS and Linux: `kiln start` with nothing downloaded named the 27B on
+  every card.** It names this card's model. A missing `QUANT` is named in
+  the command that fetches it, in `kiln switch` too.
+
+- **`kiln status` was wrong in several states.** It has a third server
+  state, `loading`, and no longer says Cursor follows a tunnel that is not
+  there, that a GPU it cannot read is too small, or, on Linux, that the
+  cloudflared setup installed is missing. An error from `nvidia-smi` is no
+  longer shown as the GPU's name.
+
+- **`kiln start` said things that were not so.** With `--no-mtp` it blamed
+  a missing head, after a `kiln stop` during the load it reported a crash,
+  and on macOS and Fedora it called a refused tunnel public.
+
+- **A key with a quote or a backslash** could make `kiln start` on macOS
+  and Linux wait for ever, on a llama.cpp build that asks for the key on
+  `/health`.
+
+- **`kiln key rotate` on macOS and Linux** says that the server has to be
+  restarted before the new key counts.
+
+- **Comments you add to a client's config are kept.** kiln's rewrite drops
+  them, and saved only the first version. A later one now goes beside it
+  as `*.kiln.bak2`, then `*.kiln.bak3`.
+
+- **OpenCode with more than one global config file.** kiln now finds an
+  allowlist or a denylist in any of them, and keeps following when a
+  second file appears.
+
+- **`kiln pi --remove` did half the job when `settings.json` could not be
+  read.** It now changes nothing and says so.
+
+- **`kiln cursor --off` with two kiln checkouts** says when it cannot know
+  your earlier base URL, and names the backup that has it. A write to
+  Cursor's database that fails no longer loses your own settings.
+
+- **The judge:** a file write over 256 KB became a prompt that blamed the
+  judge; up to 4 MB is now judged. `kiln disable judge` keeps a
+  `hooks.json` of your own that held no hooks, and no longer says it
+  removed one it kept.
+
+- **`kiln quality` reused a reference pass that had been cut short.** It
+  now deletes an unfinished one. If you ever interrupted one with an older
+  kiln, delete `models/kld-base-qwen3.8.dat` once.
+
+- **The benchmark** no longer measures another program's server as the
+  model, forgets the setup you chose when you measure another model, or
+  fails every setup with an 8K window. `kiln share` no longer reports a
+  setup that loaded and failed later as one that did not load.
+
+- **`kiln tui` did not open, or crashed,** on a damaged file in `.kiln/`
+  or a `kiln-benchmark.json` it could not write. Its Tunnel row no longer
+  promises a tunnel that is off, and at 30 rows a fidelity check no longer
+  pushes Run statistics away.
+
+- **`kiln doctor` blamed other GPU programs** for the memory of a model
+  that was still loading.
+
+- **A relative `--config` or `--db` is taken from the folder you are in**,
+  not from kiln's.
+
+- **`kiln self-update` told you to clone again when git refused the
+  folder**, because another user owns it for example. It now shows git's
+  own message. A damaged cache no longer ends the update notice for good.
+
+- **Windows: `kiln` ended without a word where only pyenv-win's
+  `python.bat` was on PATH.** It now says that Python was not found.
+
+- **Windows: `kiln setup`** takes a cloudflared that is already on PATH,
+  as from winget, and says when it needs an Administrator prompt. Setup
+  and `kiln update` fail, rather than report success, when an NVIDIA PC
+  did not get the CUDA runtime. `kiln path` handles folder names outside
+  ASCII in more regional settings.
+
+- **A setting that cannot be saved is one line, not a traceback**, for
+  `kiln default`, `slots`, `enable` and `disable`.
+
+- **macOS and Linux:** an exported `CDPATH` no longer breaks `kiln.sh`,
+  and `cursor_tunnel.sh` starts where there is no `/run/user` folder.
+
+### Changed
+
+- **`kiln key set` takes one key of plain ASCII, with no space at either
+  end.** On Windows it also refuses an unquoted key that ends in `=`,
+  which cmd drops. It kept only the first word of a passphrase without quotes, and
+  stored keys that kiln's own requests could not use. A key you have now
+  still works as before.
+
+- **`kiln start` refuses a second model name**, which it used to ignore.
+
+- **macOS and Linux: `kiln get both` asks once**, with the total of the
+  two builds, and says when only one of them fits.
+
+- **`kiln start` says more.** It says why the draft model is off, when a
+  busy card leaves less than the 96K an agent needs, and when it cannot
+  use `KILN_SLOTS` or `KILN_CACHE_RAM`.
+
+- **`kiln judge test --limit N` takes its cases from the whole set.** The
+  first 40 were all but one safe, so its score is not comparable with an
+  earlier one.
+
+- **`kiln tui` without a terminal** says so and exits with an error
+  instead of hanging.
+
 ## [1.4.2] — 2026-12-22
 
 ### TLDR

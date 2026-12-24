@@ -168,6 +168,10 @@ def same_path(a, b):
 
 def require_clone(root):
     p = run(root, "rev-parse", "--show-toplevel")
+    if p.returncode != 0 and os.path.exists(os.path.join(root, ".git")):
+        # A clone git will not read, such as one another user owns. Its own
+        # message has the command that puts it right.
+        raise Refused("git cannot use this checkout:\n\n%s" % p.stderr.strip())
     # Also refused: a ZIP unpacked inside some other repository, whose
     # history is not kiln's.
     if p.returncode != 0 or not same_path(p.stdout.strip(), root):
@@ -264,11 +268,14 @@ def cache_path(root):
 
 
 def load_cache(root):
+    """The last check, or {} when the file does not hold one."""
     try:
         with open(cache_path(root), encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError, Refused):
+            cache = json.load(fh)
+    except (OSError, ValueError, RecursionError, Refused):
         return {}
+    ok = isinstance(cache, dict) and isinstance(cache.get("checked"), (int, float))
+    return cache if ok else {}
 
 
 def save_cache(root, channel, label, commit):
@@ -300,7 +307,8 @@ def notice(root):
         channel = get_channel(root)
         cache = load_cache(root)
         known = cache.get("channel") == channel
-        fresh = known and time.time() - cache.get("checked", 0) < CHECK_EVERY
+        # Not from the future either: the clock may have been wrong.
+        fresh = known and 0 <= time.time() - cache["checked"] < CHECK_EVERY
         label, commit = ((cache.get("label"), cache.get("commit")) if known
                          else (None, None))
         if not fresh:

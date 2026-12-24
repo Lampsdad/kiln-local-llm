@@ -54,10 +54,12 @@ offer the pick as the default start.
 """
 
 import argparse
+import contextlib
 import glob
 import http.client
 import json
 import os
+import signal
 import statistics
 import sys
 import threading
@@ -313,6 +315,10 @@ def acceptance(t):
     return (t.get("draft_n_accepted") or 0) / drafted
 
 
+def prompt_length(n):
+    return "%dK" % (n // 1024) if n % 1024 == 0 else "{:,}".format(n)
+
+
 def median(xs):
     xs = [x for x in xs if x is not None]
     return round(statistics.median(xs), 1) if xs else None
@@ -446,6 +452,11 @@ class Runner:
             # never served, this first kiln start is what made the key.
             self.key = server.read_key()
             info = server.probe(self.base + "/v1", self.key) or {}
+            # Anything on the port answers /health, and kiln stop leaves
+            # a llama-server that is not kiln's alone. Its speed is not
+            # this setup's.
+            if info.get("alias") != setup.alias:
+                raise Failed("another program answers on port %d" % self.ctl.port)
             result["ctx"] = info.get("ctx", 0)
             result["vram_used_mib"] = vram_used_mib()
             result.update(self._requests(result["ctx"]))
@@ -521,19 +532,24 @@ class Runner:
             toks = toks + toks
 
         out = {}
+        # The warm-up asks for 16 tokens after the prompt, so a window of
+        # 8K has no room for a whole 8K one.
+        size = min(PREFILL_TOKENS, ctx - 64) if ctx else PREFILL_TOKENS
+        if size < PREFILL_TOKENS:
+            out["prefill_tokens"] = size
         # A full-size prompt and a few tokens, from a slice no timed run
         # uses: the first big batch after a load runs slow, and a short
         # warm-up left that cost on the first timed prefill.
         self._step("Warming up")
-        self._complete(toks[-PREFILL_TOKENS:], 16)
+        self._complete(toks[-size:], 16)
 
         prefill = []
         for i in range(prefill_runs):
-            self._step("Prefill: %dK-token prompt (%d/%d)"
-                       % (PREFILL_TOKENS // 1024, i + 1, prefill_runs))
+            self._step("Prefill: %s-token prompt (%d/%d)"
+                       % (prompt_length(size), i + 1, prefill_runs))
             # A different slice each run, so nothing is reused.
             start = i * 997
-            t = self._complete(toks[start:start + PREFILL_TOKENS], 1)
+            t = self._complete(toks[start:start + size], 1)
             prefill.append(t.get("prompt_per_second"))
         out["prefill_tps"] = median(prefill)
         out["prefill_runs"] = [round(p) for p in prefill if p is not None]
@@ -679,13 +695,76 @@ def machine():
             "kiln": control.kiln_facts()["version"]}
 
 
+# The numbers a saved row may hold. NaN and Infinity, which Python reads
+# from JSON, are not numbers anything here can print.
+NUMBERS = ("ctx", "ctx_expected", "load_s", "vram_used_mib", "gen_tps",
+           "prefill_tps", "prefill_tokens", "deep_gen_tps", "accept_pct",
+           "limit_tps")
+
+
+def is_number(x):
+    return (isinstance(x, (int, float)) and not isinstance(x, bool)
+            and -1e12 < x < 1e12)
+
+
+def _scores(f):
+    return (isinstance(f, dict)
+            and all(is_number(f.get(k)) for k in ("top1", "kld", "n"))
+            and ("expected" not in f or
+                 is_number(f["expected"]) and is_number(f.get("expected_drift")))
+            and all(isinstance(f.get(k, ""), (str, type(None)))
+                    for k in ("reference", "recorded")))
+
+
+def _readable(r, *names):
+    """Whether a saved row is one kiln wrote: these names as text, and
+    its figures, where it has them, as numbers."""
+    return (isinstance(r, dict)
+            and all(isinstance(r.get(k), str) for k in names)
+            and all(r.get(k) is None or is_number(r[k]) for k in NUMBERS)
+            and (r.get("fidelity") is None or _scores(r["fidelity"]))
+            and (not r.get("gen_runs") or isinstance(r["gen_runs"], list)
+                 and all(is_number(x) for x in r["gen_runs"])))
+
+
 def load():
+    """The saved results, or None. The file can be edited by hand or come
+    from another kiln: what is not as kiln writes it is left out, since
+    kiln tui reads this every few seconds and would not open."""
     try:
         with open(RESULTS_FILE, encoding="utf-8") as fh:
             doc = json.load(fh)
-        return doc if isinstance(doc, dict) and doc.get("results") else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
+    if not isinstance(doc, dict):
+        return None
+
+    def rows(key):
+        return doc[key] if isinstance(doc.get(key), list) else []
+    # By id: the results table cannot show one twice.
+    doc["results"] = list({
+        r["id"]: r for r in rows("results")
+        if _readable(r, "id", "variant", "quant", "label")}.values())
+    if not doc["results"]:
+        return None
+    doc["quality_history"] = [
+        r for r in rows("quality_history")
+        if _readable(r, "variant", "quant", "when") and r.get("gen_tps")
+        and r.get("fidelity")]
+    if isinstance(doc.get("speeds"), dict):
+        doc["speeds"] = {
+            k: r for k, r in doc["speeds"].items()
+            if _readable(r, "variant", "quant") and r.get("gen_tps")
+            and isinstance(r.get("when"), (str, type(None)))}
+    if not isinstance(doc.get("when"), str):
+        doc.pop("when", None)
+    if not isinstance(doc.get("machine"), dict):
+        doc["machine"] = {}
+    chosen = doc.get("chosen")
+    if not (_readable(chosen, "id", "variant")
+            and isinstance(chosen.get("quant", ""), (str, type(None)))):
+        doc["chosen"] = None
+    return doc
 
 
 def write(doc):
@@ -772,15 +851,17 @@ def document(results, depth):
     kept = {k: e for k, e in kept.items() if k not in ids
             and (e.get("variant"), e.get("quant"), bool(e.get("no_mtp"))) not in ran}
     kept.update(_stamped(results, when, here.get("llama_build")))
+    # A choice is lost only when this run tried that setup and it failed.
+    chosen = old.get("chosen")
+    if chosen and any(r.get("error") and r.get("variant") == chosen["variant"]
+                      and r.get("quant") == (chosen.get("quant") or r.get("quant"))
+                      and bool(r.get("no_mtp")) == bool(chosen.get("no_mtp"))
+                      for r in results):
+        chosen = None
     return {"version": 1, "when": when,
             "depth": depth, "machine": here, "results": results,
             "speeds": kept, "quality_history": list(history.values())[-32:],
-            # A choice survives a re-run as long as that setup still
-            # measured cleanly.
-            "chosen": old.get("chosen") if any(
-                r["id"] == (old.get("chosen") or {}).get("id")
-                and r.get("quant") == (old.get("chosen") or {}).get("quant", r.get("quant"))
-                and not r.get("error") for r in results) else None}
+            "chosen": chosen}
 
 
 def record(results, depth):
@@ -907,7 +988,10 @@ def report(doc, uncensored=False, line="qwen"):
             "%s, drift %.4f" % (fidelity_text(r), f["kld"]) if f else "-",
             _num(r.get("deep_gen_tps"), "%.1f"),
             _num((r.get("vram_used_mib") or 0) / 1024 or None, "%.1f GB")))
-    notes = fidelity_notes(doc["results"])
+    notes = ["%s: prefill timed on a %s-token prompt, the most its window holds"
+             % (setup_title(r), prompt_length(r["prefill_tokens"]))
+             for r in doc["results"] if r.get("prefill_tokens")]
+    notes += fidelity_notes(doc["results"])
     if notes:
         lines += [""] + [n + "." for n in notes]
     previous = previous_fidelity(doc, doc["results"])
@@ -929,8 +1013,50 @@ def report(doc, uncensored=False, line="qwen"):
 #  Command line
 # ---------------------------------------------------------------
 
+def nothing_to_measure(status):
+    """Why setups() found none, and the command that changes it."""
+    if not status["llama"]["installed"]:
+        return "llama.cpp is not installed. Run: kiln setup"
+    if any(m["quant"] for m in status["models"]):
+        return ("the models on disk need a newer llama.cpp. "
+                "Run: kiln update")
+    return "no weights downloaded. Run: kiln get"
+
+
+@contextlib.contextmanager
+def closing_interrupts():
+    """A closed terminal (SIGHUP) or a kill (SIGTERM) ends the run as
+    Ctrl+C does. Python would die at once instead, and leave the server
+    being measured on the GPU and on the network."""
+    # Under nohup SIGHUP is ignored, and stays so.
+    caught = {s: signal.getsignal(s)
+              for s in (getattr(signal, n, None) for n in ("SIGHUP", "SIGTERM"))
+              if s and signal.getsignal(s) not in (signal.SIG_IGN, None)}
+    terminal = sys.stdout.isatty()
+
+    def end(signum, frame):
+        # Once: a shell passes the hangup on as well, and a second one
+        # would cut short the stop this one began. Not SIG_IGN, which
+        # kiln stop would inherit.
+        for s in caught:
+            signal.signal(s, lambda *a: None)
+        if terminal and signum != signal.SIGTERM:
+            # Printing to a terminal that has gone fails.
+            sys.stdout = open(os.devnull, "w")
+        raise KeyboardInterrupt
+
+    for s in caught:
+        signal.signal(s, end)
+    try:
+        yield
+    finally:
+        for s, was in caught.items():
+            signal.signal(s, was)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
+        prog="bench.py",
         description="Measure each way of starting the downloaded models "
                     "and recommend one.")
     p.add_argument("ids", nargs="*",
@@ -960,7 +1086,7 @@ def main(argv=None):
 
     found = setups(status)
     if not found:
-        print("Nothing to measure: no weights downloaded. Run: kiln get")
+        print("Nothing to measure: " + nothing_to_measure(status))
         return 1
     usual = default_setups(found, uncensored, line)
     if args.list:
@@ -992,14 +1118,15 @@ def main(argv=None):
 
     runner = Runner(ctl, chosen, depth, emit, fidelity=args.fidelity)
     interrupted = False
-    try:
-        doc = runner.run()
-    except KeyboardInterrupt:
-        # run() has stopped the server on the way out. Keep the setups
-        # that finished, as cancelling in kiln tui does.
-        runner.cancel()
-        interrupted = True
-        doc = record(runner.results, depth) if runner.results else None
+    with closing_interrupts():
+        try:
+            doc = runner.run()
+        except KeyboardInterrupt:
+            # run() has stopped the server on the way out. Keep the setups
+            # that finished, as cancelling in kiln tui does.
+            runner.cancel()
+            interrupted = True
+            doc = record(runner.results, depth) if runner.results else None
     if doc:
         print()
         print(report(doc, uncensored, line))

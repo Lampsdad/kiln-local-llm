@@ -14,15 +14,22 @@ Anything that would download, install or stop a server is replaced by a
 stub in that copy, except the unknown-variant path, which is refused
 before any of that happens. The static checks run on any platform.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest import mock
 from collections import namedtuple
+
+from http.server import BaseHTTPRequestHandler
+
+from http_fixture import start_server
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WIN = sys.platform == "win32"
@@ -36,6 +43,7 @@ ENV = dict(os.environ, NO_COLOR="1")
 # environment variable has, so cmd leaves it alone on a command line.
 KEYS = [
     "plainkey123",
+    "ends-in-equals=",
     "with spaces in it",
     "bang!here",
     "caret^here",
@@ -74,7 +82,118 @@ def section(text, label):
     return "\n".join(out)
 
 
+def answering(**paths):
+    """A program on a loopback port. paths: the JSON answer, by the path's
+    last part; "server" is its Server header."""
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            doc = paths.get(self.path.rsplit("/", 1)[-1])
+            body = json.dumps(doc).encode()
+            self.send_response_only(200 if doc is not None else 404)
+            self.send_header("Server", paths.get("server", "something"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    return start_server(Handler)
+
+
+def llama(alias):
+    return answering(server="llama.cpp", health={"status": "ok"}, props={},
+                     models={"data": [{"id": alias, "owned_by": "llamacpp"}]})
+
+
 class StaticChecks(unittest.TestCase):
+    def test_the_tunnel_is_only_opened_to_the_model_just_started(self):
+        # Docker or WSL publishing the same port takes 127.0.0.1 ahead of
+        # llama-server. The question start.bat asks is run here as it is.
+        text = read("scripts", "windows", "start.bat")
+        ask = re.search(r'\n%PY_EXE% -B -c "([^"]+)" 2>nul\nif errorlevel 3 '
+                        r"goto tunnel_shadowed\n:open_tunnel\n", text)
+        self.assertIsNotNone(ask)
+        self.assertLess(ask.end(), text.index("Start-Process -FilePath $env:KILN_PS_EXE"))
+        # What cmd would take for its own, inside the quotes too.
+        self.assertNotRegex(ask.group(1).replace("%PORT%", "").replace("%ALIAS%", ""), "[%!^]")
+
+        def answer(server):
+            port = server.server_address[1]
+            try:
+                return subprocess.run(
+                    [sys.executable, "-B", "-c", ask.group(1).replace(
+                        "%PORT%", str(port)).replace("%ALIAS%", "qwen3.8-9b")],
+                    cwd=ROOT, timeout=60).returncode
+            finally:
+                server.shutdown()
+                server.server_close()
+        self.assertEqual(answer(llama("qwen3.8-9b")), 0)
+        self.assertEqual(answer(answering(models={"hello": 1})), 3)
+        self.assertEqual(answer(answering()), 3)
+        self.assertEqual(answer(llama("someone-elses")), 3)
+        free = answering()
+        free.shutdown()
+        free.server_close()
+        self.assertEqual(subprocess.run(
+            [sys.executable, "-B", "-c", ask.group(1).replace(
+                "%PORT%", str(free.server_address[1]))], cwd=ROOT, timeout=60).returncode, 0)
+
+    def test_python_is_asked_for_by_its_exe(self):
+        # A python.bat run without call never comes back.
+        self.assertIn("in (python.exe python3.exe py.exe) do",
+                      read("scripts", "windows", "lib_python.bat"))
+
+    def test_the_key_file_is_granted_to_a_sid_in_one_place(self):
+        lib = read("scripts", "windows", "lib_api_key.bat")
+        acl = read("scripts", "windows", "kiln_key_acl.ps1")
+        self.assertIn("WindowsIdentity]::GetCurrent().User", acl)
+        self.assertIn("GetAccessRules(", acl)
+        self.assertIn('kiln_key_acl.ps1" >nul 2>&1\n'
+                      'if not errorlevel 1 set "API_KEY_PRIVATE=1"\n', lib)
+        self.assertNotIn("icacls", read("scripts", "windows", "kiln.bat"))
+
+    def test_the_first_tunnel_address_is_the_one(self):
+        # cloudflared logs the URL of a failed request later on, and that
+        # is the sender's choice.
+        body = section(read("scripts", "windows", "start.bat"), ":got_tunnel")
+        self.assertIn('do if not defined TUNNEL_URL set "TUNNEL_URL=%%U"', body)
+        self.assertLess(body.index('set "TUNNEL_URL="\n'), body.index("for /f"))
+
+    def test_bench_closes_the_tunnel_of_the_server_it_stops(self):
+        text = read("scripts", "windows", "sweep.bat")
+        order = [text.index(s) for s in (
+            '"%~dp0kiln_server.ps1" -Port 8080 -Stop',
+            '"%~dp0kiln_tunnel.ps1" -Port 8080 -Stop',
+            '__main__.py" hooks stop', "sweep %~1 windows\n")]
+        self.assertEqual(order, sorted(order))
+
+    def test_cloudflared_on_path_will_do_for_setup_and_start(self):
+        for name in ("install.bat", "start.bat"):
+            text = read("scripts", "windows", name)
+            self.assertIn('if not exist "%CF_EXE%" for %%I in (cloudflared.exe) do if not '
+                          '"%%~$PATH:I"=="" set "CF_EXE=%%~$PATH:I"\n', text)
+        # winget's can run under a longer name, and kiln stop must find it.
+        self.assertIn("Name LIKE 'cloudflared%.exe'",
+                      read("scripts", "windows", "kiln_tunnel.ps1"))
+
+    def test_kiln_path_writes_the_shim_as_the_console_reads_it(self):
+        ps1 = read("scripts", "windows", "kiln_path.ps1")
+        self.assertIn("$oem  = [Console]::OutputEncoding", ps1)
+        # WriteAllText would start a UTF-8 shim with a byte order mark.
+        self.assertIn("[IO.File]::WriteAllBytes($shim, $oem.GetBytes($text))", ps1)
+
+    def test_setup_is_not_complete_without_the_cuda_runtime(self):
+        text = read("scripts", "windows", "update.bat")
+        self.assertRegex(text, r'if defined KILN_CUDA_MAJOR if not exist '
+                               r'"llama-bin\\cudart64_\*\.dll" \((?:\n    .*)+exit /b 1\n\)\n'
+                               r"pause\nexit /b 0\n")
+
+    def test_the_folder_kiln_was_typed_in_is_kept(self):
+        text = read("scripts", "windows", "kiln.bat")
+        self.assertLess(text.index("setlocal enabledelayedexpansion"),
+                        text.index('set "KILN_CWD=!CD!"\n'))
+        self.assertLess(text.index('set "KILN_CWD=!CD!"\n'), text.index('\ncd /d "'))
+
     def test_doctor_dispatch_checks_feature_and_forwards_flags(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'if /I "%CMD%"=="doctor"\s+goto :cmd_doctor')
@@ -412,6 +531,160 @@ class FrontDoor(unittest.TestCase):
                      "runpy.run_path(os.path.join(here, 'real_main.py'), run_name='__main__')\n")
         return dst
 
+    def recorder(self, dst):
+        """Python in the checkout at dst only writes down what it is asked."""
+        with open(os.path.join(dst, "kiln", "__main__.py"), "w") as fh:
+            fh.write("import os, sys\n"
+                     "with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"
+                     " '..', 'events'), 'a') as fh:\n"
+                     "    fh.write(':'.join(sys.argv[1:]) + '\\n')\n"
+                     "print('CWD=' + os.environ.get('KILN_CWD', ''))\n")
+
+    def test_bench_stops_the_server_then_closes_its_tunnel(self):
+        dst = self.quiet()
+        self.recorder(dst)
+        p = self.run_line('cmd.exe /d /c ""%s" bench"' % os.path.join(
+            dst, "scripts", "windows", "sweep.bat"))
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(self.events(dst), [
+            "sweep:bench:windows:check", "kiln_server.ps1-True", "kiln_tunnel.ps1-True",
+            "hooks:stop", "sweep:bench:windows"])
+
+    def test_python_is_told_the_folder_kiln_was_typed_in(self):
+        dst = self.quiet()
+        self.recorder(dst)
+        away = os.path.realpath(tempfile.mkdtemp(prefix="a!b ", dir=self.tmp))
+        p = subprocess.run('cmd.exe /d /c ""%s" optimize"' % os.path.join(dst, "kiln.bat"),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, env=ENV, cwd=away, timeout=180)
+        self.assertIn("CWD=" + away, p.stdout.decode("latin-1"))
+
+    def test_a_python_bat_first_on_path_is_passed_over(self):
+        # pyenv-win's. Run without call, it ended kiln without a word.
+        shims = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(shims, "python.bat"), "w", newline="\r\n") as fh:
+            fh.write("@exit /b 0\n")
+        with mock.patch.dict(ENV, PATH=shims + os.pathsep + ENV["PATH"]):
+            p = self.run_kiln(os.path.join(self.checkout(), "kiln.bat"), "features")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("tunnel", p.out)
+
+    def test_only_this_account_can_read_the_key(self):
+        dst = self.checkout()
+        # Explicit entries survive inheritance removal. Seed one even on
+        # machines where a new temporary file would only inherit entries.
+        path = os.path.join(dst, "api_key.txt")
+        with open(path, "w") as key:
+            key.write("disposable-test-key")
+        grant = self.run_line('icacls "%s" /grant *S-1-5-18:F' % path)
+        self.assertEqual(grant.returncode, 0, grant.out)
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "key")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("readable only by", p.out)
+        acl = self.run_line('icacls "%s"' % os.path.join(dst, "api_key.txt")).out
+        self.assertEqual(acl.count(":("), 1, acl)
+        self.assertIn(os.environ["USERNAME"].lower() + ":(f)", acl.lower())
+
+    def test_a_key_file_that_could_not_be_made_private_is_not_called_so(self):
+        dst = self.checkout(stubs={"scripts/windows/kiln_key_acl.ps1": "exit 1\n"})
+        for tail in ("key", "key rotate", 'key set "plain"'):
+            with self.subTest(tail):
+                p = self.run_kiln(os.path.join(dst, "kiln.bat"), tail)
+                self.assertEqual(p.returncode, 0, p.out)
+                self.assertIn("could not be made private", p.out)
+                self.assertNotIn("readable only by", p.out)
+
+    def test_help_after_a_key_verb_or_a_client_changes_nothing(self):
+        dst = self.quiet()
+        kiln = os.path.join(dst, "kiln.bat")
+        path = os.path.join(dst, "api_key.txt")
+        for verb in ("cursor", "opencode", "pi"):
+            for tail in (verb + " --help", verb + " --print -h"):
+                with self.subTest(tail):
+                    p = self.run_kiln(kiln, tail)
+                    self.assertEqual(p.returncode, 0, p.out)
+                    self.assertIn("usage:", p.out.lower())
+                    self.assertFalse(os.path.exists(path))
+        with open(path, "w") as fh:
+            fh.write("kept")
+        for tail in ("key rotate -h", "key set -h", "key set --help", "key rotate /?"):
+            with self.subTest(tail):
+                p = self.run_kiln(kiln, tail)
+                self.assertEqual(p.returncode, 0, p.out)
+                self.assertIn("kiln key [show|rotate|set KEY]", p.out)
+                with open(path) as fh:
+                    self.assertEqual(fh.read(), "kept")
+        p = self.run_kiln(kiln, "disable tunnel --help")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_key_set_refuses_a_key_no_client_could_send(self):
+        dst = self.checkout()
+        path = os.path.join(dst, "api_key.txt")
+        with open(path, "w") as fh:
+            fh.write("kept")
+        for tail, says in (('key set " lead"', "plain ASCII"), ('key set "trail "', "plain ASCII"),
+                           ('key set "schl\u00fcssel-geheim"', "plain ASCII"),
+                           ("key set two words", "takes one key"),
+                           ("key set a=b", "takes one key"),
+                           ("key set abc=", "Put quotes")):
+            with self.subTest(tail):
+                p = self.run_kiln(os.path.join(dst, "kiln.bat"), tail)
+                self.assertEqual(p.returncode, 1, p.out)
+                self.assertIn(says, p.out)
+                with open(path) as fh:
+                    self.assertEqual(fh.read(), "kept")
+
+    def test_rotate_does_not_call_the_old_key_new(self):
+        dst = self.checkout()
+        path = os.path.join(dst, "api_key.txt")
+        with open(path, "w") as fh:
+            fh.write("leaked-key")
+        os.chmod(path, stat.S_IREAD)
+        self.addCleanup(os.chmod, path, stat.S_IWRITE)
+        p = self.run_kiln(os.path.join(dst, "kiln.bat"), "key rotate")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn("still the old one", p.out)
+        self.assertNotIn("leaked-key", p.out)
+
+    def test_a_second_model_is_refused_and_stops_nothing(self):
+        dst = self.quiet()
+        self.gguf(dst, "Qwen3.8-9B-Q8_0.gguf")
+        kiln = os.path.join(dst, "kiln.bat")
+        p = self.run_kiln(kiln, "start 9b --no-mtp nonsense")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn('takes one model, and got "9b" and "nonsense"', p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_a_quant_that_is_not_there_is_named(self):
+        dst = self.quiet()
+        self.gguf(dst, "Qwen3.8-9B-Q8_0.gguf")
+        with mock.patch.dict(ENV, QUANT="Q4_K_M"):
+            p = self.run_kiln(os.path.join(dst, "kiln.bat"), "start 9b")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn("QUANT=Q4_K_M was asked for", p.out)
+        self.assertEqual(self.events(dst), [])
+
+    def test_a_draft_model_that_is_off_says_why(self):
+        text = read("scripts", "windows", "start.bat")
+        first, last = 'set "DRAFT_OFF="\n', "where the GPU has room\n"
+        block = text[text.index(first):text.index(last) + len(last)]
+        for files, no_mtp, says in (
+                ("mtp-x.gguf", "0", "MTP: disabled  (no MTP file in models\\)"),
+                ("mtp-x.gguf", "1", "MTP: disabled  (--no-mtp)"),
+                ("", "0", "MTP: disabled  (this model has none)")):
+            with self.subTest(says):
+                path = os.path.join(self.tmp, "draft.cmd")
+                with open(path, "w", newline="\r\n") as fh:
+                    fh.write('@echo off\nsetlocal enabledelayedexpansion\nset "MTP="\n'
+                             'set "USE_MTP=0"\nset "V_DRAFT_NAME=MTP"\nset "V_ID=9b"\n'
+                             'set "DRAFT_COL=MTP"\nset "V_MTP_FILES=%s"\nset "NO_MTP=%s"\n'
+                             % (files, no_mtp) + block + "exit /b 0\n")
+                p = self.run_line('cmd.exe /d /c "%s"' % path)
+                self.assertEqual(p.returncode, 0, p.out)
+                self.assertIn(says + "\r\n", p.out)
+                self.assertEqual("kiln get 9b downloads it" in p.out, "no MTP file" in says)
+
     def gguf(self, dst, *files, data=b"GGUF"):
         os.makedirs(os.path.join(dst, "models"), exist_ok=True)
         for name in files:
@@ -526,14 +799,15 @@ class FrontDoor(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.out)
         self.assertIn("   %s\r\n" % self.ODD_KEY, p.out)
 
-    def tunnel(self, log, tries=40):
-        """start.bat from the wait for the tunnel's address on, with `log`
-        as what cloudflared wrote."""
+    def tunnel(self, log, tries=40, since="echo Waiting for tunnel URL...\n", port=1):
+        """start.bat from the wait for the tunnel's address on, or from the
+        line `since`, with `log` as what cloudflared wrote."""
         text = read("scripts", "windows", "start.bat")
-        at = text.index("echo Waiting for tunnel URL...\n")
+        at = text.index(since)
         self.assertIn("if %TTRIES% GEQ 40 (", text)
         text = ('@echo off\nsetlocal enabledelayedexpansion\ncd /d "%~dp0..\\.."\n'
-                'call "%~dp0lib_ui.bat"\ncall "%~dp0lib_api_key.bat"\nset PORT=1\n'
+                'call "%~dp0lib_ui.bat"\ncall "%~dp0lib_api_key.bat"\n'
+                'call "%~dp0lib_python.bat"\n' + "set PORT=%d\n" % port +
                 'set CF_LOG=cloudflared-err.log\nset ALIAS=m\nset "TUNNEL_URL="\n'
                 'set "FEATURE_CURSOR=1"\n'
                 + text[at:].replace("GEQ 40 (", "GEQ %d (" % tries))
@@ -560,6 +834,26 @@ class FrontDoor(unittest.TestCase):
         self.assertIn("    %s\r\n" % self.ODD_KEY, out)
         self.assertEqual(events, ["hooks:ready:https://quiet-fox-1.trycloudflare.com/v1"])
         self.assertIsNone(kept)
+
+    def test_an_address_a_stranger_put_in_the_log_is_not_ours(self):
+        out, events, kept = self.tunnel(
+            "|  https://quiet-fox-1.trycloudflare.com  |\n"
+            "ERR Request failed dest=https://quiet-fox-1.trycloudflare.com/"
+            "?u=https://evil.trycloudflare.com type=http\n"
+            "ERR Request failed dest=https://evil.trycloudflare.com/ type=http\n")
+        self.assertNotIn("evil", out)
+        self.assertEqual(events, ["hooks:ready:https://quiet-fox-1.trycloudflare.com/v1"])
+
+    def test_no_tunnel_opens_to_another_program(self):
+        other = answering(health={}, models={})
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        out, events, kept = self.tunnel("", since="if not defined PY_EXE goto open_tunnel\n",
+                                        port=other.server_address[1])
+        self.assertIn("no tunnel. Another program on this PC", out)
+        self.assertNotIn("Starting Cloudflare tunnel", out)
+        self.assertIn("Another program on this PC answers on port", kept)
+        self.assertEqual(events, ["hooks:stop"])
 
     def test_the_address_cloudflared_could_not_reach_is_no_tunnel(self):
         out, events, kept = self.tunnel(self.UNREACHABLE)
@@ -596,15 +890,28 @@ class FrontDoor(unittest.TestCase):
         os.makedirs(os.path.join(dst, "llama-bin"))
         open(os.path.join(dst, "llama-bin", "llama-server.exe"), "w").close()
         p = self.run_kiln(os.path.join(dst, "kiln.bat"), "setup")
-        return p, os.listdir(folder)
+        return p, os.listdir(folder) if os.path.isdir(folder) else None
+
+    def test_setup_takes_the_cloudflared_that_is_on_path(self):
+        winget = tempfile.mkdtemp(dir=self.tmp)
+        open(os.path.join(winget, "cloudflared.exe"), "w").close()
+        with mock.patch.dict(ENV, PATH=ENV["PATH"] + os.pathsep + winget):
+            p, left = self.install(update=0, cloudflared=False)
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("cloudflared already installed", p.out)
+        self.assertIsNone(left)
 
     def test_setup_says_what_it_could_not_download(self):
-        p, left = self.install(update=1, cloudflared=False)
+        path = os.pathsep.join(d for d in ENV["PATH"].split(os.pathsep)
+                               if not os.path.exists(os.path.join(d, "cloudflared.exe")))
+        with mock.patch.dict(ENV, PATH=path):
+            p, left = self.install(update=1, cloudflared=False)
         self.assertEqual(p.returncode, 1, p.out)
         self.assertIn("UPDATE-STUB", p.out)
         self.assertIn("llama.cpp and cloudflared could not be installed", p.out)
         self.assertNotIn("Setup complete", p.out)
         self.assertNotIn("cloudflared installed.", p.out)
+        self.assertIn("Administrator prompt", p.out)
         self.assertEqual(left, [])
 
     def test_setup_completes_a_partial_llama_bin(self):
@@ -690,19 +997,25 @@ class FrontDoor(unittest.TestCase):
                       p.out)
         self.assertIn(" stopped cloudflared: the tunnel that was up is "
                       "closed", p.out)
+        # The verb in any case, as every other one.
+        p = self.run_kiln(kiln, "Enable tunnel")
+        self.assertIn("tunnel is on.", p.out)
+        p = self.run_kiln(kiln, "Disable tunnel")
+        self.assertEqual(p.returncode, 0, p.out)
+        self.assertIn("the tunnel that was up is closed", p.out)
         # None up: it says only what the switch did.
         os.remove(up)
         p = self.run_kiln(kiln, "disable tunnel")
         self.assertEqual(p.returncode, 0, p.out)
         self.assertIn("tunnel is already off.", p.out)
         self.assertNotIn("stopped cloudflared", p.out)
-        self.assertEqual(self.events(dst), ["stop", "8080", "True"] * 2)
+        self.assertEqual(self.events(dst), ["stop", "8080", "True"] * 3)
         # No other switch looks for a tunnel.
         open(up, "w").close()
         for tail in ("disable cursor", "enable cursor", "enable tunnel",
                      "disable holodeck", "features"):
             self.run_kiln(kiln, tail)
-        self.assertEqual(len(self.events(dst)), 6)
+        self.assertEqual(len(self.events(dst)), 9)
 
     def test_optimize_dispatch_and_switch(self):
         root = os.path.join(self.checkout(), "kiln.bat")

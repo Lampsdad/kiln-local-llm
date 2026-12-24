@@ -11,6 +11,7 @@ Hermetic: each test writes its own state.vscdb and its own .kiln folder
 in a temp directory. The real Cursor database, clipboard and processes
 are never touched.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import json
@@ -202,6 +203,56 @@ class Connecting(Sandbox):
         self.kiln_cursor("--url", "https://llm.example.com")
         self.assertEqual(self.read()["openAIBaseUrl"],
                          "https://llm.example.com/v1")
+
+    def test_your_own_address_outlives_stops_starts_and_quick_tunnels(self):
+        named = "https://llm.example.com/v1"
+        _, out = self.kiln_cursor("--url", named)
+        self.assertIn("stays on this address", out)
+        for argv in (("--unfollow",), ("--follow", NEXT), ("--unfollow",)):
+            code, out = self.run_cli(*argv)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(self.read()["openAIBaseUrl"], named, argv)
+            self.assertNotIn("this tunnel", out)
+        self.assertIn("stays on llm.example.com",
+                      self.kiln_cursor("--status")[1])
+        # kiln cursor without --url follows the tunnel again.
+        self.kiln_cursor()
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.read()["openAIBaseUrl"], NEXT)
+        self.kiln_cursor("--url", named)
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_a_quick_tunnels_address_is_not_one_to_stay_on(self):
+        self.kiln_cursor("--url", TUNNEL)
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.read()["openAIBaseUrl"], NEXT)
+
+    def test_off_says_when_another_checkout_had_cursor_first(self):
+        self.kiln_cursor()
+        os.rename(cursor.RECORD, cursor.RECORD + ".other")
+        self.kiln_cursor()
+        _, out = self.kiln_cursor("--off")
+        self.assertNotIn("has its own settings back", out)
+        self.assertIn("not known here", " ".join(out.split()))
+        self.assertIn(cursor.BACKUP, out)
+        os.rename(cursor.RECORD + ".other", cursor.RECORD)
+        _, out = self.kiln_cursor("--off")
+        self.assertNotIn("has its own settings back", out)
+        self.assertIn(cursor.BACKUP, out)
+
+    def test_a_stop_does_not_make_another_checkouts_url_known(self):
+        for between in (["--unfollow"], ["--unfollow", "--follow"]):
+            with self.subTest(between):
+                self.write(MINE)
+                self.kiln_cursor()
+                os.remove(cursor.RECORD)
+                self.kiln_cursor()
+                for step in between:
+                    self.run_cli(*([step, NEXT] if step == "--follow" else [step]))
+                _, out = self.kiln_cursor("--off")
+                self.assertNotIn("has its own settings back", out)
+                self.assertIn("not known here", " ".join(out.split()))
 
     def test_only_a_public_https_address_is_taken(self):
         before = self.read()
@@ -399,6 +450,70 @@ class Following(Sandbox):
         self.assertEqual(self.read()["openAIBaseUrl"],
                          "https://api.openai.com/v1")
 
+    def key_off(self):
+        self.write(dict(self.read(), useOpenAIKey=False))
+
+    def test_the_key_you_switch_off_stays_off(self):
+        self.kiln_cursor()
+        self.key_off()
+        for argv in (("--follow", NEXT), ("--unfollow",),
+                     ("--follow", TUNNEL)):
+            _, out = self.run_cli(*argv)
+            self.assertFalse(self.read()["useOpenAIKey"], argv)
+            self.assertEqual("kiln left it off" in " ".join(out.split()),
+                             argv[0] == "--follow")
+        # Asked for by name, it goes on; --off then gives back your off.
+        self.kiln_cursor()
+        self.assertTrue(self.read()["useOpenAIKey"])
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), dict(MINE, useOpenAIKey=False))
+
+    def test_the_key_you_switch_off_and_on_again_is_on(self):
+        self.kiln_cursor()
+        self.key_off()
+        self.run_cli("--unfollow")
+        self.write(dict(self.read(), useOpenAIKey=True))
+        self.run_cli("--follow", NEXT)
+        self.assertTrue(self.read()["useOpenAIKey"])
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_the_key_back_on_after_a_start_survives_the_stop(self):
+        self.kiln_cursor()
+        self.key_off()
+        self.run_cli("--follow", NEXT)
+        self.assertFalse(self.read()["useOpenAIKey"])
+        self.write(dict(self.read(), useOpenAIKey=True))
+        self.run_cli("--unfollow")
+        self.assertEqual(self.read()["useOpenAIKey"], MINE["useOpenAIKey"])
+        self.run_cli("--follow", NEXT)
+        self.assertTrue(self.read()["useOpenAIKey"])
+        self.kiln_cursor("--off")
+        self.assertEqual(self.read(), MINE)
+
+    def test_a_queued_kiln_cursor_turns_the_key_on_through_a_start(self):
+        self.kiln_cursor()
+        self.key_off()
+        self.run_cli("--follow", NEXT)
+        self.open = True
+        self.kiln_cursor("--no-wait")
+        self.run_cli("--follow", NEXT)
+        self.open = False
+        cursor.apply_pending()
+        self.assertTrue(self.read()["useOpenAIKey"])
+
+    def test_kiln_cursor_takes_back_a_queued_off(self):
+        self.kiln_cursor()
+        self.open = True
+        self.kiln_cursor("--off", "--no-wait")
+        with mock.patch.object(cursor, "live_server", lambda: ("", {})):
+            self.kiln_cursor("--no-wait")
+        self.run_cli("--follow", NEXT)
+        self.open = False
+        cursor.apply_pending()
+        self.assertEqual(self.read()["openAIBaseUrl"], NEXT)
+        self.assertTrue(os.path.exists(cursor.RECORD))
+
     def test_a_bad_follow_never_fails_the_start(self):
         self.kiln_cursor()
         code, _ = self.run_cli("--follow", "not a url")
@@ -523,6 +638,50 @@ class TheChat(Sandbox):
         self.assertEqual(self.chat()["modelName"], MODELS[0])
 
 
+class ACommitThatFails(Sandbox):
+    """Another program holds state.vscdb, or the disk is full: Cursor's
+    settings stay, and so must the record of what they were."""
+
+    def failing(self, *argv):
+        real = cursor._open
+
+        class Locked:
+            def __init__(self, con):
+                self.con = con
+
+            def execute(self, sql, *args):
+                if sql == "COMMIT":
+                    raise sqlite3.OperationalError("database is locked")
+                return self.con.execute(sql, *args)
+
+            def close(self):
+                self.con.close()
+        with mock.patch.object(cursor, "_open", lambda db: Locked(real(db))):
+            code, _ = self.run_cli(*argv)
+        self.assertEqual(code, 1)
+
+    def test_a_stop_that_fails_loses_nothing(self):
+        mine = json.loads(json.dumps(MINE))
+        mine["aiSettings"]["modelConfig"] = {"composer": CHAT}
+        for how in ((), ("--url", "https://llm.example.com/v1")):
+            with self.subTest(how):
+                self.write(mine)
+                self.kiln_cursor(*how)
+                self.failing("--db", self.db, "--off")
+                self.assertTrue(self.read()["openAIBaseUrl"].endswith("/v1"))
+                if not how:
+                    self.failing("--unfollow")
+                self.kiln_cursor("--off")
+                self.assertEqual(self.read(), mine)
+
+    def test_a_connect_that_fails_can_be_made_again(self):
+        self.failing("--db", self.db)
+        _, out = self.kiln_cursor()
+        self.assertNotIn("switched off", out)
+        self.assertIn(MODELS[0],
+                      self.read()["aiSettings"]["modelOverrideEnabled"])
+
+
 class WhileCursorIsOpen(Sandbox):
     def test_nothing_changes_until_it_closes(self):
         self.kiln_cursor()
@@ -536,6 +695,29 @@ class WhileCursorIsOpen(Sandbox):
         self.assertEqual(self.read()["openAIBaseUrl"], NEXT)
         self.assertFalse(os.path.exists(cursor.PENDING))
         self.assertFalse(os.path.exists(cursor.HEARTBEAT))
+
+    def test_a_stop_or_a_start_does_not_cancel_an_off_that_waits(self):
+        for argv in (("--unfollow",), ("--follow", NEXT)):
+            with self.subTest(argv):
+                self.write(json.loads(json.dumps(MINE)))
+                self.kiln_cursor()
+                self.open = True
+                self.kiln_cursor("--off", "--no-wait")
+                self.run_cli(*argv)
+                self.open = False
+                cursor.apply_pending()
+                self.assertEqual(self.read(), MINE)
+                self.assertFalse(os.path.exists(cursor.RECORD))
+
+    def test_a_start_makes_an_off_whose_waiter_is_gone(self):
+        # The PC shut down with Cursor open.
+        self.kiln_cursor()
+        self.open = True
+        self.kiln_cursor("--off", "--no-wait")
+        self.open = False
+        self.run_cli("--follow", NEXT)
+        self.assertEqual(self.read(), MINE)
+        self.assertFalse(os.path.exists(cursor.PENDING))
 
     def test_the_newest_change_wins_and_one_waiter_runs(self):
         self.kiln_cursor()
@@ -811,12 +993,14 @@ class Wiring(unittest.TestCase):
 
     def test_the_hooks_are_follow_and_unfollow(self):
         calls = []
+        # Only Cursor's: the others start and stop real processes.
+        alone = {"features": {n: n == "cursor" for n in features.MODULES}}
         with mock.patch.object(cursor, "main", calls.append):
-            features.run_hook("ready", "https://x/v1",
-                              settings={"features": {}})
-            features.run_hook("stop", settings={"features": {}})
+            features.run_hook("ready", "https://x/v1", settings=alone)
+            features.run_hook("stop", settings=alone)
             # Turned off, kiln leaves Cursor alone.
-            features.run_hook("stop", settings={"features": {"cursor": False}})
+            alone["features"]["cursor"] = False
+            features.run_hook("stop", settings=alone)
         self.assertEqual(calls, [["--follow", "https://x/v1"], ["--unfollow"]])
 
     def test_the_tunnel_service_goes_through_the_hooks(self):

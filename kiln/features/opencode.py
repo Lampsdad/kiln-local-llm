@@ -157,17 +157,21 @@ def provider_block(base_url, local, side=None):
 #  The config file
 # ---------------------------------------------------------------
 
+# Highest rank first: OpenCode reads all three and lays them over each
+# other, so a setting in one holds whichever file kiln writes to.
+CONFIG_NAMES = ("opencode.jsonc", "opencode.json", "config.json")
+
+
 def config_paths(override, side=None):
     """The global configs OpenCode reads that are there, the one that
     outranks the others first, or the one to make when none is."""
     if override:
-        return [os.path.abspath(os.path.expanduser(override))]
+        return [util.from_caller(override)]
     side = side or platform.here()
     xdg = side.getenv("XDG_CONFIG_HOME")
     base = side.local(xdg) if xdg else os.path.join(side.home, ".config")
     d = os.path.join(base, "opencode")
-    names = [os.path.join(d, name) for name in (
-        "opencode.jsonc", "opencode.json", "config.json")]
+    names = [os.path.join(d, name) for name in CONFIG_NAMES]
     return [p for p in names if os.path.isfile(p)] or [names[1]]
 
 
@@ -180,19 +184,34 @@ def load_config(path):
     return client_config.load_config(path, {"$schema": SCHEMA}, KEY)
 
 
+def provider_lists(path, doc):
+    """enabled_providers and disabled_providers as OpenCode ends up with
+    them: from doc, the config at path, and the global configs beside it.
+    One that cannot be read is left out."""
+    here, own = os.path.split(path)
+    out = {}
+    for name in CONFIG_NAMES if own in CONFIG_NAMES else (own,):
+        other = doc if name == own else client_config.read_or_empty(
+            load_config, os.path.join(here, name))
+        for key in ("enabled_providers", "disabled_providers"):
+            if key in other:
+                out.setdefault(key, other[key])
+    return out
+
+
 def check_enabled(doc, notes):
     """OpenCode hides providers an allow- or deny-list excludes. True
-    when this config shows the kiln provider."""
+    when doc, what provider_lists returned, shows the kiln provider."""
     shown = True
     enabled = doc.get("enabled_providers")
     if isinstance(enabled, list) and PROVIDER_ID not in enabled:
-        notes.append("This config sets enabled_providers without \"%s\", so"
+        notes.append("Your config sets enabled_providers without \"%s\", so"
                      " OpenCode will hide it. Add \"%s\" to that list."
                      % (PROVIDER_ID, PROVIDER_ID))
         shown = False
     disabled = doc.get("disabled_providers")
     if isinstance(disabled, list) and PROVIDER_ID in disabled:
-        notes.append("This config lists \"%s\" in disabled_providers, so"
+        notes.append("Your config lists \"%s\" in disabled_providers, so"
                      " OpenCode will hide it. Remove it from that list."
                      % PROVIDER_ID)
         shown = False
@@ -219,7 +238,7 @@ def put(path, block, alias, notes):
     if doc.get("provider") is None:
         doc["provider"] = {}
     doc["provider"][PROVIDER_ID] = block
-    visible = check_enabled(doc, notes)
+    visible = check_enabled(provider_lists(path, doc), notes)
     if not visible:
         # OpenCode would start on a model it does not list.
         if client_config.give_back(path, doc, MODEL_KEYS, on_kiln, notes):
@@ -281,21 +300,24 @@ def main(argv=None):
 def board_row(ctx):
     """OpenCode on the TUI's Clients line: whether it is here, wired to
     kiln, and the model it starts on."""
-    path = config_path(None)
-    doc = client_config.read_or_empty(load_config, path)
+    paths = config_paths(None)
+    docs = [client_config.read_or_empty(load_config, p) for p in paths]
     return {"label": NAME, "key": "o",
-            "here": bool(shutil.which(COMMAND)) or os.path.isfile(path),
-            "wired": PROVIDER_ID in (doc.get("provider") or {}),
-            "starts_on": doc.get("model") or ""}
+            "here": bool(shutil.which(COMMAND)) or os.path.isfile(paths[0]),
+            "wired": any(PROVIDER_ID in (d.get("provider") or {})
+                         for d in docs),
+            "starts_on": next((d["model"] for d in docs if d.get("model")),
+                              "")}
 
 
 def diagnose(ctx):
-    doc, _ = load_config(config_path(None))
+    path = client_config.wired_path(sys.modules[__name__]) or config_path(None)
+    doc, _ = load_config(path)
     providers = doc.get(KEY) or {}
     if PROVIDER_ID not in providers:
         return ("skip", "No kiln provider", "") if shutil.which(COMMAND) else None
     notes = []
-    check_enabled(doc, notes)
+    check_enabled(provider_lists(path, doc), notes)
     if notes:
         return "warn", "Provider hidden", "Check enabled_providers and disabled_providers"
     block = providers[PROVIDER_ID]

@@ -12,7 +12,11 @@ the machine present. Run by download.sh and download.bat:
 
 Exit 2 means the user chose to stop for lack of space.
 """
+import base64
+import glob
+import hashlib
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -147,15 +151,35 @@ if not sys.stderr.isatty():
     sys.stderr = Terminal(sys.stderr)
     os.environ.setdefault("TQDM_MININTERVAL", "1")
     one_row()
-from huggingface_hub import hf_hub_download
 repo, name, local = sys.argv[1], sys.argv[2], sys.argv[3]
-if name == local:
-    path = hf_hub_download(repo_id=repo, filename=name, local_dir="models")
-else:
-    got = hf_hub_download(repo_id=repo, filename=name,
-                          local_dir=os.path.join("models", ".download"))
-    path = os.path.join("models", local)
-    os.replace(got, path)
+
+
+def words(e):
+    text = str(e).strip()
+    return text.splitlines()[0] if text else type(e).__name__
+
+
+try:
+    from huggingface_hub import hf_hub_download
+    if name == local:
+        path = hf_hub_download(repo_id=repo, filename=name, local_dir="models")
+    else:
+        got = hf_hub_download(repo_id=repo, filename=name,
+                              local_dir=os.path.join("models", ".download"))
+        path = os.path.join("models", local)
+        os.replace(got, path)
+except KeyboardInterrupt:
+    sys.exit(130)
+except Exception as e:
+    # Offline, a full disk. huggingface_hub's own last error often says
+    # less than the one it began with.
+    first = e
+    while first.__cause__ or first.__context__:
+        first = first.__cause__ or first.__context__
+    print("ERROR: %s was not downloaded: %s" % (name, words(e)), file=sys.stderr)
+    if words(first) != words(e):
+        print("       It began with: " + words(first), file=sys.stderr)
+    sys.exit(1)
 print(f"    saved: {path} ({os.path.getsize(path)/1e9:.1f} GB)")
 '''
 
@@ -194,6 +218,12 @@ def at_terminal():
         return False
 
 
+def said_no(answer):
+    """No to a [Y/n] question. Ctrl+D is a no: it is how some people back
+    out of one, and only Enter takes the default."""
+    return answer is None or answer.strip().lower().startswith("n")
+
+
 def build_too_old(vid, preview=False, yes=False):
     """True, having said why, when the llama.cpp in llama-bin/ is older
     than this model needs and kiln update could not bring it up to date.
@@ -223,7 +253,7 @@ def build_too_old(vid, preview=False, yes=False):
         return False
     # Asked only at a terminal, and not with --yes. kiln tui runs this
     # with stdin closed, once its download dialog has said the same.
-    if not yes and at_terminal() and ask(" Upgrade llama.cpp now? [Y/n] ").strip().lower().startswith("n"):
+    if not yes and at_terminal() and said_no(ask(" Upgrade llama.cpp now? [Y/n] ")):
         say("", " llama.cpp was left as it was, and nothing was downloaded.")
         return True
     # No stdin: update.bat ends on a pause, which would hold the
@@ -266,8 +296,12 @@ def fetch_unix(repo, name, local=""):
         print("[*] models/%s is empty; replacing it." % local)
         os.remove(path)
     print("[*] Downloading %s from %s ..." % (name, repo))
-    rc = subprocess.run([PY, "-", repo, name, local], input=FETCH,
-                        universal_newlines=True).returncode
+    try:
+        rc = subprocess.run([PY, "-", repo, name, local], input=FETCH,
+                            universal_newlines=True).returncode
+    except KeyboardInterrupt:
+        say("", " Stopped. Run kiln get again to go on from here.")
+        raise
     # A fetch killed by a signal exits 128+N, as the shell reported it.
     return 128 - rc if rc < 0 else rc
 
@@ -276,23 +310,50 @@ def gb(n):
     return "%.1f GB" % (n / 1e9)
 
 
+def unfinished(remote, local):
+    """The room that a stopped download of REMOTE already takes. The names
+    are huggingface_hub 1.12's (_local_folder.py). One this does not find
+    counts as nothing, which only asks for more room than is needed."""
+    folder, name = posixpath.split(remote)
+    stem = base64.urlsafe_b64encode(
+        hashlib.sha1((name + ".metadata").encode()).digest()).decode()
+    held = []
+    for path in glob.glob(os.path.join(
+            "models", *([] if remote == local else [".download"]),
+            ".cache", "huggingface", "download", folder, stem + ".*.incomplete")):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        # Xet writes the parts of a file out of order, so its size can be
+        # that of the whole while most of it is a hole.
+        held.append(min(st.st_size, getattr(st, "st_blocks", st.st_size) * 512))
+    # One per version of the file. Which is the current one is not known
+    # here, so the smallest.
+    return min(held) if held else 0
+
+
 def left_to_get(vid, quant, files, plan, shared=None):
-    """(lines to print, bytes): what is still to download, excluding
-    complete files. The registry gives a single total for split weights,
-    so subtract parts on disk."""
+    """(lines to print, bytes, bytes held): what is still to download,
+    excluding complete files, and how much of the room for that a stopped
+    download already takes. Not less to download: huggingface_hub fetches
+    a file from Xet from its start again. The registry gives a single
+    total for split weights, so subtract parts on disk. shared, a dict, is
+    given the room each file still needs, and skips those already in it."""
     from kiln.core import hardware
     fam = hardware.MODELS[vid]
     extras = {x.local: x.bytes for field in ("mtp_heads", "mmproj")
               for x in fam[field].values()}
-    out = []
+    out, held = [], []
 
-    def row(names, total):
-        existing = 0
+    def row(names, total, remote=""):
+        existing = partial = 0
         missing = []
         for name in names:
             path = os.path.join("models", name)
             if not os.path.isfile(path):
                 missing.append(name)
+                partial += unfinished(remote or name, name)
                 continue
             size = os.path.getsize(path)
             if size:
@@ -303,6 +364,9 @@ def left_to_get(vid, quant, files, plan, shared=None):
             out.append("   %12s  %s  (already in models/, skipped)" % (gb(total), names[-1]))
             return 0
         remaining = total - existing if existing < total else total
+        held.append(min(partial, remaining))
+        if shared is not None:
+            shared[names[-1]] = remaining - held[-1]
         out.append("   %12s  %s" % (gb(remaining), ("\n" + " " * 17).join(missing)))
         return remaining
 
@@ -314,30 +378,40 @@ def left_to_get(vid, quant, files, plan, shared=None):
                 if name in shared:
                     out.append("   Already counted with the first build: " + name)
                     continue
-                shared.add(name)
-            need += row([name], extras[name])
-    return out, need
+            need += row([name], extras[name], plan["REC_%s_FILE" % kind])
+    return out, need, sum(held)
+
+
+def models_disk():
+    """A folder on the disk models/ is on: it can be a link to another."""
+    return "models" if os.path.isdir("models") else "."
 
 
 def show_plan(vid, quant, files, plan, shared=None):
-    """Print what is left to download and the room for it; the bytes."""
-    rows, need = left_to_get(vid, quant, files, plan, shared)
+    """Print what is left to download and the room for it; the bytes.
+    shared holds what the builds before this one will take."""
+    before = sum((shared or {}).values())
+    rows, need, held = left_to_get(vid, quant, files, plan, shared)
     say(" Files:", *rows)
     print(" To download: ~%s (%s bytes)" % (gb(need), "{:,}".format(need)))
+    if held:
+        print(" Room held  : %s, by a download that stopped" % gb(held))
     try:
-        free = shutil.disk_usage(".").free
-        print(" Free here  : %s" % gb(free))
-        if free < need:
-            say(" [WARN] not enough free space for this download.",
+        free = shutil.disk_usage(models_disk()).free
+        print(" Free here  : %s%s" % (gb(free), before and
+                                      ", and the first build takes %s of it" % gb(before) or ""))
+        if need and free < before + need - held:
+            say(" [WARN] not enough free space for %s." % (
+                "both" if before else "this download"),
                 "        kiln clean reclaims space from superseded files.")
     except OSError:
         pass
     return need
 
 
-def unix(preview=False, yes=False, shared=None, env=None):
-    if env is None:
-        env = os.environ
+def plan_unix(env, preview, yes, shared):
+    """Choose one build's files and print them with their size. (files,
+    plan, bytes to get), or None, having said why, when it stops here."""
     vid, quants = env["V_ID"], env.get("V_QUANTS", "")
     plan = dict.fromkeys(SIDE + ("REC_QUANT", "REC_TOTAL_GB", "TIER_LABEL", "GPU_NAME"), "")
     plan.update(REC_CTX="0", REC_BELOW_MIN="0", REC_BELOW_QUALITY="0", VRAM_MIB="0", PROBED="0")
@@ -345,7 +419,7 @@ def unix(preview=False, yes=False, shared=None, env=None):
     # chooses. Either way the same call resolves which MTP head and
     # which mmproj precision fit alongside it.
     if build_too_old(vid, preview, yes):
-        return 1
+        return None
     quant = env.get("QUANT", "")
     # A quant this model does not have would fetch a file that is not
     # there. Since Qwen4 became the pick on 32 GB, QUANT= on its own
@@ -354,7 +428,7 @@ def unix(preview=False, yes=False, shared=None, env=None):
         say(" %s has no %s quant; it has %s." % (env.get("V_LABEL") or vid, quant, quants))
         if vid != "base":
             say(" For the Qwen3.8 27B, name it too:  VARIANT=base QUANT=%s ./kiln.sh get" % quant)
-        return 1
+        return None
     got = kv("--recommend", "--family", vid, *(["--quant", quant] if quant else []))
     plan.update((k, v) for k, v in got.items() if k in plan)
     quant = quant or plan["REC_QUANT"]
@@ -366,8 +440,16 @@ def unix(preview=False, yes=False, shared=None, env=None):
         quant = "Q5_K_M" if vid in ("9b", "4b") else "UD-Q5_K_XL"
         if quants and " %s " % quant not in " %s " % quants:
             quant = quants.split(" ")[-1]
-        say("NOTE: could not size this GPU; defaulting to %s." % quant,
-            "      Set QUANT=... if that is not what you want.")
+        if plan["PROBED"] == "1":
+            fits = kv("--recommend").get("REC_FAMILY")
+            say("NOTE: no quant of %s fits this GPU. Taking %s, in case it is" % (
+                env.get("V_LABEL") or vid, quant),
+                "      for another machine. Set QUANT=... for a different one.")
+            if fits and fits != vid:
+                print("      For this one: ./kiln.sh get %s" % fits)
+        else:
+            say("NOTE: could not size this GPU; defaulting to %s." % quant,
+                "      Set QUANT=... if that is not what you want.")
 
     file = "%s-%s%s.gguf" % (env["V_PREFIX"], quant, env.get("V_SPLIT", ""))
     # Every file of the quant, part 1 last: it is the one the start
@@ -391,24 +473,18 @@ def unix(preview=False, yes=False, shared=None, env=None):
         say("", " NOTE: a low-bit quant, below the quality floor; expect weaker output.")
     say(RULE, "")
 
-    # Shown before anything is installed or fetched, for a metered
-    # connection. Only someone at a terminal is asked; kiln tui asks in
-    # its own dialog and runs this with stdin closed, and a script has
-    # nobody to ask.
     need = show_plan(vid, quant, files, plan, shared)
     print()
     if preview:
         say(" A preview: nothing was downloaded. To download these:",
             "   %s./kiln.sh get %s" % ("QUANT=%s " % env["QUANT"] if env.get("QUANT") else "",
                                       vid))
-        return 0
-    if not need:
-        return 0
-    if not yes and at_terminal() and \
-            ask(" Download ~%s now? [Y/n] " % gb(need)).strip().lower().startswith("n"):
-        say("", " Nothing was downloaded.")
-        return 1
+    return files, plan, need
 
+
+def install_hub(windows=False):
+    """huggingface_hub and, where it installs, hf_transfer. Not 0 when there
+    is no huggingface_hub to download with."""
     # Fedora and Debian refuse a plain pip install into the system
     # interpreter (PEP 668). Use huggingface_hub if it is already
     # importable. Otherwise try a normal install, then a user install
@@ -418,7 +494,8 @@ def unix(preview=False, yes=False, shared=None, env=None):
     pip = [PY, "-m", "pip", "install", "-q"]
     user = ["--user", "--break-system-packages"]
     have = modules()
-    if "huggingface_hub" in have:
+    if "huggingface_hub" in have and not (
+            windows and hub_too_old(have["huggingface_hub"])):
         print("[OK] huggingface_hub already available.")
     else:
         print("[*] Installing huggingface_hub...")
@@ -428,11 +505,42 @@ def unix(preview=False, yes=False, shared=None, env=None):
             if rc:
                 return rc
     if "hf_transfer" not in have:
-        subprocess.call(pip + user + ["hf_transfer"], stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL)
+        # An older pip on Windows does not know --break-system-packages,
+        # and nothing there needs it.
+        subprocess.call(pip + ([] if windows else user) + ["hf_transfer"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         have = modules()
     use_transfer(have)
+    return 0
 
+
+def unix(preview=False, yes=False, envs=None):
+    """envs: each build's V_ fields. kiln get both gives two, so that the
+    room for both is known before the first is fetched."""
+    shared, builds = {}, []
+    for env in envs or [os.environ]:
+        build = plan_unix(env, preview, yes, shared)
+        if build is None:
+            return 1
+        builds.append((env,) + build)
+    need = sum(build[-1] for build in builds)
+    if preview or not need:
+        return 0
+    # Shown before anything is installed or fetched, for a metered
+    # connection. Only someone at a terminal is asked; kiln tui asks in
+    # its own dialog and runs this with stdin closed, and a script has
+    # nobody to ask.
+    if not yes and at_terminal() and said_no(ask(" Download ~%s now? [Y/n] " % gb(need))):
+        say("", " Nothing was downloaded.")
+        return 1
+    rc = install_hub()
+    for env, files, plan, left in builds:
+        if left and not rc:
+            rc = fetch_build(env, files, plan)
+    return rc
+
+
+def fetch_build(env, files, plan):
     os.makedirs("models", exist_ok=True)
     jobs = [(env["V_REPO"], f) for f in files]
     # Only for families that have them, and only when the card left
@@ -443,8 +551,9 @@ def unix(preview=False, yes=False, shared=None, env=None):
     for job in jobs:
         rc = fetch_unix(*job)
         if rc:
+            say("", " Run kiln get again to go on from here.")
             return rc
-    say("", "Done. Launch with VARIANT=%s ./kiln.sh start" % vid)
+    say("", "Done. Launch with VARIANT=%s ./kiln.sh start" % env["V_ID"])
     return 0
 
 
@@ -489,14 +598,17 @@ BUILD_MENU = """\
 
 
 def ask(prompt):
-    """cmd's set /p: the prompt, then one line. Read a byte at a time so
-    the rest of the input is left for whatever reads it next."""
+    """cmd's set /p: the prompt, then one line, or None at the end of the
+    input. Read a byte at a time so the rest of the input is left for
+    whatever reads it next."""
     sys.stdout.write(prompt)
     sys.stdout.flush()
     got = b""
     while not got.endswith(b"\n"):
         byte = os.read(0, 1)
         if not byte:
+            if not got:
+                return None
             break
         got += byte
     return got.decode(errors="replace").rstrip("\r\n")
@@ -533,17 +645,17 @@ def quant_menu(vid, draft="MTP"):
 
 
 def space_ok(total_gb):
-    """Free space on the checkout's own drive, in GB of 10^9 bytes, the
+    """Free space on the drive models/ is on, in GB of 10^9 bytes, the
     unit of the sizes shown, with 5 GB of working margin."""
     need = float(total_gb) + 5
     try:
-        free = shutil.disk_usage(".").free / 1e9
+        free = shutil.disk_usage(models_disk()).free / 1e9
     except Exception:
         # A free-space query that fails counts as not enough room, so
         # the user still gets the "Continue anyway?" choice.
         traceback.print_exc()
         return False
-    print("  Free space on {} : {:.1f} GB".format(os.path.splitdrive(os.path.abspath("."))[0], free))
+    print("  Free space on {} : {:.1f} GB".format(os.path.splitdrive(os.path.realpath(models_disk()))[0], free))
     print("  Recommended free  : {:.1f} GB  (includes 5 GB working margin)".format(need))
     return free >= need
 
@@ -638,8 +750,8 @@ def windows(want, preview=False, shared=None):
         return 0
 
     # Room for what is left, not for the files that are here already.
-    need = left_to_get(vid, quant, files, plan)[1]
-    ok = not need or space_ok("%.1f" % (need / 1e9))
+    need, held = left_to_get(vid, quant, files, plan)[1:]
+    ok = not need or space_ok("%.1f" % ((need - held) / 1e9))
     print()
     if not ok:
         say(" WARNING: not enough free space. Run: kiln clean", "")
@@ -648,15 +760,8 @@ def windows(want, preview=False, shared=None):
             return 2
 
     if need:
-        have = modules()
-        wanted = [] if "huggingface_hub" in have and not hub_too_old(have["huggingface_hub"]) else [HUB]
-        if "hf_transfer" not in have:
-            wanted.append("hf_transfer")
-        if wanted:
-            print(" Installing/upgrading huggingface_hub...")
-            subprocess.call([PY, "-m", "pip", "install", "-q"] + wanted)
-            have = modules()
-        use_transfer(have)
+        if install_hub(windows=True):
+            return 1
         if not os.path.exists("models"):
             os.mkdir("models")
 
@@ -710,26 +815,22 @@ def main(argv):
                 print(WINDOWS_HELP)
                 return 0
             if preview and want.lower() == "both":
-                shared = set()
+                shared = {}
                 return windows("base", True, shared) or windows("ablit", True, shared)
             return windows(want, preview)
-        flags = argv[2:]
-        if flags == ["--dry-run", "both"]:
-            shared = set()
-            for variant in ("base", "ablit"):
-                env = kv("--variant", variant)
-                if not env.get("V_ID"):
-                    return 1
-                env["QUANT"] = os.environ.get("QUANT", "")
-                if unix(preview=True, shared=shared, env=env):
-                    return 1
-            return 0
+        flags, envs = argv[2:], None
+        if flags[-1:] == ["both"]:
+            flags.pop()
+            envs = [dict(kv("--variant", v), QUANT=os.environ.get("QUANT", ""))
+                    for v in ("base", "ablit")]
+            if not all(env.get("V_ID") for env in envs):
+                return 1
         bad = [a for a in flags if a not in ("--dry-run", "--yes")]
         if bad:
             print("kiln get: unknown option '%s' (use --dry-run or --yes)" % bad[0],
                   file=sys.stderr)
             return 1
-        return unix(preview="--dry-run" in flags, yes="--yes" in flags)
+        return unix(preview="--dry-run" in flags, yes="--yes" in flags, envs=envs)
     except KeyboardInterrupt:
         return 130
 

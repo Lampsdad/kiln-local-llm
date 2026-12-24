@@ -10,6 +10,7 @@ from where the next tensor starts, so the files built here hold tensors
 of made-up types and sizes, and metadata of every kind the reader has
 to step over, vocabulary-style string arrays among them.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import struct
 import sys

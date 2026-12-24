@@ -51,7 +51,7 @@ Usage:
     hardware.py --detect                 what is in this machine
     hardware.py --recommend              what to download and run on it
     hardware.py --size-model PATH [...]  context for a file already on disk
-    hardware.py --table [gemma|inkling|qwen4]  the docs/models.md matrix
+    hardware.py --table [gemma|inkling|qwen4|glimmer]  the docs/models.md matrix
 """
 
 import argparse
@@ -177,6 +177,8 @@ TIERS = [
 
 
 def tier_for(vram_mib):
+    if not vram_mib:        # detect_gpu's "no idea"
+        return "unknown", "GPU memory not readable"
     for floor, tid, label in TIERS:
         if vram_mib >= floor:
             return tid, label
@@ -324,6 +326,14 @@ def session_ctx(ctx, slots):
     return max(ctx - (slots - 1) * SLOT_CTX, ctx // 2)
 
 
+def _cache_ram_set():
+    """KILN_CACHE_RAM as MiB, or None when it is not set or no number."""
+    try:
+        return max(0, int(os.environ.get("KILN_CACHE_RAM", "")))
+    except ValueError:
+        return None
+
+
 def cache_ram_mib(ram_mib=None, on_card=True):
     """What `kiln start` passes as --cache-ram, in MiB, or 0 to leave
     llama.cpp's own 8 GiB: half of system RAM less CACHE_RAM_SPARE for
@@ -335,12 +345,9 @@ def cache_ram_mib(ram_mib=None, on_card=True):
     on macOS, and with on_card false, which is a start whose window
     kiln could not size for a card. KILN_CACHE_RAM sets it outright
     (0: llama.cpp's own)."""
-    env = os.environ.get("KILN_CACHE_RAM", "").strip()
-    if env:
-        try:
-            return max(0, int(env))
-        except ValueError:
-            pass
+    forced = _cache_ram_set()
+    if forced is not None:
+        return forced
     if sys.platform == "darwin" or not on_card:
         return 0
     if ram_mib is None:
@@ -768,8 +775,9 @@ def cmd_report(args):
             print("  %-*s  %s" % (width, name, said))
         print(rule)
         print()
-    print(" %s%s   downloads exactly this%s"
-          % (c(90), "kiln get" if win else "./kiln.sh get", c(0)))
+    print(" %s%s%s" % (c(90), ("kiln get" if win else "./kiln.sh get") + (
+        "   downloads exactly this" if dict(wanted)["REC_OK"] else
+        " NAME   downloads the model you name; kiln has no pick here"), c(0)))
     if others and not others[1]:
         print(" %s%s %s prepares yours.%s" % (
             c(90), others[0], "kiln share" if win else "./kiln.sh share", c(0)))
@@ -806,6 +814,15 @@ def cmd_size_model(args):
         # it, and its size would be a fraction of the real one.
         emit([("PROBED", 0), ("CTX", 0), ("ERROR", "missing-part")])
         return 1
+    # Said here, once a start, and not where they are read: kiln tui asks
+    # there all the time.
+    if os.environ.get("KILN_SLOTS", "").strip() and not config.slots_forced():
+        sys.stderr.write("kiln: KILN_SLOTS=%s is not a whole number from 1 to "
+                         "%d, so it is not used.\n"
+                         % (os.environ["KILN_SLOTS"], config.SLOTS_MAX))
+    if os.environ.get("KILN_CACHE_RAM", "").strip() and _cache_ram_set() is None:
+        sys.stderr.write("kiln: KILN_CACHE_RAM=%s is not a number of MiB, so "
+                         "it is not used.\n" % os.environ["KILN_CACHE_RAM"])
     vram = args.vram if args.vram else detect_gpu()[0]
     weights = gpu_mib(fam, quant_of(fam, base), nbytes)
     files = weights, file_mib(args.mtp), file_mib(args.mmproj)
@@ -834,6 +851,8 @@ def cmd_size_model(args):
         ("SLOTS_SUGGESTED", slots_for(whole)),
         ("SESSION_CTX", session_ctx(ctx, slots)),
         ("CACHE_RAM", cache_ram_mib(on_card=ctx > 0) or ""),
+        # Under this start.sh says that a window is small.
+        ("MIN_CTX", MIN_CTX),
     ]
 
     # Would this machine have chosen a different QUANT of the same

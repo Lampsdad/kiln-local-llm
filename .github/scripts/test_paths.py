@@ -8,6 +8,7 @@ is the fallback when start.sh cannot be read. So this pins each module's
 ROOT to this checkout and each path it reads to its place there. It also
 runs every name through the one entry, kiln/__main__.py, and checks that
 each old scripts/<name>.py path still reaches that entry."""
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import json
 import os
 import shutil
@@ -143,6 +144,7 @@ class Entry(unittest.TestCase):
         "switch": (["--help"], {}, 0, "usage: kiln switch"),
         "tunnel": ([], {}, 2, "usage: tunnel watch"),
         "community": (["--help"], {}, 0, "usage: kiln share"),
+        "tui": (["--help"], {}, 0, "usage: kiln tui"),
         "selfupdate": (["--help"], {}, 0, "usage: kiln self-update"),
         # argv[0] is the module's own file, as when it was run directly.
         "bench": (["--help"], {}, 0, "usage: bench.py"),
@@ -156,19 +158,22 @@ class Entry(unittest.TestCase):
     def test_every_name_runs_its_module(self):
         root = sandbox(self)
         main = os.path.join(root, "kiln", "__main__.py")
-        self.assertEqual(set(self.CASES) | {"tui"}, set(entry.MODULES))
+        self.assertEqual(set(self.CASES), set(entry.MODULES))
         for name, (args, env, code, says) in sorted(self.CASES.items()):
             with self.subTest(name):
                 r = run([sys.executable, main, name] + args, root, **env)
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
                 self.assertIn(says, r.stdout)
                 self.assertNotIn("Traceback", r.stderr)
-        # tui ignores its arguments and opens the app wherever Textual
-        # imports. -S hides site-packages, and with no venv in the
-        # sandbox and no terminal it only says how to install Textual.
-        r = run([sys.executable, "-S", main, "tui"], root)
+        # Without a terminal tui says so and ends, Textual or not.
+        r = run([sys.executable, main, "tui"], root)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("kiln tui needs", r.stdout)
+        if sys.version_info < (3, 9):
+            self.assertIn("kiln tui needs Python 3.9", r.stdout)
+            self.assertEqual(len(r.stdout.splitlines()), 2, r.stdout)
+        else:
+            self.assertIn("kiln tui needs a terminal", r.stdout)
+            self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
         # None of it left bytecode in the package.
         left = [d for d, _, _ in os.walk(os.path.join(root, "kiln"))
                 if os.path.basename(d) == "__pycache__"]

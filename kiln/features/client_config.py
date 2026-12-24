@@ -165,13 +165,40 @@ def _create(path, mode, newline):
     return open(fd, "w", encoding="utf-8", newline=newline)
 
 
+def _backup_path(first, raw):
+    """Where a copy of raw goes before kiln rewrites it, or None when it
+    needs none: there is a copy already, or nothing would be lost."""
+    if not os.path.exists(first):
+        return first
+    if _scan(raw, _drop_comment) == raw:
+        return None
+    n, path = 1, first
+    while os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() == raw:
+                    return None
+        except (OSError, ValueError):
+            pass
+        n += 1
+        path = "%s%d" % (first, n)
+    return path
+
+
 def save_config(path, doc, raw, private=False):
-    """Write doc to path, atomically. Returns the backup made, if any.
+    """Write doc to path, atomically. Returns the backup made, if any:
+    PATH.kiln.bak, the file as it was before kiln first touched it. Your
+    comments do not survive a JSON round-trip, so ones added since get a
+    copy of their own, PATH.kiln.bak2 and on.
 
     private creates missing directories 0700 and a new file 0600, as pi
     does for its agent directory. OpenCode's are left to the umask.
     """
     text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:      # half of an emoji, as "\ud83d"
+        text = json.dumps(doc, indent=2) + "\n"
     if raw is not None and text == raw:
         return None
     # A dotfiles symlink stays a symlink: write through it, not over it.
@@ -188,11 +215,9 @@ def save_config(path, doc, raw, private=False):
             mode = 0o600 if private else 0o666
         _makedirs(d, 0o700 if private else 0o777)
         backup = None
-        # Comments do not survive a JSON round-trip. The backup keeps the
-        # file as it was before kiln first touched it, so later runs must
-        # not overwrite it with kiln's own output.
-        if raw is not None and not os.path.exists(real + ".kiln.bak"):
-            backup = real + ".kiln.bak"
+        if raw is not None:
+            backup = _backup_path(real + ".kiln.bak", raw)
+        if backup:
             with _create(backup, mode, "") as fh:
                 fh.write(raw)
         tmp = real + ".kiln.tmp"
@@ -286,19 +311,23 @@ def forget_displaced(path, keys, notes):
 #  One config
 # ---------------------------------------------------------------
 
-def has_provider(cli, path):
-    """Whether the config at path has a kiln provider."""
-    return cli.PROVIDER_ID in (cli.load_config(path)[0].get(cli.KEY) or {})
+def wired_path(cli, side=None):
+    """The config of side's client that has a kiln provider, the one it
+    ranks highest, or "". The client reads all of them, so a file made
+    after kiln wrote to another does not hide it."""
+    for path in cli.config_paths(None, side):
+        if cli.PROVIDER_ID in (cli.load_config(path)[0].get(cli.KEY) or {}):
+            return path
+    return ""
 
 
 def follow_config(cli, side, url, local, alias, notes):
     """What kiln start does on side: rewrite the kiln provider for the
     server now running, and start the client on alias. A config with no
     kiln provider is left alone. Returns the path written, or ""."""
-    path = cli.config_path(None, side)
-    if not has_provider(cli, path):
-        return ""
-    cli.put(path, cli.provider_block(url, local, side), alias, notes)
+    path = wired_path(cli, side)
+    if path:
+        cli.put(path, cli.provider_block(url, local, side), alias, notes)
     return path
 
 
@@ -509,14 +538,15 @@ BOARD_WIRED = {"sh": re.compile(rb'"kiln"[ \t\v\f\r]*:'),
 
 
 def next_hint(cli, front):
-    """The status board's hint: the client is on PATH, and its config, if
-    it has one, names no kiln provider."""
+    """The status board's hint: the client is on PATH, and no config it
+    has names a kiln provider."""
     if not shutil.which(cli.COMMAND):
         return None
     try:
-        with open(cli.config_path(None), "rb") as fh:
-            if BOARD_WIRED[front].search(fh.read()):
-                return None
+        for path in cli.config_paths(None):
+            with open(path, "rb") as fh:
+                if BOARD_WIRED[front].search(fh.read()):
+                    return None
     except (OSError, util.Refused):    # no config, or none readable
         pass
     return {"verb": cli.COMMAND,

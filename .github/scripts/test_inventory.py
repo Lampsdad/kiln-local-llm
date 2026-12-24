@@ -2,6 +2,7 @@
 
 Count filesystem calls instead of timing them. Use only temporary files.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 from pathlib import Path
 import stat

@@ -1,8 +1,8 @@
 """
-What kiln tui's screens share: text shown as it is given, the log pane,
-the yes / no dialog and the width a terminal counts as narrow under.
-tui_app.py and tui_bench.py both draw with these. Nothing here imports
-either of them.
+What kiln tui's screens share: text shown as it is given, the API key
+masked, the log pane, the yes / no dialog and the width a terminal
+counts as narrow under. tui_app.py and tui_bench.py both draw with
+these. Nothing here imports either of them.
 """
 
 import sys
@@ -16,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Label, RichLog, Static
 
 sys.dont_write_bytecode = True
+from kiln.core import server  # noqa: E402
 
 # Columns below this: the machine panel folds into one line of the
 # server panel, and tables drop their least useful columns.
@@ -108,3 +109,20 @@ class Confirm(ModalScreen):
 
     def action_answer(self, value):
         self.dismiss(value)
+
+
+def redact(text, key):
+    """text with the API key masked as the server panel shows it. A
+    start's output prints the whole key for pasting into Cursor, and the
+    Activity pane is on screen for anyone looking or sharing it; k still
+    copies the key."""
+    # Each line: llama-server takes one key a line from the file. A key
+    # of your own (kiln key set) can be short, and shows none of itself,
+    # or have spaces in it.
+    for one in (key or "").splitlines():
+        one = one.strip()
+        if len(one) >= server.SHORT_KEY:
+            text = text.replace(one, one[:6] + "\u2026" + one[-4:])
+        elif len(one) >= 4:
+            text = text.replace(one, "********")
+    return text

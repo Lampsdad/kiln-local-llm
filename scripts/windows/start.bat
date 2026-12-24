@@ -43,11 +43,15 @@ call "%~dp0lib_ui.bat"
 :: for a Cursor agent loop.
 ::
 :: Test %1 UNQUOTED, not %~1: a genuinely absent argument ends the
-:: loop, and an empty quoted one is skipped.
+:: loop, and an empty quoted one is skipped. A second model is refused:
+:: ignored, a typo in the line would start something else.
 set "NO_MTP=0"
 set "WANT="
 :parse_args
 if "%1"=="" goto args_done
+set "EXTRA="
+if defined WANT set "EXTRA=%~1"
+if /I "%EXTRA%"=="--no-mtp" set "EXTRA="
 if /I "%~1"=="--no-mtp" (
     set "NO_MTP=1"
 ) else (
@@ -58,6 +62,10 @@ set "OPT=%~1"
 if /I "%OPT%"=="--no-mtp" set "OPT="
 if defined OPT if "%OPT:~0,1%"=="-" (
     echo  ERROR: unknown start option "%OPT%" -- use --no-mtp, or see kiln help.
+    exit /b 1
+)
+if defined EXTRA (
+    echo  ERROR: kiln start takes one model, and got "%WANT%" and "%EXTRA%".
     exit /b 1
 )
 :: shift /1, NEVER a bare shift: a bare shift renumbers %0 as well,
@@ -87,6 +95,8 @@ set PORT=8080
 set LOG=server.log
 set CF_LOG=cloudflared-err.log
 set CF_EXE=C:\Program Files (x86)\cloudflared\cloudflared.exe
+:: Where kiln setup puts it. One on PATH will do, as from winget.
+if not exist "%CF_EXE%" for %%I in (cloudflared.exe) do if not "%%~$PATH:I"=="" set "CF_EXE=%%~$PATH:I"
 :: The alias is the name Cursor lists, so the two variants must not
 :: share one -- quietly talking to the wrong model is the exact
 :: failure this picker exists to prevent.
@@ -110,6 +120,7 @@ if not defined MODEL if defined EMPTY (
 )
 if not defined MODEL (
     echo  ERROR: no %V_LABEL% weights found in models\
+    if defined QUANT echo  QUANT=!QUANT! was asked for, and only that quant was looked for.
     echo  Run: kiln get %V_ID%
     pause & exit /b 1
 )
@@ -213,10 +224,12 @@ set "SLOTS_SET=1"
 set "SLOTS_SUGGESTED=1"
 set "SESSION_CTX=0"
 set "CACHE_RAM="
+:: The window an agent needs, in tokens; :optimize says when it gets less.
+set "MIN_CTX=0"
 
 call "%~dp0lib_python.bat"
 set "HW_KEYS="
-if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%" 2^>nul`) do (set "%%A=%%B"& set "HW_KEYS=1")
+if defined PY_EXE for /f "usebackq tokens=1,* delims==" %%A in (`%PY_EXE% "%~dp0..\..\kiln\__main__.py" hardware --size-model "%MODEL%" --mtp "%PROBE_MTP%" --mmproj "%PROBE_MMPROJ%"`) do (set "%%A=%%B"& set "HW_KEYS=1")
 :: No Python, or hardware.py printed nothing (it failed): llama.cpp
 :: sizes the window, where probe_hardware.ps1 used to step in.
 if not defined HW_KEYS goto :sized
@@ -294,7 +307,13 @@ if not "%CORES%"=="0" echo   threads : %CORES%  ^(physical cores^)
 :: The draft model's own name, padded to the column: MTP, or DFlash.
 set "DRAFT_COL=%V_DRAFT_NAME%        "
 set "DRAFT_COL=%DRAFT_COL:~0,8%"
-if "%USE_MTP%"=="1"    (echo   %DRAFT_COL%: enabled  ^(%MTP%^)) else (echo   %DRAFT_COL%: disabled)
+:: Why it is off. A build that cannot run it has been named above.
+set "DRAFT_OFF="
+if not defined MTP set "DRAFT_OFF=  (no %V_DRAFT_NAME% file in models\)"
+if "%NO_MTP%"=="1" set "DRAFT_OFF=  (--no-mtp)"
+if not defined V_MTP_FILES set "DRAFT_OFF=  (this model has none)"
+if "%USE_MTP%"=="1"    (echo   %DRAFT_COL%: enabled  ^(%MTP%^)) else (echo   %DRAFT_COL%: disabled!DRAFT_OFF!)
+if defined V_MTP_FILES if not defined MTP if not "%NO_MTP%"=="1" echo             kiln get %V_ID% downloads it where the GPU has room
 if defined SPEC_MODE   echo   drafts  : %SPEC_MODE%, n-max %SPEC_N%
 if defined V_EFFORT    echo   effort  : %V_EFFORT%  ^(a request can ask for another^)
 if "%USE_VISION%"=="1" (echo   vision  : enabled) else (echo   vision  : disabled)
@@ -581,6 +600,14 @@ if not exist "%CF_EXE%" (
     pause & exit /b 0
 )
 
+:: The tunnel leads to localhost. A WSL or Docker container that publishes
+:: this port is there in place of llama-server, with no key of kiln's in
+:: front, so first ask who answers. 3 is another program; a Python that
+:: could not ask stops no tunnel. -B: no __pycache__ in the checkout.
+if not defined PY_EXE goto open_tunnel
+%PY_EXE% -B -c "import sys; from kiln.core import server as s; u = 'http://127.0.0.1:%PORT%/v1'; i = s.probe(u, s.read_key()) or {}; sys.exit(0 if i.get('alias') == '%ALIAS%' or not s.occupied(u) else 3)" 2>nul
+if errorlevel 3 goto tunnel_shadowed
+:open_tunnel
 echo Starting Cloudflare tunnel...
 :: Paths go in through the environment: a ' in the folder name would
 :: end the PowerShell string. They are made absolute first, because a
@@ -619,6 +646,17 @@ if %TTRIES% GEQ 40 (
 )
 goto tunnel_loop
 
+:tunnel_shadowed
+if not exist .kiln mkdir .kiln
+> ".kiln\tunnel-error" echo Another program on this PC answers on port %PORT%, where the tunnel leads. Move it to another port, then run kiln start again.
+echo.
+echo  WARNING: no tunnel. Another program on this PC, often a WSL or Docker
+echo  container, answers on 127.0.0.1:%PORT%, and a tunnel would put that
+echo  program on the internet in place of the model. Move it to another
+echo  port, then run kiln start again.
+call :hooks stop
+pause & exit /b 0
+
 :tunnel_refused
 if not exist .kiln mkdir .kiln
 > ".kiln\tunnel-error" echo Cloudflare refused a new quick tunnel (HTTP 429, too many requests). It is on Cloudflare's side and usually passes within a few minutes.
@@ -644,8 +682,12 @@ pause & exit /b 0
 
 :got_tunnel
 set "KILN_PS_FILE=%CD%\%CF_LOG%"
+:: The first address: cloudflared names its own before it takes a request.
+:: Later it logs the URL of each request that fails, and whoever sent that
+:: chose what the URL says.
+set "TUNNEL_URL="
 for /f "usebackq delims=" %%U in (`powershell -NoProfile -Command ^
-    "(Select-String -LiteralPath $env:KILN_PS_FILE -Pattern 'https://\S+trycloudflare\.com').Matches.Value | Where-Object { $_ -notlike 'https://api.*' } | Select-Object -Last 1"`) do set TUNNEL_URL=%%U
+    "(Select-String -LiteralPath $env:KILN_PS_FILE -Pattern 'https://[-a-z0-9.]+\.trycloudflare\.com').Matches.Value | Where-Object { $_ -notlike 'https://api.*' }"`) do if not defined TUNNEL_URL set "TUNNEL_URL=%%U"
 :: The ready hooks after the tunnel: Cursor follows it, once kiln cursor
 :: has been run here.
 if defined TUNNEL_URL call :hooks ready "%TUNNEL_URL%/v1"
@@ -759,6 +801,9 @@ if "%1"=="retry" (
 ) else (
     echo  VRAM in use. Adjusting to %OPT_CTX% tokens and %OPT_SLOTS% slot^(s^).
 )
+:: An agent's first prompt may not fit in less.
+if %OPT_CTX% LSS %MIN_CTX% if "%USE_MTP%"=="1" echo  That is a small window for an agent. Close other GPU apps, or try kiln start --no-mtp.
+if %OPT_CTX% LSS %MIN_CTX% if not "%USE_MTP%"=="1" echo  That is a small window for an agent. Close other GPU apps.
 set "CTX=%OPT_CTX%"
 set "SESSION_CTX=%OPT_SESSION%"
 set "SLOTS_SUGGESTED=%OPT_SUGGESTED%"

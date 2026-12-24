@@ -14,6 +14,8 @@ echo.
 exit /b 1
 :path_ok
 setlocal enabledelayedexpansion
+:: Where kiln was typed: a relative --config or --db is meant from there.
+set "KILN_CWD=!CD!"
 cd /d "%~dp0..\.."
 call "%~dp0lib_ui.bat"
 
@@ -126,6 +128,8 @@ if /I "%ARG%"=="--help" set "ASKED=1"
 if /I "%ARG%"=="-h" set "ASKED=1"
 if "%ARG%"=="/?" set "ASKED=1"
 if /I "%CMD%"=="key" if /I "%ARG2%"=="--help" set "ASKED=1"
+if /I "%CMD%"=="key" if /I "%ARG2%"=="-h" set "ASKED=1"
+if /I "%CMD%"=="key" if "%ARG2%"=="/?" set "ASKED=1"
 if not defined ASKED if not defined TAKES_NONE exit /b 0
 if not defined ASKED echo  %C_ERR%kiln %TAKES_NONE% takes no arguments.%C_0%
 echo  %C_HL%Usage:%C_0%  kiln !USE!
@@ -377,17 +381,30 @@ echo.
 :: which cmd would run or eat.
 echo    %C_HL%!API_KEY!%C_0%
 echo.
-echo  %C_MU%Stored in api_key.txt, readable only by %USERNAME%.%C_0%
+if defined API_KEY_PRIVATE echo  %C_MU%Stored in api_key.txt, readable only by %USERNAME%.%C_0%
+if not defined API_KEY_PRIVATE call :key_not_private
 echo.
+exit /b 0
+
+:key_not_private
+echo  %C_WARN%api_key.txt could not be made private: other accounts on this PC%C_0%
+echo  %C_WARN%may be able to read it.%C_0%
 exit /b 0
 
 :key_rotate
 del "api_key.txt" >nul 2>&1
+:: Read-only, or held open. The old key would be read back as the new one.
+if exist "api_key.txt" (
+    echo  %C_ERR%api_key.txt could not be deleted, so the key is still the old one.%C_0%
+    echo  Check that it is not read-only or open in another program.
+    exit /b 1
+)
 call "%~dp0lib_api_key.bat"
 if errorlevel 1 exit /b 1
 echo.
 echo   %C_OK%new key%C_0%  %C_HL%!API_KEY!%C_0%
 echo   %C_WARN%Update it in Cursor, then restart the server to load it.%C_0%
+if not defined API_KEY_PRIVATE call :key_not_private
 echo.
 exit /b 0
 
@@ -399,20 +416,42 @@ exit /b 0
 setlocal DisableDelayedExpansion
 set "KILN_NEWKEY=%~3"
 set "KILN_KEYFILE=%~dp0..\..\api_key.txt"
+:: No quotes round this one: the line has its own, and they protect an &.
+set KILN_RAW=%*
 if not defined KILN_NEWKEY (
     echo  %C_ERR%Usage:%C_0% kiln key set "YOUR-KEY"
     echo  The key is empty, so there is nothing to set.
     endlocal
     exit /b 1
 )
+:: With no quotes, cmd cuts a key at a space, a comma or an = sign.
+if not "%~4"=="" (
+    echo  %C_ERR%kiln key set takes one key.%C_0% Put quotes around one with spaces: kiln key set "KEY"
+    endlocal
+    exit /b 1
+)
 :: Your own passphrase instead of the generated one. llama-server
-:: compares it verbatim, so anything without a newline works.
+:: compares it byte for byte, while HTTP clients, kiln's own among them,
+:: drop a space at either end and send an accented letter in an encoding
+:: of their own, so exit 3 refuses both.
 :: PowerShell takes the key from its environment, never from the
 :: command line, so cmd does no quoting of it. The file is written as
 :: UTF-8 without a byte order mark or a newline, read back, and
 :: compared case-sensitively (-cne). Exit 2 means a double quote,
 :: which cmd cannot pass reliably.
-powershell -NoProfile -Command "if ($env:KILN_NEWKEY.Contains([char]34)) { exit 2 }; [IO.File]::WriteAllText($env:KILN_KEYFILE, $env:KILN_NEWKEY, (New-Object Text.UTF8Encoding $false)); if ([IO.File]::ReadAllText($env:KILN_KEYFILE) -cne $env:KILN_NEWKEY) { exit 1 }"
+:: Exit 4: cmd drops an = sign, a comma or a semicolon that ends an unquoted
+:: key, and most base64 keys end in one. A quoted key ends in its quote.
+powershell -NoProfile -Command "if ($env:KILN_RAW -match '[=,;]\s*$') { exit 4 }; if ($env:KILN_NEWKEY.Contains([char]34)) { exit 2 }; if ($env:KILN_NEWKEY -cmatch '^ | $|[^ -~]') { exit 3 }; [IO.File]::WriteAllText($env:KILN_KEYFILE, $env:KILN_NEWKEY, (New-Object Text.UTF8Encoding $false)); if ([IO.File]::ReadAllText($env:KILN_KEYFILE) -cne $env:KILN_NEWKEY) { exit 1 }"
+if errorlevel 4 (
+    echo  %C_ERR%cmd drops an = sign at the end of a key.%C_0% Put quotes around it: kiln key set "KEY"
+    endlocal
+    exit /b 1
+)
+if errorlevel 3 (
+    echo  %C_ERR%A key has to be plain ASCII letters, digits and signs, with no space at either end.%C_0%
+    endlocal
+    exit /b 1
+)
 if errorlevel 2 (
     echo  %C_ERR%A key cannot contain a double quote.%C_0% cmd cannot pass one reliably.
     endlocal
@@ -423,10 +462,12 @@ if errorlevel 1 (
     endlocal
     exit /b 1
 )
-icacls "api_key.txt" /inheritance:r /grant:r "%USERNAME%:F" >nul 2>&1
+:: Makes the file private, as for a key kiln made.
+call "%~dp0lib_api_key.bat"
 echo.
 echo   %C_OK%key set%C_0%
 echo   %C_WARN%Restart the server to load it.%C_0%
+if not defined API_KEY_PRIVATE call :key_not_private
 echo.
 endlocal
 exit /b 0
@@ -451,7 +492,7 @@ if errorlevel 1 exit /b 1
 call :need_feature cursor
 if errorlevel 1 exit /b 1
 :: The key to paste into Cursor has to exist first.
-call "%~dp0lib_api_key.bat"
+call :make_key
 if errorlevel 1 exit /b 1
 :: Raw positional args, as in :cmd_opencode below.
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" cursor %2 %3 %4 %5
@@ -464,7 +505,7 @@ call :need_feature opencode
 if errorlevel 1 exit /b 1
 :: The config references api_key.txt rather than copying it, and
 :: OpenCode will not start if that file is missing.
-call "%~dp0lib_api_key.bat"
+call :make_key
 if errorlevel 1 exit /b 1
 :: Raw positional args rather than ARG/ARG2: those had their quotes
 :: stripped, and a --config path with spaces needs them.
@@ -478,7 +519,7 @@ call :need_feature pi
 if errorlevel 1 exit /b 1
 :: pi reads api_key.txt on its first request to the server, so make
 :: sure there is one to read.
-call "%~dp0lib_api_key.bat"
+call :make_key
 if errorlevel 1 exit /b 1
 :: Raw positional args, as in :cmd_opencode above.
 %PY_EXE% "%~dp0..\..\kiln\__main__.py" pi_agent %2 %3 %4 %5
@@ -557,9 +598,13 @@ exit /b %errorlevel%
 :cmd_features
 call :need_python "to switch features."
 if errorlevel 1 exit /b 1
-%PY_EXE% "%~dp0..\..\kiln\__main__.py" %1 %2 %3
+:: Python knows the verb by its lower-case name only.
+for %%V in (features enable disable) do if /I "%CMD%"=="%%V" set "CMD=%%V"
+%PY_EXE% "%~dp0..\..\kiln\__main__.py" %CMD% %2 %3
 if errorlevel 1 exit /b %errorlevel%
-if /I not "%~1 %~2"=="disable tunnel" exit /b 0
+:: disable tunnel --help has turned nothing off.
+if not "%~3"=="" exit /b 0
+if /I not "%CMD% %~2"=="disable tunnel" exit /b 0
 :: Off means no public URL from here on, so a tunnel that is up goes
 :: now, and Cursor with it (the stop hooks), as on kiln stop.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0kiln_tunnel.ps1" -Port 8080 -Stop
@@ -592,6 +637,16 @@ if defined PY_EXE exit /b 0
 echo  %C_ERR%Python not found.%C_0% kiln needs it %~1
 if "%~2"=="" (echo  Install Python 3.8+ from https://python.org) else echo  %~2
 exit /b 1
+
+:: :make_key  api_key.txt, if there is none yet. Not when they ask for
+:: help, which changes nothing. No arguments: call would answer a /?.
+:make_key
+if /I "!ARG!"=="--help" exit /b 0
+if /I "!ARG!"=="-h" exit /b 0
+if /I "!ARG2!"=="--help" exit /b 0
+if /I "!ARG2!"=="-h" exit /b 0
+call "%~dp0lib_api_key.bat"
+exit /b %errorlevel%
 
 :step
 echo.

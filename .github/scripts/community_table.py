@@ -10,6 +10,7 @@ build makes kiln/core/community.json, the table kiln ships, from every
 report there. Nothing here reaches the network: a maintainer reads the
 issue, copies its body, and runs add.
 """
+import datetime
 import json
 import os
 import re
@@ -60,6 +61,10 @@ def canonical(report):
 
 def add(text, path=REPORTS):
     report = community.validate(extract(text))
+    # The latest date wins, so one from a wrong clock would keep that
+    # machine's later reports out for good. A day: other time zones.
+    if report["date"] > str(datetime.date.today() + datetime.timedelta(days=1)):
+        raise ValueError("its date, %s, is in the future" % report["date"])
     known = {canonical(r) for r in read_reports(path)}
     line = canonical(report)
     if line in known:

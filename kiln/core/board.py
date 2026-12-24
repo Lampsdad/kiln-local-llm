@@ -23,14 +23,14 @@ import re
 import shutil
 import sys
 
-from kiln.core import control, features, hardware, inventory
+from kiln.core import control, features, hardware, inventory, server
 from kiln.core.paths import ROOT
 
 MODELS = os.path.join(ROOT, "models")
 RULE = "-" * 60
-# A key shorter than this shows nothing: its first six and last four
-# characters would be most of it.
-SHORT_KEY = 16
+SHORT_KEY = server.SHORT_KEY
+# The end of a card's line from nvidia-smi: its memory.
+CARD = re.compile(r",\s*(\d+) MiB\s*$")
 
 # kiln.sh's weights rows: the file names, those of another row to leave
 # out, and the label.
@@ -54,6 +54,9 @@ NEWER = (("gemma-12b", "Gemma 4"), ("inkling-mini", "Inkling 2 Mini"),
 
 # ---- what both boards ask ------------------------------------
 
+LOADING = " The model is still loading. The server refuses requests until it is up."
+
+
 def installed():
     exe = control.llama_binary()
     return os.path.isfile(exe) and (control.WINDOWS or os.access(exe, os.X_OK))
@@ -61,25 +64,35 @@ def installed():
 
 def gpu_lines():
     """The name and memory of each card, as nvidia-smi prints them, and
-    whether it was happy. None without an nvidia-smi."""
+    whether it was happy. None without an nvidia-smi. With its driver down
+    it prints an error in their place, on stdout, which is no card."""
     if not shutil.which("nvidia-smi"):
         return None
     proc = control.run(["nvidia-smi", "--query-gpu=name,memory.total",
                         "--format=csv,noheader"])
-    return ([], False) if proc is None else (proc.stdout.splitlines(),
-                                             proc.returncode == 0)
+    if proc is None:
+        return [], False
+    good = proc.returncode == 0
+    return [line for line in proc.stdout.splitlines()
+            if good or CARD.search(line)], good
 
 
 def recommended(gpus):
     """hardware.py's REC_ and TIER_ values for the largest card."""
     vram = 0
     for line in gpus[0] if gpus and gpus[1] else ():
-        m = re.search(r",\s*(\d+) MiB\s*$", line)
+        m = CARD.search(line)
         vram = max(vram, int(m.group(1)) if m else 0)
     # With no size yet hardware.py looks for a card itself: one that is
     # not NVIDIA's.
     return dict(hardware.recommend_rows(argparse.Namespace(
         vram=vram, family=None, quant=None)))
+
+
+def unfit(rec):
+    """What follows the tier when there is no pick. Without the card's size
+    nobody knows whether anything fits."""
+    return "" if rec.get("REC_REASON") == "no-gpu" else "  nothing here fits"
 
 
 def kiln_version():
@@ -143,6 +156,19 @@ def ask(**questions):
     return argparse.Namespace(**answers)
 
 
+def server_state(plat, port):
+    """"stopped", "loading" or "running". Only kiln's own process counts,
+    never what answers on the port, and /health on this machine then says
+    whether that has loaded its model. Anything but a clear "not yet",
+    another program in the way included, is "running"."""
+    if not control.processes(plat, port)[0]:
+        return "stopped"
+    if not server.listening(port):
+        return "loading"
+    status = control.llama_health(control.roots(plat, port)[0], server.read_key())
+    return "loading" if status == 503 else "running"
+
+
 def facts(plat):
     """What takes a process each, for either board."""
     exe, there = control.llama_binary(), installed()
@@ -154,7 +180,7 @@ def facts(plat):
         mtp=lambda: there and "draft-mtp" in control.output(
             control.run([exe, "--help"], timeout=60)),
         gpus=gpu_lines,
-        running=lambda: control.processes(plat, port)[0])
+        server=lambda: server_state(plat, port))
     said.there, said.port = there, port
     said.rec = recommended(said.gpus)
     return said
@@ -204,16 +230,16 @@ def unix(plat):
         row("llama.cpp", "not installed    ./kiln.sh setup")
     # The tunnel's row, unless it is turned off.
     if features.is_on("tunnel"):
-        row("cloudflared", "installed" if shutil.which("cloudflared") else
-            "not installed")
+        row("cloudflared", "installed" if features.module("tunnel").installed(plat)
+            else "not installed")
     if f.gpus is not None:
-        row("GPU", (f.gpus[0] or [""])[0])
+        row("GPU", (f.gpus[0] or ["nvidia-smi did not answer"])[0])
     elif plat == "mac":
         row("GPU", mac_gpu())
     rec = f.rec
-    row("profile", "%s  %s" % (rec["TIER_LABEL"], "runs %s %s at %dK ctx" % (
+    row("profile", rec["TIER_LABEL"] + ("  runs %s %s at %dK ctx" % (
         rec["REC_FAMILY"], rec["REC_QUANT"], rec["REC_CTX"] // 1024)
-        if rec.get("REC_QUANT") else "nothing here fits"))
+        if rec.get("REC_QUANT") else unfit(rec)))
 
     rule()
     disk = inventory.scan(MODELS)
@@ -234,7 +260,7 @@ def unix(plat):
         row("empty file", name + "  0 bytes, cannot load")
 
     rule()
-    row("server", "running" if f.running else "stopped")
+    row("server", f.server)
     key = key_shown(first_line_only=False)
     row("API key", "".join(key) + "   ./kiln.sh key show" if key else
         "not generated yet")
@@ -263,8 +289,10 @@ def unix(plat):
     elif 0 < f.build < need:
         out.append(" Next:  ./kiln.sh update   %s needs llama.cpp b%d or "
                    "newer; this is b%d" % (who, need, f.build))
-    elif not f.running:
+    elif f.server == "stopped":
         out.append(" Next:  ./kiln.sh start    start a model")
+    elif f.server == "loading":
+        out.append(LOADING)
     else:
         hint = next_hint("sh")
         if hint.get("NEXT_NOTE"):
@@ -343,10 +371,10 @@ def windows(color):
         warn, "nvidia-smi not found" if f.gpus is None
         else "nvidia-smi did not answer"))
     rec = f.rec
-    row("profile", "%s  %s" % (c(high, rec["TIER_LABEL"]), c(
-        mute, "runs %s %s at %dK ctx" % (rec["REC_FAMILY"], rec["REC_QUANT"],
-                                         rec["REC_CTX"] // 1024))
-        if rec.get("REC_QUANT") else c(warn, "nothing here fits")))
+    row("profile", c(high, rec["TIER_LABEL"]) + (c(
+        mute, "  runs %s %s at %dK ctx" % (rec["REC_FAMILY"], rec["REC_QUANT"],
+                                           rec["REC_CTX"] // 1024))
+        if rec.get("REC_QUANT") else c(warn, unfit(rec))))
     row("disk free", disk_free(high, mute, c))
 
     # The two that are always listed, and the opt-in ones once they are
@@ -389,13 +417,15 @@ def windows(color):
         row("empty file", c(warn, name) + "  " + c(mute, "0 bytes, cannot load"))
 
     rule()
-    row("server", "%s  %s" % (c(ok, "running"), c(mute, "port %d" % f.port))
-        if f.running else c(mute, "stopped"))
+    up = f.server != "stopped"
+    row("server", "%s  %s" % (c(ok if f.server == "running" else warn, f.server),
+                              c(mute, "port %d" % f.port))
+        if up else c(mute, "stopped"))
     key = key_shown(first_line_only=True)
     row("API key", c(high, key[0]) + c(mute, key[1] + "   kiln key show") if key else
         c(mute, "not generated yet"))
     if tunnel_on:
-        url = tunnel.log_url("cloudflared-err.log")[0] if f.running else ""
+        url = tunnel.log_url("cloudflared-err.log")[0] if up else ""
         row("tunnel", c(high, url + "/v1") if url else c(mute, "none"))
     rule()
     out.append("")
@@ -415,8 +445,11 @@ def windows(color):
         hint = ("update", 3, "%s needs llama.cpp b%d or newer" % (who, need))
     elif empty:
         hint = ("doctor --no-inference", 4, "empty GGUF file in models")
-    elif not f.running:
+    elif not up:
         hint = ("start", 4, "start a model")
+    elif f.server == "loading":
+        hint = ("", 0, "")
+        out += [LOADING, ""]
     else:
         kv = next_hint("bat")
         hint = (kv.get("NEXT_VERB"), int(kv.get("NEXT_GAP", 0)) + 1,
@@ -435,10 +468,12 @@ def odd_build():
 
 
 def disk_free(high, mute, c):
-    """On the drive the checkout is on, which is not always C:."""
-    drive = os.getcwd()[:2]
+    """On the drive models are downloaded to, which is not always C:, nor
+    the checkout's when models is a link."""
+    path = os.path.realpath(MODELS if os.path.isdir(MODELS) else ROOT)
+    drive = path[:2]
     try:
-        free = shutil.disk_usage(ROOT).free
+        free = shutil.disk_usage(path).free
     except OSError:
         return c(mute, "unknown")
     return "%s  %s" % (c(high, "%d GB" % round(free / 2 ** 30)),

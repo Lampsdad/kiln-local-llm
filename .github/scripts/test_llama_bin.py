@@ -13,6 +13,7 @@ Hermetic: curl is a stub that serves fixture release JSON and tarballs
 built here, and nvidia-smi is a stub that finds no card. The asset names
 are the ones llama.cpp published for b11669.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import io
 import json
 import os
@@ -320,6 +321,8 @@ class Install(Sandbox):
         r = self.install("auto")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("WARNING: could not read the driver's CUDA version", r.stdout)
+        # Not setup, which leaves a llama-bin/ that is there alone.
+        self.assertIn("run kiln update for the CUDA build", r.stdout)
         self.assertIn("b11670 (vulkan)", r.stdout)
 
     def test_a_long_help_text_still_advertises_mtp(self):
@@ -636,6 +639,23 @@ class UpdateCuda(UpdateSandbox):
                          ["llama-b12600-bin-ubuntu-cuda-13.5-x64.tar.gz",
                           "cudart-llama-b12600-bin-ubuntu-cuda-13.5-x64.tar.gz"])
 
+    def test_a_driver_that_is_down_costs_no_cuda_build(self):
+        self.installed("b11000", ["libggml-cuda.so", "libcudart.so.13"])
+        self.write_stub("nvidia-smi", "#!/bin/sh\n"
+                        "echo 'NVIDIA-SMI has failed because it could not reach the driver'\n"
+                        "exit 9\n")
+        r = self.update("auto")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the NVIDIA driver did not answer", r.stdout)
+        self.assertEqual(self.requests(), [])
+        self.assertEqual(self.build_in("llama-bin", "old.txt"), "b11000")
+
+    def test_the_vulkan_build_setup_fell_back_to_gives_way_to_cuda(self):
+        self.installed("b12600", ["libggml-vulkan.so"])
+        r = self.update("auto")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("b12600 (cuda)", r.stdout)
+
     def test_the_build_without_ggml_cuda_is_replaced(self):
         self.installed("b12600", ["libcudart.so.13"])
         r = self.update("auto")
@@ -681,6 +701,52 @@ class UpdateFromAnyDirectory(UpdateSandbox):
                            timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("   update            upgrade llama.cpp", r.stdout)
+
+
+@unittest.skipIf(sys.platform == "win32", "install.sh is the macOS/Linux half")
+class Setup(UpdateSandbox):
+    """install.sh over a llama-bin/ that is there, in a HOME of its own."""
+
+    def setUp(self):
+        super().setUp()
+        for tree in ("scripts", "kiln"):
+            shutil.copytree(os.path.join(ROOT, tree), os.path.join(self.root, tree),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy2(os.path.join(ROOT, "kiln.sh"), self.root)
+        self.home = os.path.join(os.path.dirname(self.root), "home")
+        self.installed("b11000")
+
+    def setup_linux(self):
+        # No cloudflared but the one in ~/.local/bin: not this machine's.
+        tools = os.path.join(os.path.dirname(self.root), "tools")
+        os.makedirs(tools, exist_ok=True)
+        for name in ("bash", "sh", "dirname", "basename", "mkdir", "ln", "readlink", "rm",
+                     "python3", "uname", "tr", "sed", "head", "cat", "chmod"):
+            if not os.path.lexists(os.path.join(tools, name)):
+                os.symlink(shutil.which(name), os.path.join(tools, name))
+        r = subprocess.run(["bash", os.path.join(self.root, "scripts", "unix", "install.sh"),
+                            "linux"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=120, env=dict(self.env(), HOME=self.home,
+                                                 PATH=self.stubs + os.pathsep + tools))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_an_error_is_not_a_gpus_name(self):
+        local = os.path.join(self.home, ".local", "bin")
+        os.makedirs(local)
+        with open(os.path.join(local, "cloudflared"), "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(os.path.join(local, "cloudflared"), 0o755)
+        self.write_stub("nvidia-smi", "#!/bin/sh\necho 'Card One'; echo 'Card Two'\n")
+        out = self.setup_linux()
+        self.assertIn("[OK] NVIDIA GPU detected: Card One\n", out)
+        # The one an earlier setup put there, not on PATH until a login.
+        self.assertIn("[OK] cloudflared already installed.", out)
+        self.assertEqual(self.requests(), [])
+        self.write_stub("nvidia-smi", "#!/bin/sh\necho 'NVIDIA-SMI has failed'\nexit 9\n")
+        out = self.setup_linux()
+        self.assertNotIn("NVIDIA-SMI has failed", out)
+        self.assertIn("the NVIDIA driver did not answer it", out)
 
 
 class SetupUsesIt(unittest.TestCase):

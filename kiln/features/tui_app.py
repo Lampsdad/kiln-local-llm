@@ -59,8 +59,8 @@ from kiln.features.tui_activity import (  # noqa: E402,F401
 from kiln.features.tui_bench import (  # noqa: E402,F401
     BENCH_INTRO, RESULT_COLUMNS, BenchScreen, result_cells, result_columns)
 from kiln.features.tui_widgets import (  # noqa: E402,F401
-    NARROW, Confirm, at_quant, cell, gib, log_view, plain, say, sentence,
-    visible)
+    NARROW, Confirm, at_quant, cell, gib, log_view, plain, redact, say,
+    sentence, visible)
 
 KILN_THEME = Theme(
     name="kiln",
@@ -164,10 +164,10 @@ def offered():
     try:
         with open(STATE_FILE, encoding="utf-8") as fh:
             doc = json.load(fh)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return set()
     got = doc.get("bench_offered") if isinstance(doc, dict) else None
-    return set(got) if isinstance(got, list) else set()
+    return {v for v in got if isinstance(v, str)} if isinstance(got, list) else set()
 
 
 def remember_offer(variant):
@@ -237,15 +237,16 @@ UNCENSORED = ("This build has had its refusal behaviour removed and has had "
               "no safety evaluation.")
 
 
-def speed_view(m, s):
+def speed_view(m, s, brief=False):
     """The Estimated speed panel for one model row: its title, what the
     model measured on this machine or how to measure it, and when it was
-    measured (the bottom border, which costs no row)."""
+    measured (the bottom border, which costs no row). brief leaves the
+    fidelity lines out (fit_models)."""
     if not m:
         return "Estimated speed", "", ""
     title = "Estimated speed  ·  " + m["label"]
     found = measured(m, s)
-    fidelity = fidelity_view(m, found)
+    fidelity = [] if brief else fidelity_view(m, found)
     if found:
         lines = []
         for e in found:
@@ -401,23 +402,6 @@ class ModelTable(DataTable):
     def on_resize(self, event):
         if self.row_count:
             self.move_cursor(row=self.cursor_row)
-
-
-def redact(text, key):
-    """text with the API key masked as the server panel shows it. A
-    start's output prints the whole key for pasting into Cursor, and the
-    Activity pane is on screen for anyone looking or sharing it; k still
-    copies the key."""
-    # Each line: llama-server takes one key a line from the file. A key
-    # of your own (kiln key set) can be short, and shows less of itself,
-    # or have spaces in it.
-    for one in (key or "").splitlines():
-        one = one.strip()
-        if len(one) >= 12:
-            text = text.replace(one, one[:6] + "\u2026" + one[-4:])
-        elif len(one) >= 4:
-            text = text.replace(one, one[:2] + "\u2026")
-    return text
 
 
 def latest_redraw(partial):
@@ -673,7 +657,9 @@ def window_parts(srv):
         parts = [size, "optimizer off here (KILN_NO_OPTIMIZE)"]
     else:
         last = opt.get("last") or {}
-        planned = last.get("planned") or 0
+        # From a file (kiln optimize's LAST), so checked for numbers.
+        planned, used = (x if bench.is_number(x) else 0 for x in
+                         (last.get("planned"), last.get("used_mib")))
         if last.get("window") != ctx:
             # Started by an older kiln, or by hand: nothing to explain.
             parts = [size, "optimizer on"]
@@ -684,7 +670,7 @@ def window_parts(srv):
                      if planned > ctx else size]
             if why == "busy":
                 parts.append("%.1f GB in use by other apps"
-                             % (last.get("used_mib", 0) / 1024.0))
+                             % (used / 1024.0))
             elif why == "remembered":
                 parts.append("a window that worked before")
             elif why == "retry":
@@ -1302,6 +1288,7 @@ class KilnApp(App):
         self.narrow = False
         self.term_width = 120
         self._models_rows = MODELS_ROWS
+        self._speed_brief = False
         self._jobs_stopped = False
         self._jobs_lock = threading.Lock()
         self._close_hook = None
@@ -1376,6 +1363,11 @@ class KilnApp(App):
         self.poll_usage()
         self.set_interval(POLL_LOG, self.poll_usage)
         self.set_interval(POLL_GPU, self.poll_gpu)
+
+    def notify(self, message, **kw):
+        """Never markup, whoever asks (a Screen passes markup=True): a
+        notice can hold a path, and one with [/x] in it ended the app."""
+        super().notify(message, **dict(kw, markup=False))
 
     # ---- state ------------------------------------------------
 
@@ -1582,7 +1574,7 @@ class KilnApp(App):
             table.move_cursor(row=self.row_ids.index(target))
 
     def show_speed(self, s):
-        title, text, when = speed_view(self.selected(), s)
+        title, text, when = speed_view(self.selected(), s, self._speed_brief)
         box = self.query_one("#speed", Static)
         box.border_title = Text(title)
         box.border_subtitle = when
@@ -1614,6 +1606,25 @@ class KilnApp(App):
             return
         if not act.outer_size.height:
             return          # not laid out yet
+        # While a model serves, the fidelity lines go before Run statistics
+        # loses any of its own: worked out for the whole panel, whatever
+        # is on screen, so that this settles in one step too.
+        speed = self.query_one("#speed")
+        width = speed.content_size.width
+        brief = False
+        if self.shown in DASH_VIEWS and self.status and width:
+            text = speed_view(self.selected(), self.status)[1]
+            whole = len(plain(text).wrap(width)) + 2        # and its border
+            brief = (whole + MODELS_MIN + self.bottom_floor() >
+                     speed.outer_size.height + table.outer_size.height
+                     + act.outer_size.height - act.screen.max_scroll_y)
+        if brief != self._speed_brief:
+            self._speed_brief = brief
+            # Later, not now: new text given to the panel while Textual is
+            # still laying a resize out can keep the old text's height.
+            self.call_later(self.show_speed, self.status)
+            self.call_after_refresh(self.fit_models)
+            return
         # Rows Activity has above its floor, less any that run off the
         # bottom of the screen: what Models may take, or must give back.
         spare = (act.outer_size.height - self.bottom_floor()
@@ -1651,7 +1662,8 @@ class KilnApp(App):
         tunnel = srv["tunnel"] or srv.get("tunnel_error") or (
             "cloudflared not installed, so no public URL"
             if not s["cloudflared"] else
-            "opens with the server" if srv["state"] == "stopped" else "none")
+            "none" if srv["state"] != "stopped" else
+            "off for the next start" if self.local else "opens with the server")
         key = s["key"]["masked"] or "made on the first start"
         m = self.selected()
         switching = self.switching_to(m)
@@ -2661,7 +2673,10 @@ class KilnApp(App):
                         severity="warning")
             return
         if not bench.setups(self.status):
-            self.notify("Download a model first (d), then benchmark it.",
+            old = any(m["quant"] for m in self.status["models"])
+            self.notify("The models on disk need a newer llama.cpp. Press g to "
+                        "upgrade it, then benchmark." if old else
+                        "Download a model first (d), then benchmark it.",
                         severity="warning")
             return
         self.push_screen(BenchScreen(self.ctl, self.status, self.preferred))

@@ -13,6 +13,7 @@ change that moves them has to say so.
 Hermetic: no GPU, no network; VRAM is passed in, and the backend is
 pinned to CUDA, which the numbers below are for.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
 import os
@@ -1625,7 +1626,14 @@ class Report(unittest.TestCase):
         self.assertIn("  no fit      no-gpu\n", self.report("unix", 0))
         out = self.report("windows", 0, color=True)
         self.assertIn("  \033[91mno fit     \033[0m no-gpu\n", out)
-        self.assertIn("  \033[90mprofile    \033[0m \033[97munder 8 GB\033[0m\n", out)
+        self.assertIn("  \033[90mprofile    \033[0m \033[97mGPU memory not readable\033[0m\n", out)
+
+    def test_no_pick_promises_no_download(self):
+        for vram in (0, 2000):
+            with self.subTest(vram=vram):
+                out = self.report("unix", vram)
+                self.assertNotIn("downloads exactly this", out)
+                self.assertIn(" ./kiln.sh get NAME   downloads the model you name", out)
 
 
 class Qwen4Abliterated(unittest.TestCase):

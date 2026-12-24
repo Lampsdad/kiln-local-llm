@@ -24,6 +24,7 @@ as a violation unless it is the registry loader named in LOADER_ALLOWED.
 Because a walker that finds nothing would pass every rule, the last class
 feeds it small sources that must be flagged.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import ast
 import os
 import re
@@ -403,6 +404,19 @@ class ShellLayer(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(ROOT, path)), path)
             problems += shell_problems(path, read(path))
         self.assertEqual(problems, [], "\n" + "\n".join(problems))
+
+
+class TestsRunInACopy(unittest.TestCase):
+    def test_every_test_file_imports_hermetic_first(self):
+        here = os.path.join(ROOT, ".github", "scripts")
+        for name in sorted(os.listdir(here)):
+            if name != "run_tests.py" and not re.match(r"test_.*\.py$", name):
+                continue
+            with self.subTest(name):
+                tree = ast.parse(read(".github/scripts/" + name))
+                first = next(n for n in tree.body
+                             if isinstance(n, (ast.Import, ast.ImportFrom)))
+                self.assertEqual([a.name for a in first.names], ["hermetic"])
 
 
 class WalkerSeesViolations(unittest.TestCase):

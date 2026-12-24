@@ -19,12 +19,13 @@ from textual.widgets import (DataTable, Footer, Header, ProgressBar, RichLog,
 from textual.widgets.selection_list import Selection
 
 sys.dont_write_bytecode = True
+from kiln.core import server  # noqa: E402
 from kiln.features import bench  # noqa: E402
 # Windows and figures read as they do in the benchmark's report.
 from kiln.features.bench import _num, kctx  # noqa: E402
 from kiln.features.tui_widgets import (  # noqa: E402
-    NARROW, Confirm, at_quant, cell, gib, log_view, plain, say, sentence,
-    visible)
+    NARROW, Confirm, at_quant, cell, gib, log_view, plain, redact, say,
+    sentence, visible)
 
 BENCH_INTRO = (
     "Starts each setup exactly as `kiln start` would and times real "
@@ -270,8 +271,10 @@ class BenchScreen(Screen):
         log = self.query_one("#bench-log", RichLog)
         lines = (self.partial + text).split("\n")
         self.partial = lines.pop()
+        # With no tunnel a start prints the whole key.
+        key = server.read_key()
         for line in lines:
-            say(log, visible(line))
+            say(log, visible(redact(line, key)))
 
     # ---- actions ----------------------------------------------
 
@@ -423,7 +426,9 @@ class BenchScreen(Screen):
             if req and not cancelled and doc and any(
                     r.get("variant") == req["variant"] and not r.get("error")
                     for r in doc["results"]):
-                self.app.pop_screen()
+                # Help may be open on top of this one.
+                while self in self.app.screen_stack:
+                    self.app.pop_screen()
                 self.app.run_request(req)
 
     def action_cancel(self):
@@ -476,8 +481,8 @@ class BenchScreen(Screen):
         # One choice, kept in two places: the model in kiln's settings,
         # where the start scripts read it, and its quant and draft
         # model here, for kiln tui.
-        bench.choose(r["id"])
         try:
+            bench.choose(r["id"])
             self.ctl.set_default(r["variant"])
         except (OSError, ValueError) as e:
             # The start goes ahead: it names its model.

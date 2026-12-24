@@ -74,9 +74,13 @@ def clean(win, drive=""):
         text = "%.1f" % (n / unit)
         return text[:-2] if win and text.endswith(".0") else text
 
+    # The files' own disk: models/ can be a link to another.
+    where = "models" if os.path.isdir("models") else "."
+    drive = os.path.splitdrive(os.path.realpath(where))[0] or drive
+
     def free():
         try:
-            return shown(shutil.disk_usage(".").free)
+            return shown(shutil.disk_usage(where).free)
         except OSError:
             return "?"
 
@@ -531,10 +535,13 @@ def main(argv):
     try:
         if tool == "rm":
             return rm(win, argv[3:])
-        if tool == "default":
-            return default(win, argv[3:])
-        if tool == "slots":
-            return slots(win, argv[3:])
+        if tool in ("default", "slots"):
+            from kiln.core import config
+            try:
+                return (default if tool == "default" else slots)(win, argv[3:])
+            except OSError as e:
+                sys.stderr.write(config.not_saved(e) + "\n")
+                return 1
         if tool == "clean":
             return clean(win, extra)
         sys.stderr.write("usage: tools.py clean|rm|default|slots "

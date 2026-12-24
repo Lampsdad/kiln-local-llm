@@ -18,6 +18,9 @@ from kiln.core.paths import KEY_FILE
 PORT = 8080
 
 PROBE_TIMEOUT = 2
+# A key shorter than this is never shown in part: its first six characters
+# and last four would be most of it.
+SHORT_KEY = 16
 # Anything listening on 127.0.0.1 completes the handshake at once, busy or
 # not. Windows takes about 2 s to report that nothing is, and asking by
 # the machine's name adds about 2 s for each address the name resolves to.
@@ -83,7 +86,8 @@ def fetch(url, key):
 def parse_json(body):
     try:
         return json.loads(body.decode("utf-8", "replace"))
-    except ValueError:
+    # RecursionError: brackets nested thousands deep.
+    except (ValueError, RecursionError):
         return None
 
 

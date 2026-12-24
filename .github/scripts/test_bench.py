@@ -12,9 +12,13 @@ Hermetic: kiln is replaced by a Python one-liner, and llama-server by a
 fake that answers /health, /props, /tokenize and /completion the way
 the real one does.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import contextlib
 import io
+import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -379,6 +383,51 @@ class Files(unittest.TestCase):
         doc = bench.record([result("base", None, 0, "oom")], "quick")
         self.assertIsNone(doc["chosen"])
 
+    def test_a_run_of_another_model_leaves_the_choice_alone(self):
+        bench.record([result("base", 80.0, 114688),
+                      result("base-nomtp", 40.0, 204800, no_mtp=True)], "quick")
+        bench.choose("base-nomtp")
+        # Nor does the same model's other setup failing undo it.
+        doc = bench.record([result("ablit", 75.0, 118784),
+                            result("base", None, 0, "oom", no_mtp=False)], "quick")
+        self.assertEqual(doc["chosen"]["id"], "base-nomtp")
+        # The setup itself failing does, whatever id it has by then.
+        doc = bench.record([result("base:Q-nomtp", None, 0, "oom", variant="base",
+                                   no_mtp=True)], "quick")
+        self.assertIsNone(doc["chosen"])
+
+    def test_what_kiln_did_not_write_is_left_out(self):
+        good = dict(result("base", 80.0, 114688), when="2026-12-01 10:00")
+        score = {"top1": 92.0, "kld": 0.07, "n": 128}
+        bad = [7, None, [], {}, dict(good, gen_tps="fast"), dict(good, ctx=[1]),
+               dict(good, prefill_tps=float("nan")), dict(good, ctx=float("inf")),
+               dict(good, variant=None), dict(good, quant=3),
+               dict(good, fidelity="good"), dict(good, fidelity={"top1": 92.0}),
+               dict(good, fidelity=dict(score, reference=[1])),
+               dict(good, gen_runs=["x"])]
+        doc = {"results": bad + [dict(good, id=[1]), dict(good, label=None), good],
+               "speeds": dict({str(i): r for i, r in enumerate(bad)}, base=good,
+                              none=dict(good, gen_tps=None), when=dict(good, when=5)),
+               "quality_history": bad + [good, dict(good, fidelity=score)],
+               "chosen": "base", "machine": "mine", "when": 20261201}
+        with open(bench.RESULTS_FILE, "w") as fh:
+            json.dump(doc, fh)
+        got = bench.load()
+        self.assertEqual(got["results"], [good])
+        self.assertEqual(got["speeds"], {"base": good})
+        self.assertEqual(got["quality_history"], [dict(good, fidelity=score)])
+        self.assertIsNone(got["chosen"])
+        self.assertEqual(got["machine"], {})
+        self.assertNotIn("when", got)
+        # What is left is enough for the next run to build on.
+        bench.record([result("ablit", 75.0, 118784)], "quick")
+        # And nothing to read at all is no results.
+        for text in ('{"results": 5}', '{"results": [{}]}', "[" * 100000):
+            with self.subTest(text[:20]):
+                with open(bench.RESULTS_FILE, "w") as fh:
+                    fh.write(text)
+                self.assertIsNone(bench.load())
+
     def test_speeds_of_setups_a_run_skipped_are_kept(self):
         bench.machine = lambda: {"gpu": "test", "llama_build": "13019"}
         bench.record([result("base", 80.0, 114688),
@@ -440,6 +489,8 @@ class FakeServer:
         self.root = root
         self.state = "stopped"
         self.setup = None
+        self.alias = None       # another program's, when set
+        self.window = None      # its own size, enforced, when set
         self.polls = 0
         self.fail = set(fail)
         self.requests = []
@@ -467,8 +518,8 @@ class FakeServer:
 
     def probe(self, base, key):
         no_mtp = "--no-mtp" in self.setup
-        return {"auth": True, "alias": "x",
-                "ctx": 204800 if no_mtp else 114688}
+        return {"auth": True, "alias": self.alias or "alias-" + self.setup[1],
+                "ctx": self.window or (204800 if no_mtp else 114688)}
 
     # What the fidelity step's questions get: the same two tokens at every
     # position, the likelier one first. None: a llama-server too old to
@@ -485,6 +536,8 @@ class FakeServer:
             if self.probs is None:
                 return {"content": ""}
             return {"completion_probabilities": [{"top_logprobs": self.probs}]}
+        if self.window and len(body["prompt"]) + body["n_predict"] > self.window:
+            raise bench.Failed("completion answered 400: exceeds the available context")
         no_mtp = "--no-mtp" in self.setup
         t = {"prompt_n": len(body["prompt"]), "prompt_per_second": 3000.0,
              "predicted_n": body["n_predict"],
@@ -519,6 +572,47 @@ class FakeControl(control.Control):
         if action == "start":
             job.wait(timeout=10)
         return job
+
+
+# Run in a child process: the command line's benchmark against the fakes,
+# which writes what it has got to in a file and never gets an answer to its
+# first timed request.
+SIGNAL_HARNESS = """
+import sys, time
+sys.path[:0] = %r
+import test_bench as t
+from test_bench import bench, control, core_server
+
+def say(word, path=%r):
+    with open(path, "a") as fh:
+        fh.write(word + "\\n")
+
+server = t.FakeServer()
+post = server.post
+def never(url, body, key, timeout=None):
+    if url.endswith("/tokenize"):
+        return post(url, body, key)
+    say("measuring")
+    time.sleep(60)
+
+class Ctl(t.FakeControl):
+    def spawn(self, action, *a, **kw):
+        if action == "stop" and server.state != "stopped":
+            say("stopping")
+            time.sleep(0.5)     # a second signal lands here
+            say("stopped")
+        return t.FakeControl.spawn(self, action, *a, **kw)
+
+bench._post, control.locate, core_server.probe = never, server.locate, server.probe
+clock = t.mock.Mock(wraps=time)
+clock.sleep = lambda delay: time.sleep(min(delay, 0.01))
+bench.time = control.time = clock
+bench.vram_used_mib = lambda: 0
+ctl = Ctl(server)
+ctl.status = lambda: t.status([t.model("base")])
+control.Control = type("P", (control.Control,), {"__new__": lambda c: ctl})
+bench.main(["base"])
+"""
 
 
 class Run(unittest.TestCase):
@@ -614,6 +708,28 @@ class Run(unittest.TestCase):
         deep = [b for name, b in server.requests if name == "completion"
                 and len(b["prompt"]) == bench.DEEP_TOKENS]
         self.assertEqual(len(deep), 1)
+
+    def test_a_window_of_8k_is_measured_with_a_prompt_that_fits(self):
+        server = FakeServer()
+        server.window = 8192
+        _, events, doc = self.run_bench(server, self.setups()[:1])
+        r = doc["results"][0]
+        self.assertNotIn("error", r)
+        self.assertEqual(r["gen_tps"], 85.0)
+        self.assertEqual(r["prefill_tokens"], 8192 - 64)
+        self.assertIn(("step", "Prefill: 8,128-token prompt (1/3)"), events)
+        self.assertIn("prefill timed on a 8,128-token prompt", bench.report(doc))
+
+    def test_another_programs_server_is_not_measured(self):
+        # kiln stop leaves a llama-server that is not kiln's, and it
+        # answers /health while kiln start is still being refused the port.
+        server = FakeServer()
+        server.alias = "someone-elses-70b"
+        _, _, doc = self.run_bench(server, self.setups()[:1])
+        r = doc["results"][0]
+        self.assertIn("another program answers on port", r["error"])
+        self.assertNotIn("gen_tps", r)
+        self.assertEqual(bench.speeds(bench.load()), {})
 
     def test_a_setup_that_will_not_load_is_recorded_and_skipped(self):
         server = FakeServer(fail={"base"})
@@ -748,6 +864,72 @@ class Run(unittest.TestCase):
         self.assertEqual([r["id"] for r in bench.load()["results"]], ["base"])
         self.assertEqual(ctl.calls[-1][0], "stop")
         self.assertEqual(server.state, "stopped")
+
+    @unittest.skipIf(os.name == "nt", "SIGHUP and SIGTERM are Unix signals")
+    def test_a_closed_terminal_or_a_kill_stops_the_server(self):
+        import pty
+        here = os.path.dirname(os.path.abspath(__file__))
+        for sig, nohup in ((signal.SIGHUP, False), (signal.SIGTERM, False),
+                           (signal.SIGHUP, True)):
+            with self.subTest(signal=sig.name, nohup=nohup):
+                calls = os.path.join(self.tmp.name, "calls-%d-%d" % (sig, nohup))
+                master, slave = pty.openpty()
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", SIGNAL_HARNESS % ([here, ROOT], calls)],
+                    stdout=slave, stderr=subprocess.PIPE, universal_newlines=True,
+                    preexec_fn=(lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+                    if nohup else None)
+                os.close(slave)
+                watchdog = threading.Timer(60, proc.kill)
+                watchdog.start()
+
+                def said():
+                    try:
+                        with open(calls) as fh:
+                            return fh.read().split()
+                    except OSError:
+                        return []
+                try:
+                    while "measuring" not in said() and proc.poll() is None:
+                        time.sleep(0.02)
+                    if proc.poll() is not None:
+                        self.fail("harness did not start: " + proc.communicate()[1])
+                    # The terminal goes, so printing to it fails from here on.
+                    os.close(master)
+                    os.kill(proc.pid, sig)
+                    if nohup:
+                        time.sleep(0.3)
+                        self.assertIsNone(proc.poll())
+                        os.kill(proc.pid, signal.SIGKILL)
+                    else:
+                        # Again, as a shell does: the stop is not cut short.
+                        while said()[-1] != "stopping" and proc.poll() is None:
+                            time.sleep(0.02)
+                        os.kill(proc.pid, sig)
+                    _, err = proc.communicate(timeout=60)
+                finally:
+                    watchdog.cancel()
+                    proc.kill()
+                if nohup:
+                    self.assertEqual(said()[-1], "measuring")
+                else:
+                    self.assertEqual(said()[-2:], ["stopping", "stopped"], err)
+
+    def test_the_command_line_says_what_is_missing(self):
+        ctl = FakeControl(FakeServer())
+        real = control.Control
+        self.addCleanup(setattr, control, "Control", real)
+        control.Control = type("Patched", (real,), {"__new__": lambda c: ctl})
+        old = status([dict(model("base"), min_build=99999)])
+        for st, says in ((status([model("base")], installed=False), "kiln setup"),
+                         (old, "kiln update"),
+                         (status([model("base", quant="")]), "kiln get")):
+            with self.subTest(says):
+                ctl.status = lambda st=st: st
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(bench.main([]), 1)
+                self.assertIn("Run: %s\n" % says, out.getvalue())
 
     def locked(self, doc):
         # What Windows says when OneDrive or antivirus holds the file.

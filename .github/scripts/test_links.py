@@ -4,6 +4,7 @@ that kiln rm can free a model's space and not just its name in models.
 
 Each test makes its links in a temporary folder and looks only there.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import sys
 import tempfile

@@ -10,6 +10,7 @@ Hermetic: HOME is a temporary directory, so the real ~/.local/bin is
 never touched. The Windows half (kiln_path.ps1) edits the user PATH in
 the registry, so it is not run here.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import os
 import subprocess
 import sys
@@ -54,6 +55,19 @@ class KilnPath(unittest.TestCase):
         r = self.run_script(cmd=["bash", os.path.join(ROOT, "kiln.sh"), "path"])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(os.readlink(self.link), KILN_SH)
+
+    def test_an_exported_cdpath_changes_nothing(self):
+        # With one, cd finds a relative path through it and prints where
+        # it went, which ended up in the paths kiln works out.
+        root = os.path.realpath(ROOT)
+        env = {"HOME": self.home, "PATH": self.path, "CDPATH": os.path.dirname(root)}
+        for script, args in (("kiln.sh", ["path"]), ("scripts/unix/kiln_path.sh", [])):
+            with self.subTest(script):
+                r = subprocess.run(["bash", os.path.join(os.path.basename(root), script)] + args,
+                                   env=env, cwd=os.path.dirname(root), capture_output=True,
+                                   text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(os.readlink(self.link), KILN_SH)
 
     def test_says_how_to_add_local_bin_only_when_it_is_missing(self):
         self.assertIn("not on your PATH", self.run_script().stdout)

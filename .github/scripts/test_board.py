@@ -11,6 +11,7 @@ The wording runs in-process on either platform, on made-up facts. The
 launches are counted through kiln.sh, with stubs in a copy of the
 checkout.
 """
+import hermetic  # noqa: F401  (first: moves this to a private copy)
 import argparse
 import contextlib
 import io
@@ -27,7 +28,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 sys.dont_write_bytecode = True
-from kiln.core import board  # noqa: E402
+from kiln.core import board, hardware  # noqa: E402
 
 KEY = "0123456789abcdef0123456789abcdef"
 Q9 = "Qwen3.8-9B-Q8_0.gguf"
@@ -42,7 +43,7 @@ class InProcess(unittest.TestCase):
         self.root = tmp.name
         self.models = os.path.join(tmp.name, "models")
         os.mkdir(self.models)
-        self.facts = dict(there=True, port=8080, build=14000, mtp=True, running=[],
+        self.facts = dict(there=True, port=8080, build=14000, mtp=True, server="stopped",
                           gpus=(["Fake GPU, 32606 MiB"], True), kiln=("1.4.1", ""),
                           rec={"TIER_LABEL": "32 GB", "REC_FAMILY": "9b",
                                "REC_QUANT": "Q8_0", "REC_CTX": 131072,
@@ -123,6 +124,40 @@ class Wording(InProcess):
                            (([], False), "nvidia-smi did not answer")):
             self.facts["gpus"] = gpus
             self.assertIn(says, self.board("windows"))
+        self.assertIn("  GPU            nvidia-smi did not answer\n", self.board("unix"))
+
+    def test_a_driver_that_is_down_is_not_a_card(self):
+        # nvidia-smi says so on stdout, and exits 9.
+        error = ("NVIDIA-SMI has failed because it couldn't communicate with "
+                 "the NVIDIA driver.\n")
+        for said, code, want in (
+                (error, 9, []), ("Fake GPU, 32606 MiB\n" + error, 9, ["Fake GPU, 32606 MiB"]),
+                # A card that shares the system's memory has no size of its own.
+                ("NVIDIA GH200, [N/A]\n", 0, ["NVIDIA GH200, [N/A]"])):
+            with self.subTest(said=said), \
+                    mock.patch.object(board.shutil, "which", lambda name: name), \
+                    mock.patch.object(board.control, "run", lambda *a, **kw:
+                                      subprocess.CompletedProcess(a, code, said, "")):
+                self.assertEqual(board.gpu_lines(), (want, not code))
+
+    def test_a_gpu_nobody_can_read_is_not_a_small_one(self):
+        with mock.patch.object(hardware, "detect_gpu", lambda: (0, "", "unknown")):
+            self.facts.update(gpus=([], False), rec=board.recommended(([], False)))
+        for out in self.both().values():
+            self.assertIn("  profile        GPU memory not readable\n", out)
+        self.facts["rec"] = {"TIER_LABEL": "under 8 GB", "REC_REASON": "does-not-fit"}
+        for out in self.both().values():
+            self.assertIn("  profile        under 8 GB  nothing here fits\n", out)
+
+    def test_a_model_still_loading_is_not_running_yet(self):
+        self.put("models/" + Q9)
+        self.facts.update(server="loading")
+        self.assertIn("  server         loading\n", self.board("unix"))
+        self.assertIn("  server         loading  port 8080\n", self.board("windows"))
+        with mock.patch.object(board, "next_hint", side_effect=AssertionError):
+            for out in self.both().values():
+                self.assertIn("still loading", out)
+                self.assertNotIn("Next:", out)
 
     def test_colour_changes_nothing_but_colour(self):
         self.put("models/" + Q9)
@@ -144,7 +179,7 @@ class Wording(InProcess):
         self.assertEqual(steps(), ["update"] * 2)
         self.facts.update(build=14000)
         self.assertEqual(steps(), ["start"] * 2)
-        self.facts.update(running=[1])
+        self.facts.update(server="running")
         for out in self.both().values():
             self.assertNotIn("Next:", out)
 
@@ -175,6 +210,53 @@ class Wording(InProcess):
             with mock.patch.object(os, "listdir", wraps=os.listdir) as listing:
                 self.assertIn("Q4_K", self.board(which))
             listing.assert_called_once_with(self.models)
+
+
+class ServerState(unittest.TestCase):
+    """Which of stopped, loading and running, from kiln's own process, the
+    port and /health."""
+
+    def state(self, process, listening, health):
+        with mock.patch.object(board.control, "processes", lambda *a: (process, False)), \
+                mock.patch.object(board.server, "listening", lambda port: listening), \
+                mock.patch.object(board.server, "read_key", lambda: KEY), \
+                mock.patch.object(board.control, "llama_health", lambda *a: health):
+            return board.server_state("linux", 8080)
+
+    def test_kilns_own_process_says_how_far_it_is(self):
+        self.assertEqual(self.state(True, False, 0), "loading")
+        self.assertEqual(self.state(True, True, 503), "loading")
+        self.assertEqual(self.state(True, True, 200), "running")
+        # Too busy to answer in time, or another program is in the way.
+        self.assertEqual(self.state(True, True, 0), "running")
+
+    def test_another_programs_server_is_not_kilns(self):
+        for health in (200, 503, 0):
+            self.assertEqual(self.state(False, True, health), "stopped")
+
+
+class DiskFree(unittest.TestCase):
+    def test_it_is_the_disk_models_is_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            asked = []
+
+            def usage(path):
+                asked.append(path)
+                return argparse.Namespace(free=2 ** 30)
+            models, other = os.path.join(tmp, "models"), os.path.join(tmp, "big")
+            with mock.patch.object(board, "ROOT", tmp), \
+                    mock.patch.object(board, "MODELS", models), \
+                    mock.patch.object(board.shutil, "disk_usage", usage):
+                board.disk_free("", "", lambda tint, text: text)
+                os.mkdir(models)
+                board.disk_free("", "", lambda tint, text: text)
+                if os.name != "nt":
+                    os.rmdir(models)
+                    os.mkdir(other)
+                    os.symlink(other, models)
+                    board.disk_free("", "", lambda tint, text: text)
+            self.assertEqual(asked, [tmp, models, other][:len(asked)])
 
 
 class ShortKeys(InProcess):

@@ -363,7 +363,10 @@ def set_on(name, on, settings=None):
                        "  " + "; ".join("kiln disable %s" % u for u in need)]
         if not configured(name, settings):
             return 0, ["%s is already off." % name]
-    config.set_enabled(name, on)
+    try:
+        config.set_enabled(name, on)
+    except OSError as e:
+        return 1, [config.not_saved(e)]
     if on:
         return 0, ["%s is on." % name] + list(feat.on_note)
     return 0, ["%s is off. kiln enable %s turns it back on." % (name, name)]
