@@ -1383,6 +1383,29 @@ class Backend(unittest.TestCase):
             self.assertIn("IQ4_NL|17.6|262144|off|bf16|1|1", rows)
 
 
+class SecondCopy(unittest.TestCase):
+    def test_it_keeps_the_backend_the_command_set(self):
+        # Run as a command, hardware.py is loaded again when something it
+        # calls imports it. Both share one registry, so the second must
+        # not put back this machine's backend under --vram or --table.
+        env = dict(os.environ, KILN_BACKEND="vulkan")
+        code = """if 1:
+            import os, runpy, sys
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, sys.argv[1])
+            first = runpy.run_module("kiln.core.hardware", run_name="first")
+            first["set_backend"](True)
+            from kiln.core import hardware
+            assert first["MODELS"] is hardware.MODELS
+            print(hardware.ON_CUDA, hardware.MODELS["inkling-mini"]["ubatch"])
+            """
+        r = subprocess.run([sys.executable, "-B", "-c", code, ROOT], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.split()), (0, ["True", "1024"]),
+                         r.stderr)
+
+
 class OffCuda(unittest.TestCase):
     """Every backend but CUDA still builds Inkling's position bias in full
     (llama.cpp #33063 is CUDA and HIP only), so it keeps the old sizing."""

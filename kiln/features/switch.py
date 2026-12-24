@@ -20,7 +20,7 @@ import sys
 import time
 
 from kiln.backends import gguf
-from kiln.core import config, control, features, hardware, plan, server, util
+from kiln.core import config, control, features, hardware, inventory, plan, server, util
 from kiln.core.paths import ROOT, STATE_DIR
 
 HISTORY = os.path.join(STATE_DIR, "switch.json")
@@ -127,8 +127,9 @@ def preflight(target):
     """Read every selected header while the running model is still usable."""
     v, q = target.variant, target.quant
     fam = hardware.MODELS[v]
-    files = plan.on_disk(v)
-    if not files or q not in hardware.installed_quants(v, plan.MODELS_DIR):
+    disk = inventory.scan(plan.MODELS_DIR)
+    files = plan.on_disk(v, disk)
+    if not files or q not in hardware.installed_quants(v, disk):
         raise ValueError("Missing or incomplete weights for %s. Run kiln get %s." % (v, v))
     weights = os.path.join(plan.MODELS_DIR, hardware.weights_file(fam, q))
     head = "" if target.no_mtp else files[1]
@@ -358,8 +359,9 @@ def show(ctl):
     srv = ctl.server()
     previous = saved("previous")
     found = False
+    disk = inventory.scan(plan.MODELS_DIR)
     for v, fam in hardware.MODELS.items():
-        quants = list(hardware.installed_quants(v, plan.MODELS_DIR))
+        quants = list(hardware.installed_quants(v, disk))
         if quants:
             found = True
             label = "  (serving)" if srv["alias"] == fam["alias"] else ""

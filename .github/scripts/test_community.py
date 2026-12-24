@@ -192,14 +192,12 @@ class Reports(unittest.TestCase):
         self.assertNotIn("\n", bat.replace("\r\n", ""), "kiln.bat keeps CRLF")
         self.assertRegex(bat, r'if /I "%CMD%"=="share"\s+goto :cmd_share')
         body = bat.split("\r\n:cmd_share\r\n", 1)[1].split("\r\n:cmd_", 1)[0]
-        self.assertIn("call :need_feature COMMUNITY community", body)
-        self.assertIn('main__.py" community %2 %3', body)
+        self.assertIn('main__.py" run bat community %2 %3', body)
         self.assertIn("%C_AC%share%C_0%", bat)
         with open(os.path.join(ROOT, "kiln.sh"), encoding="utf-8") as fh:
             sh = fh.read()
         case = sh.split("\n    share)\n", 1)[1].split(";;", 1)[0]
-        self.assertIn("need_feature community", case)
-        self.assertIn('__main__.py" community "$@"', case)
+        self.assertIn('run_feature community "$@"', case)
         self.assertIn("   share [--json]", sh)
 
     def test_a_setup_that_failed_carries_no_figures(self):

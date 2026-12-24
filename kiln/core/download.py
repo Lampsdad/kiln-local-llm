@@ -13,6 +13,7 @@ the machine present. Run by download.sh and download.bat:
 Exit 2 means the user chose to stop for lack of space.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -43,9 +44,45 @@ def kv(*args):
     return dict(line.partition("=")[::2] for line in lines(*args))
 
 
-def can_import(name):
-    return subprocess.call([PY, "-c", "import " + name], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL) == 0
+HUB = "huggingface_hub>=0.22"
+PROBE = """
+for name in ("huggingface_hub", "hf_transfer"):
+    try:
+        version = getattr(__import__(name), "__version__", "")
+    except Exception:
+        continue
+    print("kiln-module", name, version, flush=True)
+"""
+
+
+def modules():
+    """{name: version} of the download modules that import, from a single
+    fresh interpreter, which also sees what pip has only just installed."""
+    found = {}
+    for line in subprocess.run([PY, "-c", PROBE], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL,
+                               universal_newlines=True).stdout.splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0] == "kiln-module":
+            found[words[1]] = "".join(words[2:3])
+    return found
+
+
+def hub_too_old(version):
+    """Older than HUB asks for. A version that cannot be read is not."""
+    got = re.match(r"(\d+)\.(\d+)", version)
+    return bool(got) and (int(got.group(1)), int(got.group(2))) < (0, 22)
+
+
+def use_transfer(have):
+    """hf_transfer gives a large speedup on multi-GB files over fast
+    links. A missing module makes huggingface_hub abort the whole
+    download when this variable is set, so it is set only when the import
+    works. Failure to install it is not fatal."""
+    if "hf_transfer" in have:
+        os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
+    else:
+        print("[*] hf_transfer is not installed. The download still works, just slower.")
 
 
 def say(*text):
@@ -380,25 +417,21 @@ def unix(preview=False, yes=False, shared=None, env=None):
     # took it for the download failing); the retry's still is.
     pip = [PY, "-m", "pip", "install", "-q"]
     user = ["--user", "--break-system-packages"]
-    if can_import("huggingface_hub"):
+    have = modules()
+    if "huggingface_hub" in have:
         print("[OK] huggingface_hub already available.")
     else:
         print("[*] Installing huggingface_hub...")
-        if subprocess.call(pip + ["huggingface_hub>=0.22"], stderr=subprocess.DEVNULL):
+        if subprocess.call(pip + [HUB], stderr=subprocess.DEVNULL):
             print("[*] System pip refused the install. Retrying for this user only.")
-            rc = subprocess.call(pip + user + ["huggingface_hub>=0.22"])
+            rc = subprocess.call(pip + user + [HUB])
             if rc:
                 return rc
-    # Optional. A missing module makes huggingface_hub abort the whole
-    # download when this variable is set, so only turn it on when the
-    # import works. Failure to install it is not fatal.
-    if not can_import("hf_transfer"):
+    if "hf_transfer" not in have:
         subprocess.call(pip + user + ["hf_transfer"], stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL)
-    if can_import("hf_transfer"):
-        os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
-    else:
-        print("[*] hf_transfer is not installed. The download still works, just slower.")
+        have = modules()
+    use_transfer(have)
 
     os.makedirs("models", exist_ok=True)
     jobs = [(env["V_REPO"], f) for f in files]
@@ -614,18 +647,27 @@ def windows(want, preview=False, shared=None):
         if (ask("Continue anyway? [y/N]: ") or os.environ.get("GOON", "")).lower() != "y":
             return 2
 
-    print(" Installing/upgrading huggingface_hub...")
-    subprocess.call([PY, "-m", "pip", "install", "-q", "huggingface_hub>=0.22", "hf_transfer"])
-    # hf_transfer gives a large speedup on multi-GB files over fast links.
-    os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
-    if not os.path.exists("models"):
-        os.mkdir("models")
+    if need:
+        have = modules()
+        wanted = [] if "huggingface_hub" in have and not hub_too_old(have["huggingface_hub"]) else [HUB]
+        if "hf_transfer" not in have:
+            wanted.append("hf_transfer")
+        if wanted:
+            print(" Installing/upgrading huggingface_hub...")
+            subprocess.call([PY, "-m", "pip", "install", "-q"] + wanted)
+            have = modules()
+        use_transfer(have)
+        if not os.path.exists("models"):
+            os.mkdir("models")
 
-    # Stopping at the first failure.
-    ok = all(fetch_windows(v["V_REPO"], f) for f in files)
-    for kind in ("MMPROJ", "MTP"):
-        if ok and plan.get("REC_%s_FILE" % kind):
-            ok = fetch_windows(*(plan.get("REC_%s_%s" % (kind, k), "") for k in ("REPO", "FILE", "LOCAL")))
+        # Stopping at the first failure.
+        ok = all(fetch_windows(v["V_REPO"], f) for f in files)
+        for kind in ("MMPROJ", "MTP"):
+            if ok and plan.get("REC_%s_FILE" % kind):
+                ok = fetch_windows(*(plan.get("REC_%s_%s" % (kind, k), "")
+                                     for k in ("REPO", "FILE", "LOCAL")))
+    else:
+        print(" Every file is already in models. There is nothing to download.")
     if not ok:
         say("", " ERROR: a download failed. Re-running this script resumes",
             " from where it stopped.")

@@ -79,8 +79,7 @@ class StaticChecks(unittest.TestCase):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text, r'if /I "%CMD%"=="doctor"\s+goto :cmd_doctor')
         body = section(text, ":cmd_doctor")
-        self.assertIn("call :need_feature DOCTOR doctor", body)
-        self.assertIn('main__.py" doctor %2 %3', body)
+        self.assertIn('main__.py" run bat doctor %2 %3', body)
         self.assertIn("exit /b %errorlevel%", body)
         self.assertIn("%C_AC%doctor%C_0%", section(text, ":cmd_help"))
 
@@ -649,6 +648,36 @@ class FrontDoor(unittest.TestCase):
         self.assertIn(" tui needs bench, which is turned off here. Turn it "
                       "on with: kiln enable bench", p.out)
         self.assertEqual(self.events(dst), [])
+
+    def test_a_checked_verb_forwards_its_arguments_and_exit_code(self):
+        dst = self.checkout()
+        kiln = os.path.join(dst, "kiln.bat")
+        switch = os.path.join(dst, "kiln", "features", "switch.py")
+        with open(switch, "w") as fh:
+            fh.write("import sys\nfrom kiln.core import features\n"
+                     "FEATURE = features.Feature('switch', 'x', verbs=('switch',))\n"
+                     "def main(argv=None):\n"
+                     "    print(sys.argv[1:])\n    return 7\n")
+        p = self.run_kiln(kiln, 'switch "two words" --back')
+        self.assertEqual(p.returncode, 7, p.out)
+        self.assertIn("['two words', '--back']", p.out)
+        with open(switch, "w") as fh:
+            fh.write("import no_such_module\n")
+        p = self.run_kiln(kiln, "switch --help")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" switch cannot be loaded here. kiln features says why.",
+                      p.out)
+        # Off until it is turned on, and pi's check comes before its key.
+        p = self.run_kiln(kiln, "judge status")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" judge is turned off here. Turn it on with: kiln "
+                      "enable judge", p.out)
+        self.assertEqual(self.run_kiln(kiln, "disable pi").returncode, 0)
+        p = self.run_kiln(kiln, "pi --print")
+        self.assertEqual(p.returncode, 1, p.out)
+        self.assertIn(" pi is turned off here. Turn it on with: kiln enable pi",
+                      p.out)
+        self.assertFalse(os.path.exists(os.path.join(dst, "api_key.txt")))
 
     def test_disable_tunnel_closes_the_one_that_is_up(self):
         dst = self.checkout(stubs=self.TUNNEL)

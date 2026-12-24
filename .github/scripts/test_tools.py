@@ -472,7 +472,7 @@ class Slots(Sandbox):
                   mock.patch.object(hardware, "detect_gpu",
                                     lambda: (self.vram, "a card", "nvidia")),
                   mock.patch.object(hardware, "weights_bytes",
-                                    lambda path: self.sizes[name_of(path)]),
+                                    lambda path, disk=None: self.sizes[name_of(path)]),
                   mock.patch.dict(os.environ)):
             p.start()
             self.addCleanup(p.stop)

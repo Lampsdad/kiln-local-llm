@@ -48,6 +48,9 @@ LOADER_ALLOWED = (
 # is added here; test_every_feature_module_has_an_owner fails until it is.
 OWNED_BY = {
     "tui_app": "tui",
+    "tui_activity": "tui",
+    "tui_bench": "tui",
+    "tui_widgets": "tui",
     "sweep": "bench",
     "fidelity": "bench",
     "judge_core": "judge",

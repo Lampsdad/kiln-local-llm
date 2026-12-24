@@ -1096,6 +1096,72 @@ class Jobs(unittest.TestCase):
         self.assertTrue(job.cancelled)
         self.assertNotEqual(job.code, 0)
 
+    def finish(self, script, poll=control.JOB_POLL, tail=control.JOB_TAIL):
+        """A finished job that ran this Python."""
+        job = control.Job("1", "get", "t", ["get"])
+        with mock.patch.multiple(control, JOB_POLL=poll, JOB_TAIL=tail):
+            job.start([sys.executable, "-c", script], lambda: None)
+            self.assertIsNotNone(job.wait(20))
+        return job
+
+    def test_the_exit_ends_the_wait_for_output(self):
+        # A quiet job is waited on, not slept through: with an hour
+        # between looks at its log, its end is still seen at once.
+        job = self.finish("import time; time.sleep(0.5); print('last')",
+                          poll=3600)
+        self.assertEqual(job.code, 0)
+        self.assertTrue(job.view(0)["text"].endswith("last\n"))
+
+    def test_the_last_output_is_whole(self):
+        # More than one read, then a last line with no newline, a
+        # progress bar, and an escape sequence that never ended.
+        job = self.finish(
+            "import sys, time; w = sys.stdout.buffer; time.sleep(0.3);"
+            " w.write(b'x' * 200000 + b'\\n 10%\\r 20%\\r\\x1b[9');"
+            " w.flush(); time.sleep(0.4);"
+            " w.write(b'2mgreen\\x1b[0m \\xc3\\xa9nd\\x1b[3'); w.flush()")
+        text = job.view(0)["text"]
+        self.assertIn("x" * 200000 + "\n 10%\r 20%\rgreen \u00e9nd", text)
+        self.assertNotIn("\x1b[9", text)
+
+    CHILD = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c',"
+             " %r]); print('parent', flush=True)")
+
+    @unittest.skipIf(control.WINDOWS, "Windows has no process group to ask")
+    def test_what_a_child_prints_just_after_the_exit_is_kept(self):
+        # The parent goes first. Its child holds the group until it has
+        # printed, however slowly this machine starts it.
+        job = self.finish(self.CHILD % "import time; time.sleep(0.3);"
+                          " print('late')", tail=20)
+        self.assertIn("late\n", job.view(0)["text"])
+
+    def test_a_child_that_lives_on_does_not_hold_the_job(self):
+        # As the server a start leaves: it has the job's output open.
+        # It ends by itself, so nothing outlives the test for long.
+        began = time.monotonic()
+        job = self.finish(self.CHILD % "import time; time.sleep(8)")
+        self.assertEqual(job.code, 0)
+        self.assertLess(time.monotonic() - began, 7)
+        self.assertIn("parent\n", job.view(0)["text"])
+        # On Windows the child holds the log open until it goes.
+        end = time.monotonic() + 30
+        while os.path.exists(job.log_path) and time.monotonic() < end:
+            time.sleep(0.2)
+            control.remove_logs()
+        self.assertFalse(os.path.exists(job.log_path))
+
+    def test_listeners_hear_the_end_once_after_on_finish(self):
+        heard, done = [], threading.Event()
+        job = control.Job("1", "get", "t", ["get"])
+        job.when_finished(lambda: (heard.append(job.code), done.set()))
+        job.start([sys.executable, "-c", "raise SystemExit(4)"],
+                  lambda: heard.append("on_finish"))
+        self.assertTrue(done.wait(20))
+        self.assertEqual(heard, ["on_finish", 4])
+        # Over already: told at once.
+        job.when_finished(lambda: heard.append("late"))
+        self.assertEqual(heard, ["on_finish", 4, "late"])
+
 
 class Serialising(unittest.TestCase):
     def setUp(self):
@@ -1137,7 +1203,7 @@ class Serialising(unittest.TestCase):
                     "recommend": None, "machine": {"vram_mib": 0},
                     "llama": {"installed": True, "build": "", "mtp": True}}), \
                     mock.patch.object(control, "client_facts",
-                                      lambda slow=None: {}), \
+                                      lambda slow=None, settings=None: {}), \
                     mock.patch.object(control, "server_facts",
                                       lambda *a: {"state": name}):
                 return self.ctl.status()
@@ -1162,7 +1228,7 @@ class Serialising(unittest.TestCase):
                 "recommend": None, "machine": {"vram_mib": 0},
                 "llama": {"installed": True, "build": "", "mtp": True}}), \
                 mock.patch.object(control, "client_facts",
-                                  lambda slow=None: {}), \
+                                  lambda slow=None, settings=None: {}), \
                 mock.patch.object(control, "server_facts", server_facts):
             self.ctl.status()
         with mock.patch.object(self.ctl, "server",
@@ -1349,7 +1415,7 @@ class ModelRows(unittest.TestCase):
                 mock.patch.object(control.config, "PATH",
                                   os.path.join(tmp, "config.json")), \
                 mock.patch.object(control.hardware, "weights_bytes",
-                                  lambda path: nbytes), \
+                                  lambda path, disk=None: nbytes), \
                 mock.patch.dict(os.environ):
             del os.environ["KILN_SLOTS"]
             for name in control.hardware.weights_files(fam, "Q4_K"):

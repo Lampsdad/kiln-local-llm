@@ -23,8 +23,10 @@ kiln.sh, kiln.bat and the start scripts ask through the one entry,
 kiln/__main__.py:
 
     features --kv          FEATURE_<NAME>=1 or 0 for every feature
-    features --why NAME    for a verb of a feature that is off: what is
-                           off, a |, and the command that turns it on
+    features --why NAME    nothing while NAME runs, else what is off, a
+                           |, and the command that turns it on
+    run sh|bat NAME ARGS   run feature NAME's command line, or say how to
+                           turn it on when it is off (run_checked)
     next --kv sh|bat       the status board's Next hint for a running
                            server, from the first feature that has one:
                            NEXT_NOTE, NEXT_VERB, NEXT_TEXT (and NEXT_GAP,
@@ -416,6 +418,32 @@ def why_off(name, settings=None):
     return what, "Turn it on with: kiln enable %s" % off
 
 
+def run_checked(argv):
+    """`run FRONT NAME ARGS`: the main() of feature NAME with ARGS, in the
+    process that checked it is on, so its modules are read once. Off, it
+    says how to turn it on, worded for FRONT, and exits 1."""
+    front, name = (argv + ["", ""])[:2]
+    feature = get(name) if front in FRONTS else None
+    if (front not in FRONTS or name not in MODULES
+            or (feature is not None and not feature.verbs)):
+        sys.stderr.write("usage: kiln/__main__.py run {%s} NAME [args]\n"
+                         % ",".join(FRONTS))
+        return 2
+    settings = config.load()
+    if not is_on(name, settings):
+        what, fix = why_off(name, settings)
+        if front == "bat":
+            # The palette lib_ui.bat set, empty without colour.
+            print(" %s%s%s %s" % (os.environ.get("C_ERR", ""), what,
+                                  os.environ.get("C_0", ""), fix))
+        else:
+            sys.stderr.write("kiln: %s %s\n" % (what, fix))
+        return 1
+    mod = module(name)
+    sys.argv = [mod.__file__] + argv[2:]
+    return mod.main()
+
+
 # ---- what the shell scripts read ------------------------------
 
 def kv_name(name):
@@ -492,7 +520,8 @@ def main(argv=None):
                         help=argparse.SUPPRESS)
         args = ap.parse_args(argv)
         if args.why:
-            print("|".join(bat_safe(part) for part in why_off(args.why)))
+            if not is_on(args.why):
+                print("|".join(bat_safe(part) for part in why_off(args.why)))
             return 0
         lines = kv_lines() if args.kv else listing()
         print("\n".join(lines))

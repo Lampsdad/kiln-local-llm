@@ -59,6 +59,7 @@ sys.dont_write_bytecode = True
 from kiln.core import config  # noqa: E402
 from kiln.core import features  # noqa: E402
 from kiln.core import hardware  # noqa: E402
+from kiln.core import inventory  # noqa: E402
 from kiln.core import links  # noqa: E402
 from kiln.core import plan  # noqa: E402
 from kiln.core import server  # noqa: E402
@@ -203,25 +204,25 @@ def slow_facts(plat):
     }
 
 
-def _exists(name):
-    return hardware.has_bytes(os.path.join(plan.MODELS_DIR, name))
+def _exists(name, disk=None):
+    if disk is None:
+        return hardware.has_bytes(os.path.join(plan.MODELS_DIR, name))
+    return bool(disk.size(name))
 
 
-def removable(fam_id):
+def removable(fam_id, disk=None):
     """What `kiln rm` would delete for this family, or None when it has
     nothing on disk: the file names, their size together, whether any
     has another name (a hard link), whose space stays in use until that
     name goes too (other_names finds them), and the shared files it
     would keep, as (name, family label)."""
-    names, kept = hardware.removable(fam_id, plan.MODELS_DIR)
+    disk = disk or inventory.scan(plan.MODELS_DIR)
+    names, kept = hardware.removable(fam_id, disk)
     if not names:
         return None
     size, linked = 0, False
     for name in names:
-        try:
-            st = os.lstat(os.path.join(plan.MODELS_DIR, name))
-        except OSError:
-            continue
+        st = disk.entry(name)
         size += st.st_size
         linked = linked or st.st_nlink > 1
     return {"files": names, "gb": round(size / 1e9, 1), "linked": linked,
@@ -237,24 +238,29 @@ def other_names(fam_id):
     return links.plan(names, plan.MODELS_DIR)
 
 
-def model_rows(vram, rec_family):
+def model_rows(vram, rec_family, wanted=None):
     """One row per family: what is on disk, the window it would open,
     and what `kiln get` would fetch for it on this card."""
+    disk = inventory.scan(plan.MODELS_DIR)
     rows = []
     for fam_id, fam in hardware.MODELS.items():
-        files = plan.on_disk(fam_id)
+        files = plan.on_disk(fam_id, disk)
         options = []
         if files:
+            if wanted is None:
+                wanted = hardware.slots_wanted()
             _, head, projector = files
-            for quant in hardware.installed_quants(fam_id, plan.MODELS_DIR):
+            for quant in hardware.installed_quants(fam_id, disk):
                 path = os.path.join(plan.MODELS_DIR, hardware.weights_file(fam, quant))
                 # The window the next start opens, and the slots that
                 # share it (kiln slots): each past the first costs a
                 # little of the window. `room` is what kiln suggests.
-                ctx, slots = plan.planned_slots(fam_id, (path, head, projector), vram)
+                chosen = (path, head, projector)
+                ctx, slots = plan.planned_slots(fam_id, chosen, vram, disk, wanted)
                 room = hardware.slots_for(
-                    plan.planned_ctx(fam_id, (path, head, projector), vram))
-                no_mtp = (plan.planned_slots(fam_id, (path, "", projector), vram)[0]
+                    plan.planned_ctx(fam_id, chosen, vram, disk=disk))
+                no_mtp = (plan.planned_slots(fam_id, (path, "", projector),
+                                             vram, disk, wanted)[0]
                           if head else 0)
                 options.append({"quant": quant, "ctx": ctx, "ctx_no_mtp": no_mtp,
                                 "slots": slots, "slots_suggested": room})
@@ -272,10 +278,10 @@ def model_rows(vram, rec_family):
             extra = 0
             if pick["mtp"]:
                 head = fam["mtp_heads"][pick["mtp"]]
-                extra += 0 if _exists(head.local) else head.bytes
+                extra += 0 if _exists(head.local, disk) else head.bytes
             if pick["mmproj"]:
                 proj = fam["mmproj"][pick["mmproj"]]
-                extra += 0 if _exists(proj.local) else proj.bytes
+                extra += 0 if _exists(proj.local, disk) else proj.bytes
             get = {"quant": pick["quant"], "ctx": pick["ctx"],
                    "gb": round((pick["quant_bytes"] + extra) / 1e9, 1),
                    "below_min": bool(pick.get("below_min")),
@@ -302,7 +308,7 @@ def model_rows(vram, rec_family):
             "get": get, "recommended": fam_id == rec_family,
             # Also set for a download that stopped partway, which has
             # no quant to show but files to clear.
-            "disk": removable(fam_id),
+            "disk": removable(fam_id, disk),
         })
     return rows
 
@@ -486,7 +492,7 @@ def locate(plat, port, key):
     return _locate(plat, port, key)[:2]
 
 
-def server_facts(plat, port, key):
+def server_facts(plat, port, key, settings=None):
     """stopped, loading, ready, or foreign -- something else answers.
     Ready, it also says the alias served, its quant ("" when its
     weights file does not say), its window and whether it sees images."""
@@ -521,7 +527,7 @@ def server_facts(plat, port, key):
                                              info.get("model_file", ""))
     # The tunnel feature's address and why there is none, while it is on.
     rows = features.board_rows({"state": state, "running": cf_up},
-                               clients=False)
+                               clients=False, settings=settings)
     tunnel = rows.get("tunnel") or {}
     out["tunnel"] = tunnel.get("url", "")
     out["tunnel_error"] = tunnel.get("error", "")
@@ -613,7 +619,7 @@ def next_step(plat, llama, models, state, rec, clients=None,
     return None
 
 
-def client_facts(slow=None):
+def client_facts(slow=None, settings=None):
     """The coding tools kiln can wire up from here, from each client
     feature that is on, in the registry's order: whether each is on this
     machine, whether kiln is wired into it, the model it starts on, and
@@ -621,7 +627,7 @@ def client_facts(slow=None):
     cheap enough for the status poll. slow is slow_facts()'s
     feature_facts: whether Cursor is here is one, since from WSL finding
     it runs cmd.exe."""
-    return features.board_rows(slow=slow, clients=True)
+    return features.board_rows(slow=slow, clients=True, settings=settings)
 
 
 # ---------------------------------------------------------------
@@ -770,6 +776,14 @@ def sweep_logs():
                                        "kiln-job-*.log")))
 
 
+# How often a quiet job's log is looked at for new output.
+JOB_POLL = 0.25
+# The longest a finished job's log is read on for what a process it left
+# behind may still print. Unix can tell when none is left and stops
+# there. Windows keeps the full grace period for inherited handles.
+JOB_TAIL = 0.2
+
+
 class Job:
     """One kiln verb, and everything it has printed so far."""
 
@@ -790,6 +804,8 @@ class Job:
         self._base = 0      # characters dropped off the front
         self._carry = ""
         self._lock = threading.Lock()
+        self._done = threading.Event()
+        self._listeners = []
 
     @property
     def running(self):
@@ -820,20 +836,51 @@ class Job:
     def _pump(self, on_finish):
         dec = codecs.getincrementaldecoder("utf-8")("replace")
         with open(self.log_path, "rb") as fh:
-            while True:
+            code = None
+            while code is None:
                 chunk = fh.read(65536)
                 if chunk:
                     self._append(dec.decode(chunk))
+                    code = self.proc.poll()
                     continue
-                code = self.proc.poll()
-                if code is not None:
-                    # Whatever landed between the last read and exit.
-                    time.sleep(0.2)
-                    self._append(dec.decode(fh.read(), final=True),
-                                 final=True)
-                    break
-                time.sleep(0.25)
+                try:
+                    code = self.proc.wait(JOB_POLL)
+                except subprocess.TimeoutExpired:
+                    pass
+            # Whatever landed between the last read and exit, and what a
+            # process the job left behind prints just after it.
+            end = time.monotonic() + JOB_TAIL
+            last = False
+            while not last:
+                # Asked before the read, so nothing falls between them.
+                last = time.monotonic() >= end or not self._left_behind()
+                # Only what is there now: a process that prints without
+                # end must not keep the job from finishing.
+                size = os.fstat(fh.fileno()).st_size - fh.tell()
+                while size > 0:
+                    chunk = fh.read(min(size, 65536))
+                    if not chunk:
+                        break
+                    size -= len(chunk)
+                    self._append(dec.decode(chunk))
+                if not last:
+                    time.sleep(0.01)
+            self._append(dec.decode(b"", final=True), final=True)
         self._finish(code, on_finish)
+
+    def _left_behind(self):
+        """Whether a process this job started may still be running once
+        the job itself has ended. Always yes on Windows, which keeps no
+        group to ask."""
+        if WINDOWS:
+            return True
+        try:
+            os.killpg(self.proc.pid, 0)     # start_new_session's group
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        return True
 
     def _finish(self, code, on_finish):
         # Removed before the exit code is published, so whoever sees the
@@ -842,7 +889,21 @@ class Job:
         with self._lock:
             self.code = code
             self.ended = time.time()
+        self._done.set()
         on_finish()
+        with self._lock:
+            listeners, self._listeners = self._listeners, None
+        for listener in listeners:
+            listener()
+
+    def when_finished(self, listener):
+        """Call listener() once the job is over, after on_finish: on the
+        job's own thread, or here and now if it already is."""
+        with self._lock:
+            if self._listeners is not None:
+                self._listeners.append(listener)
+                return
+        listener()
 
     def _append(self, text, final=False):
         text = self._carry + text
@@ -884,9 +945,8 @@ class Job:
                 pass
 
     def wait(self, timeout=None, poll=0.1):
-        end = None if timeout is None else time.time() + timeout
-        while self.running and (end is None or time.time() < end):
-            time.sleep(poll)
+        # Retain poll for callers using the former polling interface.
+        self._done.wait(timeout)
         return self.code
 
     def summary(self):
@@ -976,17 +1036,19 @@ class Control:
     def status(self):
         slow = self.slow()
         rec = slow["recommend"]
+        settings = config.snapshot()
+        wanted = hardware.slots_wanted(settings)
         models = model_rows(slow["machine"]["vram_mib"],
-                            rec["family"] if rec else "")
-        default = config.default_model()
+                            rec["family"] if rec else "", wanted)
+        default = settings["default_model"]
         key = server.read_key()
         gen = self._state_gen
-        srv = server_facts(self.plat, self.port, key)
+        srv = server_facts(self.plat, self.port, key, settings)
         # Not when a job began meanwhile: this may be from before it.
         if gen == self._state_gen:
             self._state = srv["state"]
         busy = self.blocking(srv["state"])
-        clients = client_facts(slow.get("feature_facts"))
+        clients = client_facts(slow.get("feature_facts"), settings)
         out = dict(slow)
         out.update({
             "clients": clients,
@@ -1000,7 +1062,7 @@ class Control:
                               srv["state"], rec, clients,
                               srv.get("tunnel_error", ""),
                               srv.get("alias", ""),
-                              features.is_on("tunnel"), default),
+                              features.is_on("tunnel", settings), default),
             # What a start with no model named runs, and the model the
             # user made their default ("" for none, or for one this
             # kiln does not know). They differ while the default is not
@@ -1010,13 +1072,13 @@ class Control:
             # The most slots a start opens: kiln slots, or two while
             # the judge runs. Each model row says how many its own
             # window has room for. slots_saved is kiln slots itself.
-            "slots": hardware.slots_wanted(),
-            "slots_saved": config.slots(),
+            "slots": wanted,
+            "slots_saved": settings["slots"],
             "busy": busy.summary() if busy else None,
             # Which features are on (features.py): the TUI hides the
             # rows and keys of those that are off.
-            "switches": features.state(),
-            "hidden_keys": sorted(features.hidden_keys()),
+            "switches": features.state(settings),
+            "hidden_keys": sorted(features.hidden_keys(settings)),
         })
         return out
 

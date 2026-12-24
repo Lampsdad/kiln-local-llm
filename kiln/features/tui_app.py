@@ -4,10 +4,12 @@ importable.
 
 Everything it shows comes from control.py, and everything it runs is a
 kiln verb through control.Control, so this file is layout, keys and
-wording. The benchmark is bench.py; BenchScreen is its interactive face.
+wording. The benchmark is bench.py; its interactive face, BenchScreen, is
+in tui_bench.py.
 The Activity dashboard, shown while a model serves, reads server.log
 through the llama.cpp backend (backends/llamacpp/serverlog.py) and adds
-it up with core/usage.py; Watch below ties them together.
+it up with core/usage.py; Watch, in tui_activity.py, ties them together.
+What more than one of these files draws with is in tui_widgets.py.
 
 Job output and anything read from the machine is shown as plain text,
 never parsed as markup: a model name or a log line with brackets in it
@@ -33,13 +35,10 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.content import Content
 from textual.css.query import NoMatches
-from textual.screen import ModalScreen, Screen
+from textual.screen import ModalScreen
 from textual.theme import Theme
-from textual.widgets import (Button, DataTable, Footer, Header, Label,
-                             ProgressBar, RichLog, SelectionList, Static)
-from textual.widgets.selection_list import Selection
+from textual.widgets import DataTable, Footer, Header, RichLog, Static
 
 sys.dont_write_bytecode = True
 from kiln.backends.llamacpp import serverlog  # noqa: E402
@@ -51,8 +50,17 @@ from kiln.core import links  # noqa: E402
 from kiln.core import server  # noqa: E402
 from kiln.core import usage  # noqa: E402
 from kiln.features import fidelity  # noqa: E402
-# Windows and figures read as they do in the benchmark's report.
-from kiln.features.bench import _num, kctx  # noqa: E402
+# Windows read as they do in the benchmark's report.
+from kiln.features.bench import kctx  # noqa: E402
+# Some of these are here only so that tui_app still has every name it had
+# before its parts moved out.
+from kiln.features.tui_activity import (  # noqa: E402,F401
+    LOG_TAIL, Watch, clock_time, feed_line)
+from kiln.features.tui_bench import (  # noqa: E402,F401
+    BENCH_INTRO, RESULT_COLUMNS, BenchScreen, result_cells, result_columns)
+from kiln.features.tui_widgets import (  # noqa: E402,F401
+    NARROW, Confirm, at_quant, cell, gib, log_view, plain, say, sentence,
+    visible)
 
 KILN_THEME = Theme(
     name="kiln",
@@ -92,10 +100,6 @@ SERVER_LABELS = 8
 # app's resize handler runs before that, when every size is the old one.
 RESIZE_SETTLE = 0.1
 
-# Columns below this: the machine panel folds into one line of the
-# server panel, and tables drop their least useful columns.
-NARROW = 100
-
 # The Activity dashboard. While a model serves, Activity splits into a
 # readable tail of server.log and the numbers (Watch, stats_view); on a
 # narrow terminal a shows one or the other. Module names, so the tests
@@ -105,8 +109,6 @@ USAGE_FILE = usage.PATH
 GPU_NOW = hardware.gpu_now
 POLL_LOG = 1.0
 POLL_GPU = 2.0
-# Lines the log side keeps, of the readable log and of the raw one.
-LOG_TAIL = 500
 # Chunks read between updates of the screen, catching up on a long log.
 CHUNKS_PER_UPDATE = 8
 # A request whose log has been quiet this long is no longer running:
@@ -127,27 +129,6 @@ STATS_NOTE = "since the server started  ·  e explains"
 DASH_VIEWS = ("dash", "stats", "srvlog")
 VIEW_NAMES = {"dash": "dashboard", "stats": "stats", "srvlog": "server log",
               "job": "job output"}
-
-
-def gib(mib):
-    return ("%.0f GB" if mib >= 10240 else "%.1f GB") % (mib / 1024)
-
-
-def plain(text):
-    """Text shown exactly as given -- no markup."""
-    return Content(text)
-
-
-def cell(text):
-    """The same, for DataTable, which parses a str as markup and can
-    only measure Rich text for its column widths."""
-    return Text(text)
-
-
-def sentence(text):
-    """First letter up, the rest as written (str.capitalize lowercases
-    it: "cursor's", "96k"), and a full stop."""
-    return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
 
 
 def facts(rows):
@@ -200,14 +181,6 @@ def remember_offer(variant):
         os.replace(tmp, STATE_FILE)
     except OSError:
         pass
-
-
-def at_quant(model, quant):
-    """The installed quant's row with its own context estimates."""
-    if not model or not quant or quant == model["quant"]:
-        return model
-    return next((dict(model, **q) for q in model.get("quant_options", ())
-                 if q["quant"] == quant), None)
 
 
 def measured(m, s):
@@ -430,17 +403,6 @@ class ModelTable(DataTable):
             self.move_cursor(row=self.cursor_row)
 
 
-def log_view(**kw):
-    # Wrapped, so a long download line is readable without scrolling
-    # sideways; never markup, since it shows whatever a script printed.
-    return RichLog(wrap=True, markup=False, highlight=False, min_width=20,
-                   **kw)
-
-
-def say(log, line):
-    log.write(Text(line))
-
-
 def redact(text, key):
     """text with the API key masked as the server panel shows it. A
     start's output prints the whole key for pasting into Cursor, and the
@@ -456,13 +418,6 @@ def redact(text, key):
         elif len(one) >= 4:
             text = text.replace(one, one[:2] + "\u2026")
     return text
-
-
-def visible(line):
-    """What a terminal would show for a line with carriage returns in
-    it: the last thing written over the start of the line."""
-    line = line.rstrip("\r")
-    return line.rsplit("\r", 1)[-1]
 
 
 def latest_redraw(partial):
@@ -831,166 +786,9 @@ def stats_view(snap, gpu=None, ctx_max=0, now=None, rows=None, draft="MTP",
     return [t for _, t in lines]
 
 
-def feed_line(entry, started):
-    """One line of the readable log: when it happened, what happened
-    and, for a thing that happened several times running, how many.
-    entry is Watch's (stamp, seconds into the run, text, count)."""
-    stamp, elapsed, text, count = entry
-    if count > 1:
-        text += "  ×%d" % count
-    if stamp is None and started is not None and elapsed is not None:
-        stamp = clock_time(started + elapsed)
-    return "%s  %s" % (stamp, text) if stamp else text
-
-
-def clock_time(when):
-    return time.strftime("%H:%M", time.localtime(when))
-
-
-class Watch:
-    """The dashboard's reading of server.log: the llama.cpp reader, the
-    session and all-time totals it adds up, and the last LOG_TAIL lines
-    of the log, readable and raw. step() runs in a worker thread; the
-    lock keeps quitting's stop() from landing in the middle of one.
-
-    A readable line is kept as [stamp, seconds into the run, text,
-    count] (feed_line draws it). The same text again is the same line
-    once more, counted: a client with the wrong key asks every few
-    seconds, and its refusals are one line, not a screenful. The time
-    of day is worked out when the line is drawn, from when the run
-    began, which is only known once the log has been read to its end;
-    a run that is over keeps the times it was given (stamp)."""
-
-    def __init__(self, log_path, usage_path):
-        self.reader = serverlog.Reader(log_path)
-        self.session = usage.Session()
-        self.alltime = usage.AllTime(usage_path)
-        self.clean = deque(maxlen=LOG_TAIL)
-        self.raw = deque(maxlen=LOG_TAIL)
-        self.lock = threading.Lock()
-        self.stopped = False
-        self.caught_up = False
-        self.offset = self.size = 0
-
-    def step(self):
-        """Read one chunk: (readable lines added, whether one already
-        kept was counted again, new raw lines, more)."""
-        with self.lock:
-            if self.stopped:
-                return 0, False, [], False
-            before = self.reader.started
-            b = self.reader.read()
-            for e in b.events:
-                self.session.add(e)
-                self.alltime.add(b.source, e)
-            if any(e["kind"] == "run" for e in b.events):
-                # The lines above are another run's: their clock is not
-                # this one's, so they keep the times they had.
-                for entry in self.clean:
-                    if entry[0] is None and entry[1] is not None:
-                        entry[0] = (clock_time(before + entry[1])
-                                    if before is not None else "")
-                    entry[1] = None
-            added, again, raw = 0, False, []
-            for line, readable in b.lines:
-                raw.append(line)
-                if readable is None:
-                    continue
-                at = serverlog.clock(line)
-                last = self.clean[-1] if self.clean else None
-                if last and last[2] == readable and last[1] is not None:
-                    last[1], last[3] = at, last[3] + 1
-                    again = again or not added
-                else:
-                    self.clean.append([None, at, readable, 1])
-                    added += 1
-            self.raw.extend(raw)
-            self.caught_up = not b.more
-            self.offset, self.size = b.offset, b.size
-            if self.alltime.due():
-                self.alltime.save()
-            return added, again, raw, b.more
-
-    def snapshot(self):
-        with self.lock:
-            return {"session": self.session.view(),
-                    "alltime": dict(self.alltime.totals),
-                    "started": self.reader.started,
-                    "mtime": self.reader.tail.mtime,
-                    "caught_up": self.caught_up,
-                    "read": self.offset * 1.0 / self.size if self.size else 1.0}
-
-    def lines(self):
-        """The log's tail as llama-server wrote it."""
-        with self.lock:
-            return list(self.raw)
-
-    def feed(self):
-        """The log's tail, readable, and whether this run's lines have
-        their time of day yet."""
-        with self.lock:
-            started = self.reader.started
-            return ([feed_line(entry, started) for entry in self.clean],
-                    started is not None)
-
-    def notes(self):
-        """What the front end should say once: the file could not be
-        read, or written."""
-        with self.lock:
-            return [n for n in (self.alltime.warning, self.alltime.write_error)
-                    if n]
-
-    def stop(self):
-        """No more reading; what was counted is saved."""
-        with self.lock:
-            self.stopped = True
-            self.alltime.save()
-
-
 # ---------------------------------------------------------------
 #  Dialogs
 # ---------------------------------------------------------------
-
-class Confirm(ModalScreen):
-    """Yes / no. Dismisses with True or False. With danger, for what
-    cannot be undone, Enter answers no: Yes must be chosen."""
-
-    DEFAULT_CSS = """
-    Confirm { align: center middle; }
-    #dialog {
-        width: 70; max-width: 90%; height: auto;
-        border: thick $primary; background: $surface; padding: 1 2;
-    }
-    #dialog-title { text-style: bold; margin-bottom: 1; }
-    #dialog-buttons { height: auto; margin-top: 1; align-horizontal: right; }
-    #dialog-buttons Button { margin-left: 2; }
-    """
-    BINDINGS = [Binding("y", "answer(True)", "Yes"),
-                Binding("n,escape", "answer(False)", "No")]
-
-    def __init__(self, heading, body, yes="Yes", no="Cancel", danger=False):
-        super().__init__()
-        self.heading, self.body, self.yes, self.no = heading, body, yes, no
-        self.danger = danger
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
-            yield Label(plain(self.heading), id="dialog-title")
-            yield Static(plain(self.body))
-            with Horizontal(id="dialog-buttons"):
-                yield Button(self.no + "  (n)", id="no")
-                yield Button(self.yes + "  (y)", id="yes",
-                             variant="error" if self.danger else "primary")
-
-    def on_mount(self):
-        self.query_one("#no" if self.danger else "#yes", Button).focus()
-
-    def on_button_pressed(self, event):
-        self.dismiss(event.button.id == "yes")
-
-    def action_answer(self, value):
-        self.dismiss(value)
-
 
 def short_home(path):
     """path with the home folder as ~, to fit a dialog."""
@@ -1289,482 +1087,6 @@ class Help(ModalScreen):
 
 
 # ---------------------------------------------------------------
-#  Benchmark
-# ---------------------------------------------------------------
-
-BENCH_INTRO = (
-    "Starts each setup exactly as `kiln start` would and times real "
-    "requests against it, so you can see what each one gets you on this "
-    "machine. The tunnel stays off while measuring. Running this stops "
-    "the server; start the one you want afterwards with a.")
-
-# (id, header). Deep only appears for a thorough run, the one that
-# measures it; Load and VRAM give way on a narrow terminal.
-RESULT_COLUMNS = (("setup", "Setup"), ("ctx", "Context"), ("load", "Load"),
-                  ("prefill", "Prefill t/s"), ("gen", "Gen t/s"),
-                  ("accept", "MTP accept"), ("fidelity", "Agreement"),
-                  ("deep", "Deep t/s"), ("vram", "VRAM"))
-
-
-def result_columns(deep, narrow, accept="MTP accept"):
-    """accept: the acceptance column's header, which names the draft
-    model the rows have (bench.accept_header)."""
-    return [(k, ("Accept" if narrow else accept) if k == "accept" else h)
-            for k, h in RESULT_COLUMNS
-            if (deep or k != "deep")
-            and not (narrow and k in ("load", "vram"))]
-
-
-def result_cells(r, pick_id=None, state=None):
-    """Cells for one measured or pending setup, including its quant."""
-    failed = bool(r.get("error")) and not state
-    mark = "✗" if failed else "★" if r.get("id") == pick_id else " "
-    draft = bench.draft_of(r)
-    title = "%s %s %s, %s" % (mark, r["label"], r.get("quant", ""),
-                           draft if r.get("mtp") else "no " + draft)
-    if state or failed:
-        return {"setup": title, "ctx": kctx(r.get("ctx_expected", 0)),
-                "gen": state or "failed"}
-    vram = r.get("vram_used_mib") or 0
-    generation = _num(r.get("gen_tps"), "%.1f")
-    pct = bench.limit_pct(r)
-    if pct is not None:
-        generation += " (%.0f%% BW est.)" % pct
-    return {"setup": title, "ctx": kctx(r.get("ctx", 0)),
-            "load": _num(r.get("load_s"), "%.0f s"),
-            "prefill": _num(r.get("prefill_tps")),
-            "gen": generation,
-            "accept": _num(r.get("accept_pct"), "%.0f%%"),
-            "fidelity": bench.fidelity_text(r) or "-",
-            "deep": _num(r.get("deep_gen_tps"), "%.1f"),
-            "vram": gib(vram) if vram else "-"}
-
-
-class BenchScreen(Screen):
-    BINDINGS = [
-        Binding("escape", "back", "Back"),
-        Binding("r", "run", "Run"),
-        Binding("t", "depth", "Quick/thorough"),
-        Binding("v", "fidelity", "Verify fidelity"),
-        Binding("c", "cancel", "Cancel run"),
-        Binding("a", "use", "Use selected"),
-        Binding("p", "copy_report", "Copy report"),
-    ]
-
-    def __init__(self, ctl, status, preferred="", only="", then_start=None):
-        super().__init__()
-        self.ctl = ctl
-        self.status = status
-        self.setups = bench.setups(status)
-        # The kind of build the user runs: the pick comes from those,
-        # and only those are ticked to start with (see bench.recommend).
-        # `only` ticks one model's setups instead. With then_start, a
-        # start request, they are measured straight away and the model
-        # is then started: the benchmark offered on a model's first start.
-        self.uncensored = bench.runs_uncensored(status, preferred)
-        self.line = bench.runs_line(status, preferred)
-        if only:
-            quant = (then_start or {}).get("quant")
-            selected = [s for s in self.setups if s.variant == only and
-                        (s.quant == quant if quant else s.primary)]
-        else:
-            selected = bench.default_setups(self.setups, self.uncensored, self.line)
-        self.ticked = {s.id for s in selected}
-        self.then_start = then_start
-        self.depth = "quick"
-        self.fidelity = False
-        self.runner = None
-        self.doc = bench.load()
-        self.partial = ""
-        self.row_ids = []
-        self.results = {}
-        self.states = {}       # id -> "waiting" / "measuring", mid-run
-        self.pick_id = None
-        self.deep = False
-        self.narrow = None
-        self.verdict = []
-
-    def compose(self) -> ComposeResult:
-        yield Header()
-        # Scrolls, so 24 rows still reach the verdict.
-        with VerticalScroll(id="bench"):
-            yield Static(plain(BENCH_INTRO), id="bench-intro")
-            with Vertical(id="bench-pick"):
-                yield SelectionList(*[
-                    Selection(plain("%s  ·  %s context"
-                                    % (s.title, kctx(s.ctx))), s.id,
-                              s.id in self.ticked)
-                    for s in self.setups], id="setups")
-                yield Static(id="bench-depth")
-            with Vertical(id="bench-out"):
-                yield DataTable(id="results", cursor_type="row",
-                                classes="empty")
-                yield Static(plain("No results yet. Choose the setups to "
-                                   "compare and press r."), id="verdict")
-            yield ProgressBar(id="progress", show_eta=False)
-            yield Static(id="step")
-            yield log_view(id="bench-log", max_lines=2000)
-        yield Footer()
-
-    def on_mount(self):
-        self.sub_title = "benchmark"
-        self.query_one("#bench-pick").border_title = "Setups to compare"
-        self.query_one("#bench-out").border_title = "Results"
-        self.query_one("#bench-log").border_title = "kiln start output"
-        self.show_depth()
-        if not self.setups:
-            self.query_one("#step", Static).update(plain(
-                "Nothing to measure: no weights are downloaded yet. "
-                "Press escape, then d to download a model."))
-        if self.doc:
-            self.show_results(self.doc["results"])
-            self.query_one("#step", Static).update(plain(
-                "Last run: %s (%s). Press r to measure again."
-                % (self.doc.get("when", "?"), self.doc.get("depth", "quick"))))
-        self.query_one("#setups").focus()
-        if self.then_start and self.setups:
-            self.call_after_refresh(self.action_run)
-
-    # ---- display ----------------------------------------------
-
-    def show_depth(self):
-        n = len(self.query_one("#setups", SelectionList).selected)
-        what = ("Quick: three prefill and three generation runs per setup"
-                if self.depth == "quick" else
-                "Thorough: more runs, plus generation with 32K tokens of "
-                "context already loaded")
-        self.query_one("#bench-depth", Static).update(plain(
-            "%s.  %d selected, about %d min for speed.  Fidelity check %s (v)."
-            % (what, n, bench.estimate_minutes(max(n, 1), self.depth),
-               "on" if self.fidelity else "off")))
-
-    def show_results(self, results):
-        rec = bench.recommend(results, uncensored=self.uncensored,
-                              line=self.line)
-        self.pick_id = rec["pick"]["id"] if rec else None
-        self.row_ids = [r["id"] for r in results]
-        self.results = {r["id"]: r for r in results}
-        self.states = {}
-        self.deep = any(r.get("deep_gen_tps") for r in results)
-        self.fill_table()
-        if self.pick_id in self.row_ids:
-            self.query_one("#results", DataTable).move_cursor(
-                row=self.row_ids.index(self.pick_id))
-        self.show_verdict(results, rec)
-
-    def fill_table(self, width=None):
-        """The results table from row_ids and results, with the columns
-        that fit the terminal."""
-        table = self.query_one("#results", DataTable)
-        row = table.cursor_row
-        self.narrow = (width or self.app.size.width) < NARROW
-        cols = result_columns(self.deep, self.narrow,
-                              bench.accept_header(self.results.values()))
-        table.clear(columns=True)
-        for key, header in cols:
-            table.add_column(header, key=key)
-        for sid in self.row_ids:
-            cells = result_cells(self.results[sid], self.pick_id,
-                                 self.states.get(sid))
-            table.add_row(*[cell(cells.get(k, "")) for k, _ in cols],
-                          key=sid)
-        table.set_class(not self.row_ids, "empty")
-        if row is not None and row < len(self.row_ids):
-            table.move_cursor(row=row)
-
-    def on_resize(self, event):
-        if self.narrow is not None and \
-                (event.size.width < NARROW) != self.narrow:
-            self.fill_table(event.size.width)
-
-    def show_verdict(self, results, rec):
-        rows = []      # (mark, sentence): the grid keeps wrapped lines
-        if rec:        # indented under their sentence, not at column 0
-            p = rec["pick"]
-            rows.append(("★", "Pick: %s  —  %.1f tok/s at %s context"
-                         % (bench.setup_title(p), p["gen_tps"],
-                            kctx(p.get("ctx", 0)))))
-            rows.append(("", sentence(rec["reason"])))
-            if rec["close"]:
-                rows.append(("", "Within run-to-run noise of it, so as good "
-                             "a choice: %s." % ", ".join(
-                                 bench.setup_title(r) for r in rec["close"])))
-            if rec["fastest"]["id"] != p["id"]:
-                f = rec["fastest"]
-                rows.append(("", "Fastest: %s, %.1f tok/s at %s." % (
-                    bench.setup_title(f), f["gen_tps"],
-                    kctx(f.get("ctx", 0)))))
-            if rec["roomiest"]["id"] != p["id"]:
-                f = rec["roomiest"]
-                rows.append(("", "Most context: %s, %s at %.1f tok/s." % (
-                    bench.setup_title(f), kctx(f.get("ctx", 0)),
-                    f["gen_tps"])))
-            if rec["set_aside"]:
-                rows.append(("", sentence(bench.set_aside_note(
-                    rec, self.uncensored, self.line))))
-            rows.append(("", "a starts the selected row and makes it the "
-                         "default. p copies a report."))
-        for r in results:
-            if r.get("error"):
-                rows.append(("✗", "%s: %s" % (bench.setup_title(r),
-                                              r["error"])))
-            elif r.get("fidelity_error"):
-                rows.append(("", "%s: fidelity unavailable (%s)." % (
-                    bench.setup_title(r), r["fidelity_error"])))
-            elif r.get("fidelity"):
-                f = r["fidelity"]
-                desc = "%s: %.1f%% agreement with %s across %d positions, drift %.4f." % (
-                    bench.setup_title(r), f["top1"], f.get("reference", "stock Q8_0"),
-                    f["n"], f["kld"])
-                if "expected" in f:
-                    desc += " Catalog baseline %.1f%% (difference %+.1f points)." % (
-                        f["expected"], f["top1"] - f["expected"])
-                rows.append(("", desc))
-        previous = bench.previous_fidelity(self.doc, results)
-        if previous:
-            rows.append(("", "Earlier fidelity checks on this GPU"))
-            rows.extend(("", line) for line in previous)
-        self.verdict = rows
-        grid = Table.grid(padding=(0, 1))
-        grid.add_column(no_wrap=True, width=1)
-        grid.add_column()
-        for mark, text in rows:
-            grid.add_row(mark, Text(text))
-        self.query_one("#verdict", Static).update(grid)
-
-    def feed(self, text):
-        log = self.query_one("#bench-log", RichLog)
-        lines = (self.partial + text).split("\n")
-        self.partial = lines.pop()
-        for line in lines:
-            say(log, visible(line))
-
-    # ---- actions ----------------------------------------------
-
-    def check_action(self, action, parameters):
-        running = self.runner is not None
-        if action == "run":
-            return None if running or not self.setups else True
-        if action in ("depth", "fidelity"):
-            return None if running else True
-        if action == "cancel":
-            return True if running else None
-        if action in ("use", "copy_report"):
-            return True if self.doc and not running else None
-        return True
-
-    def on_selection_list_selected_changed(self, event):
-        self.show_depth()
-
-    def action_depth(self):
-        self.depth = "thorough" if self.depth == "quick" else "quick"
-        self.show_depth()
-
-    def action_fidelity(self):
-        self.fidelity = not self.fidelity
-        self.show_depth()
-
-    def action_back(self):
-        if self.runner is not None:
-            self.notify("Cancel the run first (c).", severity="warning")
-            return
-        self.app.pop_screen()
-
-    def action_run(self):
-        ids = set(self.query_one("#setups", SelectionList).selected)
-        chosen = [s for s in self.setups if s.id in ids]
-        if not chosen:
-            self.notify("Choose at least one setup (space).",
-                        severity="warning")
-            return
-        busy = self.ctl.blocking()
-        if busy:
-            self.notify("Wait for “%s” to finish first."
-                        % busy.title, severity="warning")
-            return
-        state = self.app.status["server"]["state"] if self.app.status else ""
-        # A start led here, and it already said the model serving now
-        # is stopped.
-        if state in ("ready", "loading") and not self.then_start:
-            self.app.push_screen(Confirm(
-                "Stop the server and benchmark?",
-                "The model serving now is stopped while each setup is "
-                "measured. Cursor loses its connection until you start one "
-                "again.", yes="Benchmark"),
-                lambda ok: ok and self.start_run(chosen))
-        else:
-            self.start_run(chosen)
-
-    def start_run(self, chosen):
-        self.query_one("#progress").add_class("running")
-        self.row_ids = [s.id for s in chosen]
-        self.results = {s.id: {"id": s.id, "label": s.label,
-                               "variant": s.variant,
-                               "quant": s.quant, "mtp": s.mtp,
-                               "ctx_expected": s.ctx} for s in chosen}
-        self.states = {s.id: "waiting" for s in chosen}
-        self.pick_id = None
-        self.deep = self.depth == "thorough"
-        self.fill_table()
-        self.verdict = []
-        self.query_one("#verdict", Static).update("")
-        self.query_one("#bench-log", RichLog).clear()
-        self.query_one("#progress", ProgressBar).update(total=len(chosen),
-                                                        progress=0)
-        self.runner = bench.Runner(
-            self.ctl, chosen, self.depth, fidelity=self.fidelity,
-            emit=lambda *a: self.app.call_from_thread(self.on_bench, *a))
-        self.refresh_bindings()
-        self.measure()
-
-    @work(thread=True, group="bench", exit_on_error=False)
-    def measure(self):
-        try:
-            self.runner.run()
-        except Exception as e:
-            # Whatever was measured stays in the table, and the app stays
-            # up to show why the run stopped.
-            self.app.call_from_thread(self.run_failed, e)
-
-    def run_failed(self, e):
-        self.runner = None
-        self.then_start = None
-        self.states = {}
-        self.fill_table()
-        self.query_one("#progress").remove_class("running")
-        self.query_one("#step", Static).update(plain(
-            "The run stopped early. Press r to measure again."))
-        self.notify("Benchmark stopped: %s" % e, severity="error",
-                    timeout=15, markup=False)
-        self.refresh_bindings()
-        self.app.refresh_status()
-
-    def set_row(self, sid):
-        table = self.query_one("#results", DataTable)
-        cells = result_cells(self.results[sid], self.pick_id,
-                             self.states.get(sid))
-        for key in table.columns:
-            table.update_cell(sid, key, cell(cells.get(key.value, "")),
-                              update_width=True)
-
-    def on_bench(self, kind, *a):
-        if kind == "setup":
-            index, total, setup = a
-            self.query_one("#progress", ProgressBar).update(progress=index)
-            self.states[setup.id] = "measuring"
-            self.set_row(setup.id)
-            self.query_one("#results", DataTable).move_cursor(
-                row=self.row_ids.index(setup.id))
-            say(self.query_one("#bench-log", RichLog),
-                "--- %s ---" % setup.title)
-        elif kind == "step":
-            self.query_one("#step", Static).update(plain(a[0]))
-        elif kind == "log":
-            self.feed(a[0])
-        elif kind == "result":
-            r = a[0]
-            self.results[r["id"]] = r
-            self.states.pop(r["id"], None)
-            self.set_row(r["id"])
-        elif kind == "done":
-            doc, cancelled = a
-            self.runner = None
-            self.query_one("#progress").remove_class("running")
-            if doc:
-                self.doc = doc
-                self.show_results(doc["results"])
-            self.query_one("#step", Static).update(plain(
-                "Cancelled. The server is stopped." if cancelled else
-                "Done. The server is stopped; press a to start a setup."))
-            self.notify("Benchmark cancelled" if cancelled else
-                        "Benchmark finished")
-            if doc and doc.get("save_error"):
-                self.notify(doc["save_error"], severity="error", timeout=15,
-                            markup=False)
-            self.refresh_bindings()
-            self.app.refresh_status()
-            # Measured for a start: start it, as asked. Not after a
-            # cancel, or when it did not start here (the error says why).
-            req, self.then_start = self.then_start, None
-            if req and not cancelled and doc and any(
-                    r.get("variant") == req["variant"] and not r.get("error")
-                    for r in doc["results"]):
-                self.app.pop_screen()
-                self.app.run_request(req)
-
-    def action_cancel(self):
-        if self.runner is not None:
-            self.runner.cancel()
-            self.query_one("#step", Static).update(plain(
-                "Cancelling, then stopping the server..."))
-
-    def selected_result(self):
-        table = self.query_one("#results", DataTable)
-        if not self.row_ids or table.cursor_row is None:
-            return None
-        return self.results.get(self.row_ids[table.cursor_row])
-
-    def action_use(self):
-        r = self.selected_result()
-        if not r or "gen_tps" not in r and not r.get("error"):
-            self.notify("Choose a measured row first.", severity="warning")
-            return
-        if r.get("error"):
-            self.notify("That setup did not start on this machine.",
-                        severity="error")
-            return
-        cli = "kiln start %s%s" % (r["variant"],
-                                   " --no-mtp" if r.get("no_mtp") else "")
-        m = next((x for x in self.app.status["models"]
-                  if x["id"] == r["variant"]), None)
-        selected = at_quant(m, r.get("quant"))
-        if not selected or not selected["quant"]:
-            self.notify("The measured quant is no longer installed.", severity="warning")
-            return
-        if r.get("quant") and r["quant"] != m["quant"]:
-            if self.ctl.plat == "windows":
-                # In its own cmd: a set typed into the window would stay
-                # for every later start there, and PowerShell has no set.
-                cli = 'cmd /c "set QUANT=%s&& %s"' % (r["quant"], cli)
-            else:
-                cli = "QUANT=%s %s" % (r["quant"], cli)
-        notes = self.app.start_notes(selected, bool(r.get("no_mtp")))
-        self.app.push_screen(Confirm(
-            "Start %s?" % bench.setup_title(r),
-            "\n\n".join(["It becomes your default: the model kiln start "
-                         "runs when you name none, and the setup kiln tui "
-                         "opens on. From the command line, this setup is:  "
-                         + cli] + notes),
-            yes="Start"),
-            lambda ok: ok and self.use(r))
-
-    def use(self, r):
-        # One choice, kept in two places: the model in kiln's settings,
-        # where the start scripts read it, and its quant and draft
-        # model here, for kiln tui.
-        bench.choose(r["id"])
-        try:
-            self.ctl.set_default(r["variant"])
-        except (OSError, ValueError) as e:
-            # The start goes ahead: it names its model.
-            self.app.notify("The default was not saved: %s" % e,
-                            severity="warning")
-        self.app.prefer(r["variant"], bool(r.get("no_mtp")), r.get("quant"))
-        self.app.pop_screen()
-        self.app.start_model(r["variant"], confirm=False)
-
-    def action_copy_report(self):
-        if self.doc:
-            self.app.copy_text(bench.report(self.doc, self.uncensored,
-                                            self.line),
-                               "Benchmark report")
-
-    def on_unmount(self):
-        if self.runner is not None:
-            self.runner.cancel()
-
-
-# ---------------------------------------------------------------
 #  Main screen
 # ---------------------------------------------------------------
 
@@ -1966,7 +1288,7 @@ class KilnApp(App):
         self.preferred = ""
         self.preferred_quant = None
         self._prefs_applied = False
-        self._refreshing = False
+        self._refresh_lock = threading.Lock()
         # D is finding a model's other names (hard links).
         self._looking = False
         self.row_ids = []
@@ -2058,10 +1380,11 @@ class KilnApp(App):
     # ---- state ------------------------------------------------
 
     @work(thread=True, group="status")
-    def refresh_status(self):
-        if self._refreshing:
+    def refresh_status(self, after_job=False):
+        # Timer ticks can be skipped. A job that finished during a read
+        # needs one fresh read after the earlier result has been shown.
+        if not self._refresh_lock.acquire(blocking=after_job):
             return
-        self._refreshing = True
         try:
             s = self.ctl.status()
             s["benchmark"] = bench.load()
@@ -2069,9 +1392,10 @@ class KilnApp(App):
             self.call_from_thread(self.notify, "Could not read status: %s"
                                   % e, severity="error", markup=False)
             return
+        else:
+            self.call_from_thread(self.show_status, s)
         finally:
-            self._refreshing = False
-        self.call_from_thread(self.show_status, s)
+            self._refresh_lock.release()
 
     def is_busy(self):
         if self.status and self.status.get("busy"):
@@ -2512,10 +1836,19 @@ class KilnApp(App):
         self.activity = "job"
         self.show_activity()
         self.refresh_bindings()
+        job.when_finished(self.wake_for_job)
+
+    def wake_for_job(self):
+        """Show a job's end now, not at the next poll. Runs on the job's
+        thread, so it only posts to the app and never waits for it."""
+        try:
+            self.call_later(self.poll_job)
+        except RuntimeError:
+            pass        # the app has gone, and its event loop with it
 
     def poll_job(self):
-        # Every 0.4 s, so it can fire while quitting takes the widgets
-        # down: then there is nowhere to show the output.
+        # Every 0.4 s and when a job ends, so it can fire while quitting
+        # takes the widgets down: then there is nowhere to show the output.
         try:
             live = self.query_one("#live", Static)
             log = self.query_one("#log", RichLog)
@@ -2559,7 +1892,7 @@ class KilnApp(App):
             self.activity = None
             self.show_activity()
         self.refresh_bindings()
-        self.refresh_status()
+        self.refresh_status(after_job=True)
         if v["cancelled"]:
             self.notify("Cancelled: " + v["title"])
         elif v["action"] == "doctor":
