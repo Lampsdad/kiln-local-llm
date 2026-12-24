@@ -125,9 +125,8 @@ if [ -z "$V_ID" ]; then
                 exit 1
             fi
             echo "ERROR: unknown VARIANT '${VARIANT}'." >&2
-            echo "       Use qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b," >&2
-            echo "       gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini," >&2
-            echo "       inkling-mini-ablit or glimmer-30b." >&2
+            echo "Use $(kiln_variants "$_kiln_root")." | fold -s -w 64 |
+                sed 's/^/       /; s/ *$//' >&2
             echo "       (All but base and ablit need python3 on PATH.)" >&2
             exit 1
             ;;

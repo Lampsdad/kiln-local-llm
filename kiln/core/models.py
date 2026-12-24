@@ -610,6 +610,9 @@ SIBLINGS = {"qwen": FAMILY_ORDER, "gemma": GEMMA_ORDER,
 
 # The family `kiln start` runs when none is named and several are on
 # disk, best first. The opt-in lines run only when they are all there is.
+# Also the order of the menus of kiln start and kiln get on Windows
+# (menus.py), so a new model goes where its menu number should be, and
+# the names kiln.sh's messages list: lib_python.sh reads them from here.
 DISK_ORDER = ["qwen4-35b", "qwen4-35b-ablit",
               "base", "ablit", "9b", "4b",
               "gemma-31b", "gemma-26b", "gemma-12b", "gemma-e4b",

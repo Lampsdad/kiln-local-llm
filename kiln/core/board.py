@@ -2,8 +2,8 @@
 
     kiln/__main__.py board unix PLATFORM      for kiln.sh
     kiln/__main__.py board windows [--color]  for kiln.bat
-    kiln/__main__.py board quants             the quant of each model on
-                                              disk, for launch.bat
+    kiln/__main__.py board picker             the menu of kiln start on
+                                              Windows, for launch.bat
 
 The shell prints the banner and this the rest, worded as each of the two
 always has. The slow questions (llama-server, nvidia-smi, the process
@@ -16,6 +16,7 @@ import concurrent.futures
 import contextlib
 import fnmatch
 import functools
+import glob
 import io
 import locale
 import os
@@ -23,7 +24,7 @@ import re
 import shutil
 import sys
 
-from kiln.core import control, features, hardware, inventory, server
+from kiln.core import config, control, features, hardware, inventory, menus, server
 from kiln.core.paths import ROOT
 
 MODELS = os.path.join(ROOT, "models")
@@ -480,10 +481,29 @@ def disk_free(high, mute, c):
                        c(mute, "on " + drive))
 
 
+def picker():
+    """launch.bat's menu: "T|" and a line to show, or "V|" and a
+    NAME=VALUE to set. COUNT is the number of choices, ID1 to IDn the
+    models they stand for. DEFAULT_MODEL is the user's own (kiln default),
+    where one is saved."""
+    rec = dict(hardware.recommend_rows(argparse.Namespace(
+        vram=0, family=None, quant=None)))
+    pick = rec.get("REC_FAMILY") or ""
+    # Any projector counts here, as it always has: the size is a guide.
+    shared = all(glob.glob(os.path.join(glob.escape(MODELS), name))
+                 for name in ("mtp-Qwen3.8-27B-*.gguf", "mmproj-*.gguf"))
+    out = ["T|" + line for line in menus.start(
+        pick, rec.get("TIER_LABEL"), quants_on_disk(), shared)]
+    saved = config.default_model()
+    values = [("REC_FAMILY", pick), ("COUNT", len(menus.DISK_ORDER)),
+              ("DEFAULT_MODEL", saved if saved in hardware.MODELS else "")]
+    values += [("ID%d" % n, fid) for n, fid in enumerate(menus.DISK_ORDER, 1)]
+    return out + ["V|%s=%s" % pair for pair in values]
+
+
 def main(argv):
-    if argv[1:2] == ["quants"]:
-        for fid, quant in quants_on_disk().items():
-            print("HAVE_%s=%s" % (fid, quant))
+    if argv[1:2] == ["picker"]:
+        print("\n".join(picker()))
         return 0
     try:
         locale.setlocale(locale.LC_COLLATE, "")
@@ -494,7 +514,7 @@ def main(argv):
     elif argv[1:2] == ["unix"] and len(argv) == 3:
         lines, end = unix(argv[2]), "\n"
     else:
-        sys.stderr.write("usage: board unix PLATFORM | windows [--color] | quants\n")
+        sys.stderr.write("usage: board unix PLATFORM | windows [--color] | picker\n")
         return 2
     sys.stdout.flush()
     sys.stdout.buffer.write("".join(line + end for line in lines).encode(

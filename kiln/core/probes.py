@@ -18,11 +18,12 @@ def mib(nbytes):
     return int(round(nbytes / MIB))
 
 
-# Programs a kill did not end, by name. Their driver has stopped answering:
-# they stay in the kernel until a restart, and so would the next one.
+# Programs a kill did not end, by name. They wait in the kernel until their
+# driver answers, as the next one would: under WSL, with the GPU busy, that
+# has taken from minutes to hours.
 _stuck = {}
-# nvidia-smi answers in well under a second. One still waiting on the
-# driver after this many was never going to be answered.
+# nvidia-smi answers in well under a second. One that has waited on the
+# driver for this many is stuck, and another would only join it.
 HUNG_AFTER = 30
 
 

@@ -461,13 +461,6 @@ class Default(Sandbox):
             0, " The saved default, 'some-future-model', is not a model "
                "this kiln knows, so it is not used."))
 
-    def test_the_menu_is_told_the_default_and_nothing_else(self):
-        self.assertEqual(self.default("--kv"), (0, [""]))
-        self.default("9b")
-        self.assertEqual(self.default("--kv"), (0, ["DEFAULT_MODEL=9b", ""]))
-        config.set_default_model("some-future-model")
-        self.assertEqual(self.default("--kv"), (0, [""]))
-
 
 def name_of(path):
     return os.path.basename(path)

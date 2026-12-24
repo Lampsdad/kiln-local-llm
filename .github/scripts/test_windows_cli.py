@@ -214,16 +214,6 @@ class StaticChecks(unittest.TestCase):
                     bad.append("%s:%d" % ("/".join(parts), n))
         self.assertEqual(bad, [])
 
-    def test_the_launch_menu_offers_as_many_builds_as_it_can_pick(self):
-        # Choice N is the Nth name of the loop that reads the answer.
-        menu = read("scripts", "windows", "launch.bat")
-        names = menu.split("for %%P in (", 1)[1].split(")", 1)[0].split()
-        self.assertEqual(names[-1], "glimmer-30b")
-        for n in range(1, len(names) + 1):
-            self.assertIn("[%d] " % n, menu)
-        self.assertNotIn("[%d] " % (len(names) + 1), menu)
-        self.assertIn("Enter choice [1-%d, Q]" % len(names), menu)
-
     def test_default_is_dispatched_to_the_tools_and_is_in_the_help(self):
         text = read("scripts", "windows", "kiln.bat")
         self.assertRegex(text,
@@ -238,7 +228,7 @@ class StaticChecks(unittest.TestCase):
     def test_with_no_default_saved_the_picker_asks_as_it_always_did(self):
         menu = read("scripts", "windows", "launch.bat")
         self.assertIn('set "ENTER=recommended"\n', menu)
-        self.assertIn('set /p SEL="Enter choice [1-13, Q] '
+        self.assertIn('set /p SEL="Enter choice [%CHOICES%, Q] '
                       '(default=%ENTER%): "\n', menu)
         # Enter: the saved default, then the recommended build, then base.
         picks = [line.strip() for line in menu.split("\n")
@@ -495,7 +485,33 @@ class FrontDoor(unittest.TestCase):
                            env=ENV, timeout=180)
         out = p.stdout.decode("latin-1")
         self.assertRegex(out, r"\[5\] .*9B")
+        self.assertIn("Enter choice [1-13, Q]", out)
         self.assertIn("STUB-START 9b", out)
+
+    def test_without_python_the_picker_offers_the_two_it_can_start(self):
+        # It listed all 13, and most of them ended in "unknown variant".
+        dst = self.checkout(stubs={"scripts/windows/start.bat":
+                                   "@echo off\necho STUB-START %~1\nexit /b 7\n"})
+        self.gguf(dst, "Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf")
+        env = dict(ENV, PATH=os.path.join(os.environ["SystemRoot"], "System32"))
+        for typed, starts in (("4", True), ("1\r\n4", True), ("1\r\nQ", False)):
+            with self.subTest(typed=typed):
+                # From a file: set /p loses the lines after the first one of
+                # a pipe, and choice waits for ever at the end of one.
+                answers = os.path.join(self.tmp, "answers")
+                with open(answers, "wb") as fh:
+                    fh.write(typed.encode() + b"\r\n")
+                with open(answers, "rb") as fh:
+                    p = subprocess.run('cmd.exe /d /c ""%s" start"' % os.path.join(dst, "kiln.bat"),
+                                       stdin=fh, env=env, timeout=180,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                out = p.stdout.decode("latin-1")
+                self.assertIn("kiln needs Python 3.8", out)
+                self.assertRegex(out, r"\[4\] Qwen3.8-27B abliterated\s+installed: UD-Q4_K_XL")
+                self.assertIn("Enter choice [3, 4, Q]", out)
+                self.assertEqual("Not a choice" in out, typed[0] == "1", out)
+                self.assertNotIn("unknown variant", out)
+                self.assertEqual("STUB-START ablit" in out, starts, out)
 
     def test_bench_and_quality_run_sweep_bat_and_pass_its_exit_code(self):
         stubs = {"scripts/windows/sweep.bat":

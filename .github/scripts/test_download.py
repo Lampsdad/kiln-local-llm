@@ -919,21 +919,6 @@ class Progress(unittest.TestCase):
 
 
 class Menu(unittest.TestCase):
-    def test_the_build_menu_follows_launch_bat_and_the_registry(self):
-        # Choice N is BUILDS[N-1] here and the Nth name in launch.bat.
-        with open(os.path.join(ROOT, "scripts", "windows", "launch.bat"),
-                  encoding="ascii", newline="") as fh:
-            menu = fh.read()
-        names = menu.split("for %%P in (", 1)[1].split(")", 1)[0].split()
-        self.assertEqual(list(download.BUILDS), names)
-        from kiln.core import hardware
-        self.assertEqual(sorted(download.BUILDS), sorted(hardware.MODELS))
-        # The first six are printed with the recommendation's mark, the
-        # rest from BUILD_MENU.
-        for n in range(7, len(names) + 1):
-            self.assertIn("[%d] " % n, download.BUILD_MENU)
-        self.assertNotIn("[%d] " % (len(names) + 1), download.BUILD_MENU)
-
     def test_a_quant_row_names_a_drafter_that_is_no_mtp_head(self):
         row = "Q4_K|15.7|983040|q4_k|q4_1|1|1"
         for draft, want in (("DFlash", "960K ctx, DFlash q4_k, vision q4_1"),

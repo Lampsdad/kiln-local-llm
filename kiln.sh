@@ -139,11 +139,6 @@ run_feature() {
     exec "$PY" "$ROOT/kiln/__main__.py" run sh "$@"
 }
 
-# Every family the registry knows, in its order. kiln picks Qwen4 or
-# Qwen3.8 for you; Gemma 4, Inkling 2 Mini and Muse Glimmer run when
-# named, or when one of them is all that is on disk.
-VARIANTS="qwen4-35b, qwen4-35b-ablit, base, ablit, 9b, 4b, gemma-31b, gemma-26b, gemma-12b, gemma-e4b, inkling-mini, inkling-mini-ablit, glimmer-30b"
-
 # A family id hardware.py knows. The Qwen ids pass without Python
 # too, so lib_variants.sh can say what is missing.
 is_variant() {
@@ -154,10 +149,10 @@ is_variant() {
     [ -n "$PY" ] && "$PY" "$ROOT/kiln/__main__.py" hardware --variant "$1" >/dev/null 2>&1
 }
 
-# A name of VARIANTS that is_variant refused is a real one, and what is
-# missing is Python.
+# A name of the registry's that is_variant refused is a real one, and what
+# is missing is Python.
 need_py_for() {
-    case ", $VARIANTS," in *", $1,"*) need_py "for $1." ;; esac
+    case ", $(kiln_variants "$ROOT")," in *", $1,"*) need_py "for $1." ;; esac
 }
 
 # make_key ARGS: api_key.txt, if there is none yet. Not when ARGS ask for
@@ -398,7 +393,7 @@ case "$CMD" in
                         exit 1
                     else
                         need_py_for "$a"
-                        echo "kiln: unknown variant '$a' (use $VARIANTS or both)" >&2
+                        echo "kiln: unknown variant '$a' (use $(kiln_variants "$ROOT") or both)" >&2
                         exit 1
                     fi
                     ;;
@@ -433,7 +428,7 @@ case "$CMD" in
                 exit 1
             else
                 need_py_for "$a"
-                echo "kiln: unknown start option '$a' (use $VARIANTS or --no-mtp)" >&2
+                echo "kiln: unknown start option '$a' (use $(kiln_variants "$ROOT") or --no-mtp)" >&2
                 exit 1
             fi
         done
