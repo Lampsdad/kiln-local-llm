@@ -192,7 +192,10 @@ parts, how many (`split`). A split quant keeps its published names in
 present and nonempty, and sizing counts all parts. `lib_variants.bat` and
 `lib_variants.sh` read it, and everything else is variant-blind. A new
 variant is an entry there, plus its place in `DISK_ORDER`, and in
-`FAMILY_ORDER` or `SIBLINGS` if kiln may pick or suggest it. The Gemma 4
+`FAMILY_ORDER` or `SIBLINGS` if kiln may pick or suggest it. What the
+Windows menus say about it goes in `kiln/core/menus.py`, and its name in
+the help of `kiln.sh` and `kiln.bat` and in the README, which
+`.github/scripts/test_menus.py` checks. The Gemma 4
 entries are the template for a new architecture. NOTES.md says how
 their sizing was measured. Load a new architecture at two contexts and
 two ubatch sizes before trusting the arithmetic. Inkling 2 Mini's

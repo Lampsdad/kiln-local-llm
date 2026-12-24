@@ -309,21 +309,16 @@ def check_feature(path, imp, here):
 COMMENT = re.compile(r"^\s*(#|::|rem\b|@rem\b)", re.I)
 
 
-def shell_pattern():
-    stems = "|".join(re.escape(s) for s in sorted(feature_modules()))
-    return re.compile(
-        r"kiln[/\\]features\b"                      # kiln/features/x.py
-        r"|-m\s+kiln\.features\b"                   # python -m kiln.features
-        r"|scripts[/\\](?:%s)\.py\b" % stems)       # the old scripts/x.py
+# kiln/features/x.py, or python -m kiln.features.x
+FEATURE_PATH = re.compile(r"kiln[/\\]features\b|-m\s+kiln\.features\b")
 
 
-def shell_problems(path, text, pattern=None):
-    pattern = pattern or shell_pattern()
+def shell_problems(path, text):
     out = []
     for n, line in enumerate(text.splitlines(), 1):
         if COMMENT.match(line):
             continue
-        m = pattern.search(line)
+        m = FEATURE_PATH.search(line)
         if m:
             out.append("%s:%d: names %r -- rule 4: the shell scripts reach "
                        "a feature through `kiln/__main__.py VERB`, hooks "
@@ -523,15 +518,13 @@ class WalkerSeesViolations(unittest.TestCase):
 
     def test_shell_check_sees_feature_paths(self):
         for line in ('"$KILN_PY" kiln/features/cursor.py "$@"',
-                     'python3 scripts/cursor.py',
                      '%PY_EXE% "%~dp0..\\..\\kiln\\features\\tui.py"',
                      'python3 -m kiln.features.bench'):
             self.assertTrue(shell_problems("x.sh", line), line)
         for line in ('"$KILN_PY" kiln/__main__.py cursor "$@"',
                      '# see kiln/features/cursor.py',
                      ':: kiln\\features\\tui.py',
-                     '"$KILN_PY" kiln/__main__.py hooks "$@"',
-                     'python3 scripts/hardware.py'):
+                     '"$KILN_PY" kiln/__main__.py hooks "$@"'):
             self.assertEqual(shell_problems("x.sh", line), [], line)
 
 

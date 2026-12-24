@@ -942,7 +942,7 @@ docs/                  models, clients and reference pages, the changelog,
 | `install.bat` | One-time setup: llama.cpp binaries, cloudflared, `models/`. Takes the newest CUDA build of the newest bNNNN release, with its matching cudart. |
 | `update.bat` | Upgrade llama.cpp to the latest release and its matching cudart, backing up the old build. Verifies MTP support afterward. Behind `kiln update`, and `kiln get` for a model that needs a newer build. |
 | `download.bat` | Finds Python and runs `download.py`, which asks for the model (argument 1 skips that) and the quant, and checks free space. Resumable. |
-| `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma, Inkling and Muse Glimmer, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. |
+| `launch.bat` | Model picker: every build, Qwen4, Qwen3.8, Gemma, Inkling and Muse Glimmer, downloading first if needed. Takes a variant name (`base`, `gemma-26b`, ...) to skip the menu. Without Python it offers the two Qwen3.8-27B builds. |
 | `start.bat` | Tuned launcher. Auto-detects build, quant, MTP, vision, VRAM and cores. Context comes from `hardware.py`; without Python it passes `--fit on`, and with no GPU readable it assumes a 32 GB card (114,688). |
 | `sweep.bat` | `kiln bench`: quant speed, ubatch sweep, KV precision, throughput vs depth. `kiln quality`: KL-divergence of each Qwen3.8-27B quant against Q8_0. |
 | `cleanup.bat` | Reclaim space from superseded GGUFs. Requires typing `DELETE`. |
@@ -962,14 +962,13 @@ Everything runs through one entry point,
 for what serving a model needs, `backends/` for what one engine's files
 and log mean, and `features/` for everything that can be turned off.
 [CONTRIBUTING.md](CONTRIBUTING.md#the-python-package) has the rules.
-The `.py` files left in `scripts/` forward to their new places for one
-release, so old paths keep working.
 
 | Script | Purpose |
 |---|---|
 | `__main__.py` | The one entry point: runs the module that NAME stands for. `kiln.sh`, `kiln.bat`, the start scripts and kiln's own child processes all come in here. |
 | `core/hardware.py` | Sizes the model, quant, MTP and context. Provides the hardware CLI and generates the tables in the README and [models.md](models.md). |
 | `core/models.py` / `core/probes.py` | The model registry and the probes for the GPU, CPU, memory, disk and installed llama.cpp build. |
+| `core/menus.py` | The menus of `kiln start` and `kiln get` on Windows: their words, and the order, names and builds from the registry. `launch.bat` prints the first through `board picker`. |
 | `core/inventory.py` | Lists the model directory once per operation and shares file metadata across model discovery, sizing and removal previews. |
 | `core/download.py` | Downloads a build's weights, MTP head and vision projector, sized to this GPU. Behind `download.sh` and `download.bat`, which keep each platform's wording. |
 | `core/tools.py` | The steps of `kiln clean`, behind `cleanup.sh` and `cleanup.bat`, which keep each platform's wording. Also `kiln rm`, `kiln default` and `kiln slots`, which `kiln.sh` and `kiln.bat` run directly. |

@@ -218,6 +218,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`kiln tui` without a terminal** says so and exits with an error
   instead of hanging.
 
+- **Windows: the menus of `kiln start` and `kiln get` come from one
+  list**, `kiln/core/menus.py`, in the registry's order. They print what
+  they did, and the first opens sooner: one Python answers what took
+  three.
+
+- **Windows: without Python, `kiln start` offers the two models it can
+  start**, the Qwen3.8-27B builds. It listed all 13, and most of them
+  ended in "unknown variant".
+
+### Removed
+
+- **The old Python paths in `scripts/`**, `scripts/hardware.py` and nine
+  more, which 1.4.2 kept for one release. Use
+  `python kiln/__main__.py hardware`. If you update from 1.4.1 or older,
+  stop kiln first: a server started before the update still calls them
+  when it stops.
+
 ## [1.4.2] — 2026-12-22
 
 ### TLDR

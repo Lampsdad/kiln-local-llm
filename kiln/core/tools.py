@@ -402,12 +402,6 @@ def default(win, args):
             say(" %s start runs the first model on disk in kiln's own "
                 "order: %s." % (kiln, label(first)))
 
-    if args == ["--kv"]:
-        # For launch.bat's menu: the default, where one is saved.
-        saved = config.default_model()
-        if saved in hardware.MODELS:
-            print("DEFAULT_MODEL=" + saved)
-        return 0
     if len(args) > 1:
         print("usage: %s default [VARIANT|none]" % kiln)
         return 1

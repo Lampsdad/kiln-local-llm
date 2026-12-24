@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # ============================================================
 #  Find a Python that actually runs, and read KEY=VALUE from it.
+#  Also kiln_variants, the names of the models.
 #
 #  Sets KILN_PY to an interpreter, or leaves it empty. Every
 #  caller degrades when it is empty rather than failing, so the
@@ -36,6 +37,15 @@ unset _kp
 
 kiln_strip_cr() {
     tr -d '\r'
+}
+
+# kiln_variants ROOT: every model the registry knows, in its order, as
+# "a, b, c". Read from DISK_ORDER in the file itself, so that a message
+# can name them without Python too.
+kiln_variants() {
+    awk -F'"' '/^DISK_ORDER = \[/ { on = 1 }
+               on { for (i = 2; i < NF; i += 2) { printf "%s%s", sep, $i; sep = ", " } }
+               on && /\]/ { exit }' "$1/kiln/core/models.py" 2>/dev/null
 }
 
 # kiln_read_kv KEY... < stream

@@ -6,10 +6,8 @@ Every file kiln reads is a join on ROOT, and a wrong ROOT fails quietly:
 no models, no key yet, empty state, and port 8080 anyway, because that
 is the fallback when start.sh cannot be read. So this pins each module's
 ROOT to this checkout and each path it reads to its place there. It also
-runs every name through the one entry, kiln/__main__.py, and checks that
-each old scripts/<name>.py path still reaches that entry."""
+runs every name through the one entry, kiln/__main__.py."""
 import hermetic  # noqa: F401  (first: moves this to a private copy)
-import json
 import os
 import shutil
 import subprocess
@@ -129,7 +127,7 @@ class Entry(unittest.TestCase):
     # name: (args, extra env, exit code, a line of what it prints)
     CASES = {
         "hardware": (["--variant", "base"], {}, 0, "V_ID=base"),
-        "board": (["quants"], {}, 0, ""),
+        "board": (["picker"], {}, 0, ""),
         "download": (["unix"], {"V_ID": "base", "V_QUANTS": "Q8_0",
                                 "QUANT": "NOPE"}, 1, "has no NOPE quant"),
         "tools": (["rm", "unix"], {}, 1, "usage: ./kiln.sh rm VARIANT"),
@@ -194,60 +192,6 @@ class Entry(unittest.TestCase):
         r = run([sys.executable, paths.ENTRY, "nonesuch"], ROOT)
         self.assertEqual(r.returncode, 2)
         self.assertIn("usage: kiln/__main__.py {", r.stderr)
-
-
-class Forwarders(unittest.TestCase):
-    """scripts/<name>.py, kept for one release for whatever still names
-    the old path: a start.sh that was running when kiln updated itself,
-    a systemd unit, the docs."""
-
-    # sweep came after the move, and fidelity and gguf (v1.4.2) were
-    # merged in after it, so nothing on this branch names scripts/ for
-    # them: bench and kiln tui import them from kiln/. Later features
-    # likewise never had a scripts/ entry point.
-    NAMES = sorted(n for n in entry.MODULES
-                   if n not in ("board", "sweep", "fidelity", "gguf", "judge",
-                                "doctor", "optimize", "switch", "tunnel",
-                                "community"))
-
-    def test_each_old_path_is_still_there(self):
-        for name in self.NAMES:
-            with self.subTest(name):
-                self.assertTrue(os.path.isfile(
-                    os.path.join(ROOT, "scripts", name + ".py")))
-
-    def test_each_runs_the_entry_with_its_arguments_streams_and_code(self):
-        root = tempfile.TemporaryDirectory()
-        self.addCleanup(root.cleanup)
-        os.makedirs(os.path.join(root.name, "kiln"))
-        shutil.copytree(os.path.join(ROOT, "scripts"),
-                        os.path.join(root.name, "scripts"),
-                        ignore=shutil.ignore_patterns("__pycache__"))
-        # The entry, replaced by one that says what reached it.
-        with open(os.path.join(root.name, "kiln", "__main__.py"), "w") as fh:
-            fh.write("import json, sys\n"
-                     "print(json.dumps([sys.argv[1:], sys.stdin.read()]))\n"
-                     "sys.exit(7)\n")
-        for name in self.NAMES:
-            with self.subTest(name):
-                fwd = os.path.join(root.name, "scripts", name + ".py")
-                r = run([sys.executable, fwd, "--flag", "two words"],
-                        os.path.join(root.name, "scripts"), stdin="fed in")
-                self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
-                self.assertEqual(json.loads(r.stdout),
-                                 [[name, "--flag", "two words"], "fed in"])
-                # Imported, as an old kiln tui would `import cursor`, it
-                # does nothing at all.
-                r = run([sys.executable, "-c", "import " + name],
-                        os.path.join(root.name, "scripts"))
-                self.assertEqual((r.returncode, r.stdout, r.stderr),
-                                 (0, "", ""))
-
-    def test_the_real_chain(self):
-        r = run([sys.executable, os.path.join(ROOT, "scripts", "hardware.py"),
-                 "--variant", "base"], ROOT)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("V_ID=base", r.stdout.splitlines())
 
 
 if __name__ == "__main__":

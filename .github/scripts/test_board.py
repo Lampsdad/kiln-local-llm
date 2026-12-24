@@ -13,8 +13,6 @@ checkout.
 """
 import hermetic  # noqa: F401  (first: moves this to a private copy)
 import argparse
-import contextlib
-import io
 import os
 import random
 import re
@@ -288,11 +286,8 @@ class EmptyFiles(InProcess):
         self.assertEqual(board.quants_on_disk(), {})
         self.put("models/Qwen3.8-9B-Q4_K_M.gguf")
         self.put("models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf")
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(board.main(["board", "quants"]), 0)
-        self.assertEqual(sorted(out.getvalue().split()),
-                         ["HAVE_9b=Q4_K_M", "HAVE_glimmer-30b=Q4_K"])
+        self.assertEqual(board.quants_on_disk(),
+                         {"9b": "Q4_K_M", "glimmer-30b": "Q4_K"})
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "runs kiln.sh with Linux stubs")
